@@ -7,7 +7,9 @@ import math
 from typing import Optional
 
 from satellite_debug_tool.core.protocol import (
+    SERVICE_CAPABILITY_MANUAL_GEO,
     SERVICE_FEATURE_DEVICE_MOUNT,
+    SERVICE_FEATURE_MANUAL_GEO,
     ServiceCapabilities,
 )
 
@@ -32,6 +34,7 @@ class CustomerServiceState:
     customer_service_ready: bool = False
     rf_control_ready: bool = False
     mount_configuration_ready: bool = False
+    manual_geo_control_ready: bool = False
 
 
 _CUSTOMER_PRODUCT_POLICIES = {
@@ -73,6 +76,9 @@ _CUSTOMER_PRODUCT_POLICIES = {
         frozenset({8}),
         customer_ota_product="AFD01D",
         production_recipe_product="afd01d",
+    ),
+    "ufd45": CustomerProductPolicy(
+        "ufd45", "UFD45", frozenset({9}), customer_ota_product="UFD45"
     ),
     # ESA01 is introduced with the complete v6 Product Service contract.
     "esa01": CustomerProductPolicy("esa01", "ESA01", frozenset({6})),
@@ -181,6 +187,13 @@ def customer_service_state(
             and int(service_protocol or 0) >= 8
             and capabilities is not None
             and bool(capabilities.feature_flags & SERVICE_FEATURE_DEVICE_MOUNT)
+        ),
+        manual_geo_control_ready=(
+            service_ready
+            and normalized_type == "ufd45"
+            and capabilities is not None
+            and bool(capabilities.valid_mask & SERVICE_CAPABILITY_MANUAL_GEO)
+            and bool(capabilities.feature_flags & SERVICE_FEATURE_MANUAL_GEO)
         ),
     )
 

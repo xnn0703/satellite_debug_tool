@@ -782,3 +782,38 @@ def test_overview_common_panels_are_visible_with_optional_power(
         view.close()
         view.deleteLater()
         app.processEvents()
+
+
+def test_ufd45_signal_switches_quantity_and_invalid_states_clear_value(app):
+    from satellite_debug_tool.core.protocol import ReceiverSignalMetric, ReceiverSignalQuality, ServiceReceiverSignal
+
+    live = _LiveDouble()
+    live.profiles.apply_meta(MetaInfo(2, "0.0.1", "ufd45", "UFD45-0001"))
+    view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=False)
+    try:
+        metric = ReceiverSignalMetric
+        quality = ReceiverSignalQuality
+        live.products.feed(ServiceReceiverSignal(1, 1000, 1, metric.DVB_CNR, quality.VALID, 5, 21.5))
+        view.refresh()
+        assert view._snr_readout.value.text() == "21.50 dB"
+        assert list(view._snr_curve.yData) == [21.5]
+
+        live.products.feed(ServiceReceiverSignal(1, 1010, 2, metric.DEMOD_POWER, quality.VALID, 5, -71.5))
+        view.refresh()
+        assert view._snr_readout.value.text() == "-71.50 dBm"
+        assert list(view._snr_curve.yData) == [-71.5]
+
+        statuses = (
+            (quality.WAITING, tr("Waiting for signal")),
+            (quality.UNLOCKED, tr("Signal unlocked")),
+            (quality.OFFLINE, tr("Receiver offline")),
+            (quality.STALE, tr("Signal stale")),
+        )
+        for index, (state, label) in enumerate(statuses):
+            live.products.feed(ServiceReceiverSignal(1, 1020 + index, 2, metric.DEMOD_POWER, state, 0xFFFF, 0.0))
+            view.refresh()
+            assert view._snr_readout.quality.text() == label
+            assert "-71.50" not in view._snr_readout.value.text()
+            assert "0.00 dBm" not in view._snr_readout.value.text()
+    finally:
+        view.deleteLater()

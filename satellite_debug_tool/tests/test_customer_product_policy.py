@@ -30,6 +30,8 @@ from satellite_debug_tool.core.product import customer_ota_product_policy
         ("afd01c", 7, False),
         ("afd01d", 8, True),
         ("afd01d", 7, False),
+        ("ufd45", 9, True),
+        ("ufd45", 8, False),
         ("esa01", 6, True),
         ("unknown-terminal", 6, False),
     ),

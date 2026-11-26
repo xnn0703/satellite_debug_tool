@@ -446,3 +446,144 @@ def test_orbit_widget_predict_uses_selected_controls_once(qapplication_session):
 
     assert sent == [build_orbit_predict(1, 25544, 7200, 60, 10.0)]
     widget.deleteLater()
+
+
+def test_ufd45_current_reports_selected_source_and_geo_selection():
+    for bits, origin in ((2, None), (6, "desktop"), (10, "modem")):
+        report = decode_orbit_report(
+            _header(OrbitOperation.CURRENT)
+            + struct.pack("<IHHB", 4, 1, 0, 1)
+            + struct.pack("<IQ7fB", 25544, 1723939200123, 1.0, 2.0, 400000.0, 90.0, 45.0, 700000.0, 2.5, bits)
+        )
+        assert report.samples[0].visible
+        assert report.samples[0].active_source == origin
+    assert build_orbit_select(5, 0)[6:16] == bytes.fromhex("01070500000000000000")
+
+
+def test_orbit_widget_uses_one_scoped_lease_through_matching_upload_acks(qapplication_session, monkeypatch):
+    from satellite_debug_tool.core.session import SessionOperationClass
+
+    class Gateway:
+        def __init__(self):
+            self.active_owner = None
+            self.sent = []
+            self.contexts = []
+            self.admitted = True
+
+        def try_acquire_operation(self, owner, *, purpose):
+            if self.active_owner is not None or not self.admitted:
+                return False
+            self.active_owner = owner
+            return True
+
+        def update_operation_context(self, owner, *, request_id, target_facts):
+            assert owner is self.active_owner
+            self.contexts.append((request_id, dict(target_facts)))
+            return True
+
+        def send(self, frame, *, operation):
+            assert self.active_owner is not None
+            assert operation is SessionOperationClass.MUTATING
+            self.sent.append(frame)
+            return True
+
+        def release_operation(self, owner):
+            assert owner is self.active_owner
+            self.active_owner = None
+            return True
+
+    view = LiveView(Settings())
+    gateway = Gateway()
+    reads = []
+    monkeypatch.setattr(view, "new_operation_gateway", lambda: gateway)
+    monkeypatch.setattr(view, "_send_control_frame", lambda frame, *, operation: reads.append(operation) or True)
+    view._is_connected = True
+    store = view.orbit_store()
+    store.feed(OrbitCapabilitiesReport(1, OrbitOperation.CAPABILITIES, OrbitStatus.OK, 1, 7, 32, 65536, 86400, 5, 4096, 7.0))
+    widget = OrbitWidget(
+        store, view._send_orbit_query, view.next_product_request_id, view.is_connected,
+        send_mutation=view._send_orbit_mutation, select_target=view.select_orbit_tracking_target,
+    )
+    view.orbit_mutation_timeout.connect(widget.on_mutation_timeout)
+    widget.request_catalog()
+    assert reads == [SessionOperationClass.READ_ONLY_QUERY]
+
+    gateway.admitted = False
+    assert not view.select_orbit_tracking_target(25544)
+    assert not gateway.sent
+    gateway.admitted = True
+    data = b"a" * 900
+    widget._start_upload(data)
+    request = widget._upload_request_id
+    assert gateway.contexts[-1][0] == request
+    assert gateway.contexts[-1][1]["size"] == 900
+    assert gateway.active_owner is not None
+    assert not view.select_orbit_tracking_target(25544)
+    assert len(gateway.sent) == 1
+
+    def progress(op, offset):
+        store.feed(OrbitUploadProgress(1, op, OrbitStatus.OK, request, offset))
+
+    progress(OrbitOperation.UPLOAD_BEGIN, 0)
+    assert len(gateway.sent) == 1
+    progress(OrbitOperation.UPLOAD_BEGIN, len(data))
+    assert gateway.sent[-1] == build_orbit_upload_chunk(request, 0, data[:768])
+    progress(OrbitOperation.UPLOAD_CHUNK, 999)
+    assert len(gateway.sent) == 2
+    progress(OrbitOperation.UPLOAD_CHUNK, 768)
+    assert gateway.sent[-1] == build_orbit_upload_chunk(request, 768, data[768:])
+    progress(OrbitOperation.UPLOAD_CHUNK, 900)
+    assert gateway.sent[-1] == build_orbit_upload_end(request)
+    store.feed(OrbitStatusReport(1, OrbitOperation.UPLOAD_END, OrbitStatus.OK, request - 1))
+    assert gateway.active_owner is not None
+    store.feed(OrbitStatusReport(1, OrbitOperation.UPLOAD_END, OrbitStatus.OK, request))
+    assert gateway.active_owner is None
+    assert widget._upload_data is None
+
+    widget._start_upload(data)
+    view._on_orbit_mutation_timeout()
+    assert gateway.sent[-1][7] == OrbitOperation.UPLOAD_ABORT
+    assert gateway.active_owner is None and widget._upload_data is None
+
+    assert view.select_orbit_tracking_target(25544)
+    store.clear()
+    assert gateway.active_owner is None
+    widget.deleteLater()
+    view.close()
+
+
+def test_engineering_session_keeps_all_channels_in_ufd45_data_report(qapplication_session):
+    from satellite_debug_tool.core.protocol import ChannelSample, DataReport
+    from satellite_debug_tool.core.session import DeviceSessionCore
+
+    session = DeviceSessionCore()
+    session.apply_records((DataReport(100, [ChannelSample(i, float(i)) for i in range(31)]),))
+    assert len(session.data_store.get_all_channels()) == 31
+    assert session.data_store.get_channel_by_id(30).get_values()[-1] == 30
+
+
+def test_ufd45_predict_uses_first_catalog_satellite_and_rejects_empty_catalog(qapplication_session):
+    from satellite_debug_tool.core.protocol import OrbitCatalogEntry
+
+    sent: list[bytes] = []
+    store = OrbitStore()
+    counter = iter(range(1, 100))
+    widget = OrbitWidget(
+        store, lambda frame: sent.append(frame) or True, counter.__next__, lambda: True,
+        geo_supported=lambda: True,
+    )
+    assert widget._target_combo.count() == 0
+    assert not widget._predict_btn.isEnabled()
+    widget._predict()
+    assert not sent
+
+    store.feed(OrbitCatalogReport(
+        1, OrbitOperation.CATALOG, OrbitStatus.OK, 6, 1, 1, 0, False, False, True, 0, 0, 0,
+        (OrbitCatalogEntry(25544, 1723939200, "ISS", "tle.txt"),),
+    ))
+    assert widget._target_combo.count() == 1
+    assert widget._target_combo.currentData() == 25544
+    assert widget._predict_btn.isEnabled()
+    widget._predict()
+    assert sent == [build_orbit_predict(1, 25544, 3600, 30, 0.0)]
+    widget.deleteLater()

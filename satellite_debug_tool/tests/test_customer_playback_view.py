@@ -176,3 +176,43 @@ def test_legacy_debug_v2_is_projected_by_profile_roles(app, tmp_path: Path) -> N
     assert roll is not None and roll.get_latest()[1] == pytest.approx(3.5)
     assert snr is not None and snr.get_latest()[1] == pytest.approx(16.0)
     assert longitude is not None and longitude.get_latest()[1] == pytest.approx(118.8)
+
+
+def test_ufd45_receiver_signals_keep_their_units_and_gaps_in_sdb(app, tmp_path: Path):
+    from satellite_debug_tool.core.protocol import ReceiverSignalMetric, ReceiverSignalQuality
+
+    path = tmp_path / "ufd45-receiver.sdb"
+    recorder = DataRecorder(path, format_version=SDB_VERSION_V3, metadata={"hardware_type": "ufd45"})
+    assert recorder.start()
+    metric = ReceiverSignalMetric
+    quality = ReceiverSignalQuality
+    rows = (
+        (100, 1, metric.DVB_CNR, quality.VALID, 0, 12.5),
+        (110, 1, metric.DVB_CNR, quality.VALID, 10, 12.5),
+        (150, 1, metric.DVB_CNR, quality.UNLOCKED, 0xFFFF, 0.0),
+        (200, 2, metric.BEACON_POWER, quality.VALID, 0, -80.0),
+        (250, 3, metric.DEMOD_POWER, quality.VALID, 0, -72.0),
+    )
+    for timestamp, *fields in rows:
+        packet = build_frame(CmdType.SERVICE_RECEIVER_SIGNAL, struct.pack("<BIIBBHf", 1, timestamp, *fields))
+        assert recorder.write_frame(packet, host_timestamp_ns=1_000_000_000 + timestamp * 1_000_000)
+    assert recorder.stop()
+
+    view = CustomerPlaybackView(_SettingsDouble(), enable_3d=False)
+    try:
+        assert view.load_file(path)
+        assert CustomerPlaybackChannel.SNR not in view.chart._curves
+        channel_types = (CustomerPlaybackChannel.DVB_CNR, CustomerPlaybackChannel.BEACON_POWER,
+                         CustomerPlaybackChannel.DEMOD_POWER)
+        profile = view._profile_store.get_profile(view._profile_store.current_hw_type())
+        assert [profile.channels[channel].unit for channel in channel_types] == ["dB", "dBm", "dBm"]
+        assert view.data_store.get_channel_by_id(channel_types[0]).get_values().tolist() == pytest.approx(
+            [12.5, float("nan")], nan_ok=True
+        )
+        assert view.data_store.get_channel_by_id(channel_types[1]).get_values().tolist() == pytest.approx(
+            [-80.0, float("nan")], nan_ok=True
+        )
+        assert view.data_store.get_channel_by_id(channel_types[2]).get_values().tolist() == [-72.0]
+    finally:
+        view.shutdown()
+        view.deleteLater()

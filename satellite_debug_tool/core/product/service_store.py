@@ -18,9 +18,13 @@ from satellite_debug_tool.core.protocol import (
     ServiceControlResponse,
     ServiceExternalInsDiagnostics,
     ServiceFastState,
+    ServiceReceiverSignal,
+    ReceiverSignalMetric,
+    ReceiverSignalQuality,
     ServiceHardwareIdentity,
     ServiceIdentity,
     ServiceLinkDetail,
+    ServiceManualGeoStatus,
     ServiceMountStatus,
     ServiceNavigationSourceInfo,
     ServiceRfLockStatus,
@@ -46,7 +50,7 @@ from .models import (
     stamp_snapshot_received,
     stamp_snapshot_source,
 )
-from .timestamps import U32UptimeUnwrapper
+from .timestamps import U32_HALF_RANGE, U32UptimeUnwrapper
 
 
 _NAVIGATION_STATES = {
@@ -94,6 +98,7 @@ _EXTERNAL_INS_STATES = {
 }
 
 _SNR_HISTORY_SECONDS = 300.0
+PRODUCT_FAST_STATE_STALE_SECONDS = 1.0
 _SNR_MAX_RATE_HZ = 20
 _SNR_HISTORY_CAPACITY = int(_SNR_HISTORY_SECONDS * _SNR_MAX_RATE_HZ) + _SNR_MAX_RATE_HZ
 
@@ -145,11 +150,13 @@ class ProductServiceStore(QObject):
         self._rf_lock_status: Optional[ServiceRfLockStatus] = None
         self._components: Optional[ServiceComponentHealth] = None
         self._capabilities: Optional[ServiceCapabilities] = None
+        self._manual_geo_status: Optional[ServiceManualGeoStatus] = None
         self._mount_status: Optional[ServiceMountStatus] = None
         self._received: dict[str, float] = {}
         self._telemetry_epoch = 0
         self._fast_telemetry_generation = 0
         self._slow_telemetry_generation = 0
+        self._manual_geo_status_generation = 0
         self._mount_status_generation = 0
         self._identity_generation = 0
         self._hardware_identity_generation = 0
@@ -158,6 +165,11 @@ class ProductServiceStore(QObject):
             maxlen=_SNR_HISTORY_CAPACITY
         )
         self._snr_timestamp = U32UptimeUnwrapper()
+        self._receiver_signal: Optional[ServiceReceiverSignal] = None
+        self._receiver_history: deque[tuple[int, float]] = deque(maxlen=_SNR_HISTORY_CAPACITY)
+        self._receiver_clock = U32UptimeUnwrapper()
+        self._receiver_report_ms: Optional[int] = None
+        self._receiver_sample_ms: Optional[int] = None
         self._component_temperature_history: dict[
             str, deque[tuple[int, float]]
         ] = {
@@ -175,6 +187,8 @@ class ProductServiceStore(QObject):
             or self._navigation_source is not None
             or self._external_ins is not None
             or self._fast is not None
+            or self._receiver_signal is not None
+            or self._manual_geo_status is not None
             or self._slow is not None
             or self._link_detail is not None
             or self._rf_lock_status is not None
@@ -288,6 +302,25 @@ class ProductServiceStore(QObject):
         return self._capabilities
 
     @property
+    def manual_geo_status_record(self) -> Optional[ServiceManualGeoStatus]:
+        """Return the current manual GEO status while its reporting stream is fresh."""
+
+        if self._is_stale("manual_geo_status", time.monotonic(), 3.0):
+            return None
+        return self._manual_geo_status
+
+    @property
+    def manual_geo_telemetry_cursor(self) -> ProductTelemetryCursor:
+        """Return the manual GEO readback position in the current connection epoch."""
+
+        record = self._manual_geo_status
+        return ProductTelemetryCursor(
+            self._telemetry_epoch,
+            self._manual_geo_status_generation,
+            None if record is None else record.timestamp,
+        )
+
+    @property
     def mount_status_record(self) -> Optional[ServiceMountStatus]:
         """Return the current connection's authoritative mount status."""
 
@@ -314,11 +347,21 @@ class ProductServiceStore(QObject):
         self._link_detail = None
         self._rf_lock_status = None
         self._components = None
+        self._manual_geo_status = None
         self._mount_status = None
-        for key in ("fast", "slow", "external_ins", "link_detail", "rf_lock_status", "components", "mount_status"):
+        for key in (
+            "fast", "slow", "external_ins", "link_detail", "rf_lock_status", "components", "manual_geo_status",
+            "mount_status",
+        ):
             self._received.pop(key, None)
         self._snr_history.clear()
         self._snr_timestamp.reset()
+        self._receiver_signal = None
+        self._receiver_history.clear()
+        self._receiver_clock.reset()
+        self._receiver_report_ms = None
+        self._receiver_sample_ms = None
+        self._received.pop("receiver_signal", None)
         for history in self._component_temperature_history.values():
             history.clear()
         self._component_temperature_timestamp.reset()
@@ -328,6 +371,7 @@ class ProductServiceStore(QObject):
         """Clear presentation histories while retaining current device facts."""
 
         self._snr_history.clear()
+        self._receiver_history.clear()
         for history in self._component_temperature_history.values():
             history.clear()
         self.updated.emit()
@@ -355,6 +399,10 @@ class ProductServiceStore(QObject):
             self._external_ins = record
             key = "external_ins"
         elif isinstance(record, ServiceFastState):
+            if self._fast is not None and (self.product_identity or "").lower() == "ufd45":
+                delta = (record.timestamp - self._fast.timestamp) & 0xFFFFFFFF
+                if not 0 < delta < U32_HALF_RANGE:
+                    return False
             self._fast = record
             key = "fast"
             self._fast_telemetry_generation += 1
@@ -365,6 +413,10 @@ class ProductServiceStore(QObject):
                     cutoff = timestamp - int(_SNR_HISTORY_SECONDS * 1000.0)
                     while self._snr_history and self._snr_history[0][0] < cutoff:
                         self._snr_history.popleft()
+        elif isinstance(record, ServiceReceiverSignal):
+            if not self._feed_receiver_signal(record):
+                return False
+            key = "receiver_signal"
         elif isinstance(record, ServiceSlowState):
             self._slow = record
             key = "slow"
@@ -382,6 +434,15 @@ class ProductServiceStore(QObject):
         elif isinstance(record, ServiceCapabilities):
             self._capabilities = record
             key = "capabilities"
+        elif isinstance(record, ServiceManualGeoStatus):
+            previous = self._manual_geo_status
+            if previous is not None:
+                delta = (record.timestamp - previous.timestamp) & 0xFFFFFFFF
+                if not 0 < delta < U32_HALF_RANGE:
+                    return False
+            self._manual_geo_status = record
+            self._manual_geo_status_generation += 1
+            key = "manual_geo_status"
         elif isinstance(record, ServiceMountStatus):
             self._mount_status = record
             self._mount_status_generation += 1
@@ -421,6 +482,52 @@ class ProductServiceStore(QObject):
             source=source,
         )
         return stamp_snapshot_source(snapshot, ProductSource.PRODUCT_SERVICE)
+
+    def _feed_receiver_signal(self, record: ServiceReceiverSignal) -> bool:
+        """Accept one ordered report and append only new physical samples."""
+        report_ms = self._receiver_clock.add(record.timestamp)
+        if report_ms is None or report_ms == self._receiver_report_ms:
+            return False
+        previous = self._receiver_signal
+        if previous is None or (previous.mode_epoch, previous.metric) != (record.mode_epoch, record.metric):
+            self._receiver_history.clear()
+            self._receiver_sample_ms = None
+        elif previous.quality == ReceiverSignalQuality.VALID and record.quality != ReceiverSignalQuality.VALID:
+            self._receiver_history.append((report_ms, math.nan))
+        self._receiver_signal = record
+        self._receiver_report_ms = report_ms
+        if record.quality == ReceiverSignalQuality.VALID:
+            sample_ms = report_ms - record.sample_age_ms
+            if self._receiver_sample_ms is None or sample_ms > self._receiver_sample_ms:
+                latest_ms = None if not self._receiver_history else self._receiver_history[-1][0]
+                if latest_ms is None or sample_ms > latest_ms:
+                    self._receiver_history.append((sample_ms, record.value))
+                self._receiver_sample_ms = sample_ms
+        cutoff = report_ms - int(_SNR_HISTORY_SECONDS * 1000)
+        while self._receiver_history and self._receiver_history[0][0] < cutoff:
+            self._receiver_history.popleft()
+        return True
+
+    def receiver_signal(
+        self, *, now_monotonic: Optional[float] = None
+    ) -> tuple[ReceiverSignalMetric, ReceiverSignalQuality, ProductValue[float]]:
+        """Return the current receiver metric, quality and displayable value."""
+        record = self._receiver_signal
+        if record is None:
+            return ReceiverSignalMetric.UNKNOWN, ReceiverSignalQuality.WAITING, ProductValue.pending()
+        now = time.monotonic() if now_monotonic is None else float(now_monotonic)
+        if self._is_stale("receiver_signal", now, 1.0):
+            return record.metric, ReceiverSignalQuality.STALE, ProductValue.stale()
+        if record.quality != ReceiverSignalQuality.VALID:
+            return record.metric, record.quality, ProductValue.pending()
+        value = ProductValue.valid(record.value, self._receiver_sample_ms, source=ProductSource.PRODUCT_SERVICE)
+        return record.metric, record.quality, value
+
+    def receiver_signal_history(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return the current mode's five-minute history in device uptime seconds."""
+        times = np.asarray([timestamp / 1000.0 for timestamp, _ in self._receiver_history], dtype=np.float64)
+        values = np.asarray([value for _, value in self._receiver_history], dtype=np.float32)
+        return times, values
 
     def snr_history(self, *, window_s: float = 300.0) -> tuple[np.ndarray, np.ndarray]:
         if not self._snr_history:
@@ -521,7 +628,7 @@ class ProductServiceStore(QObject):
         operation = fallback
         fast = self._fast
         if fast is not None:
-            stale = self._is_stale("fast", now, 1.0)
+            stale = self._is_stale("fast", now, PRODUCT_FAST_STATE_STALE_SECONDS)
             operation = replace(
                 operation,
                 control_mode=self._dynamic(
@@ -601,6 +708,11 @@ class ProductServiceStore(QObject):
         link = self._link_detail
         if link is not None:
             stale = self._is_stale("link_detail", now, 3.0)
+            target_source = {1: "desktop", 2: "modem"}.get((link.valid_mask >> 16) & 3)
+            target_source_value = ProductValue.unsupported()
+            if (self.service_protocol == 9 and (self.product_identity or "").casefold() == "ufd45"
+                    and target_source is not None and link.satellite_id > 0):
+                target_source_value = self._dynamic(link.valid_mask, 5, target_source, link.timestamp, stale)
             operation = replace(
                 operation,
                 modem_online=self._dynamic(
@@ -632,6 +744,7 @@ class ProductServiceStore(QObject):
                 satellite_name=self._dynamic(
                     link.valid_mask, 6, link.satellite_name, link.timestamp, stale
                 ),
+                satellite_target_source=target_source_value,
             )
             operation = stamp_snapshot_received(
                 operation,

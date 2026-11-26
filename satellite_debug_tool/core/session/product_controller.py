@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from enum import Enum
+import secrets
+import struct
 from typing import Any, Optional
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
@@ -12,6 +14,8 @@ from satellite_debug_tool.core.product import Availability, ControlMode, Navigat
 from satellite_debug_tool.core.product.service_store import ProductTelemetryCursor
 from satellite_debug_tool.core.link_trace import trace_message
 from satellite_debug_tool.core.protocol import (
+    CodecError,
+    ManualGeoConfig,
     ServiceControlOp,
     ServiceControlResponse,
     ServiceResultCode,
@@ -23,6 +27,8 @@ from satellite_debug_tool.core.protocol import (
     MOUNT_STATUS_VALID_RESTART_REQUIRED,
     build_device_reboot,
     build_service_apply_rf,
+    build_service_apply_manual_geo,
+    build_service_set_manual_geo_tx,
     build_service_set_capture_profile,
     build_service_set_control_mode,
     build_service_set_device_mount,
@@ -111,6 +117,12 @@ class PendingProductControl:
     readback_cursor: Optional[ProductTelemetryCursor] = None
 
 
+@dataclass(frozen=True)
+class _ManualGeoTxControl:
+    target_request_id: int
+    enabled: bool
+
+
 _RESULT_STATUS = {
     ServiceResultCode.INVALID_REQUEST: ProductControlStatus.INVALID_REQUEST,
     ServiceResultCode.OUT_OF_RANGE: ProductControlStatus.OUT_OF_RANGE,
@@ -132,6 +144,7 @@ _MOUNT_RESULT_STATUS = {
 _PRODUCT_CONTROL_APPLIED_MASKS = {
     ServiceControlOp.SET_CONTROL_MODE: 1 << 0,
     ServiceControlOp.APPLY_RF: (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4),
+    ServiceControlOp.APPLY_MANUAL_GEO: 0,
     ServiceControlOp.SET_TX_ENABLE: 1 << 5,
 }
 _CAPTURE_PROFILE_APPLIED_MASK = 1 << 6
@@ -662,7 +675,22 @@ class ProductControlController(QObject):
         return self._operation_gateway.operation_available(self._lease_token)
 
     def request_control_mode(self, target: ControlMode) -> bool:
-        request_id = self._session.next_request_id()
+        service = self._session.customer_service_state()
+        ufd45 = service.hardware_type == "ufd45"
+        if ufd45:
+            if not service.manual_geo_control_ready:
+                self.status_changed.emit(ProductControlStatus.NOT_SUPPORTED, {})
+                return False
+            mode = self._session.product_store.snapshot().operation.control_mode
+            if (
+                mode.availability != Availability.VALID
+                or mode.value not in (ControlMode.AUTO, ControlMode.MANUAL)
+                or target not in (ControlMode.AUTO, ControlMode.MANUAL)
+                or mode.value == target
+            ):
+                self.status_changed.emit(ProductControlStatus.STATE_NOT_ALLOWED, {})
+                return False
+        request_id = secrets.randbelow(0xFFFFFFFF) + 1 if ufd45 else self._session.next_request_id()
         frame = build_service_set_control_mode(
             request_id,
             1 if target == ControlMode.MANUAL else 0,
@@ -693,6 +721,66 @@ class ProductControlController(QObject):
             ServiceControlOp.APPLY_RF,
             expected,
             build_service_apply_rf(request_id, *expected),
+        )
+
+    def _manual_geo_access(self) -> Optional[ProductControlStatus]:
+        """Return the failure status of a UFD45 command requiring confirmed manual mode."""
+        if not self._session.customer_service_state().manual_geo_control_ready:
+            return ProductControlStatus.NOT_SUPPORTED
+        mode = self._session.product_store.snapshot().operation.control_mode
+        if mode.availability != Availability.VALID or mode.value != ControlMode.MANUAL:
+            return ProductControlStatus.STATE_NOT_ALLOWED
+        return None
+
+    def request_manual_geo(self, config: ManualGeoConfig) -> bool:
+        """Apply a manual GEO target using the shared Product operation lease."""
+
+        failure = self._manual_geo_access()
+        if failure is not None:
+            self.status_changed.emit(failure, {})
+            return False
+        # The terminal deduplicates requests across host connections.
+        request_id = secrets.randbelow(0xFFFFFFFF) + 1
+        try:
+            frame = build_service_apply_manual_geo(request_id, config)
+        except CodecError:
+            self.status_changed.emit(ProductControlStatus.OUT_OF_RANGE, {})
+            return False
+        wire_longitude = struct.unpack("<f", struct.pack("<f", config.sat_lon_deg))[0]
+        expected = replace(config, sat_lon_deg=wire_longitude)
+        return self._begin(request_id, ServiceControlOp.APPLY_MANUAL_GEO, expected, frame)
+
+    def request_manual_geo_tx(
+        self,
+        enabled: bool,
+        *,
+        confirmed_scope: DeviceSessionScope,
+        target_request_id: int,
+    ) -> bool:
+        """Request a BUC output change for the confirmed active manual GEO."""
+        if not self._session.operation_scope_matches(confirmed_scope):
+            self.status_changed.emit(ProductControlStatus.SESSION_CHANGED, {})
+            return False
+        failure = self._manual_geo_access()
+        if failure is not None:
+            self.status_changed.emit(failure, {})
+            return False
+        record = self._session.product_store.manual_geo_status_record
+        if (
+            record is None
+            or record.config is None
+            or record.request_id != target_request_id
+            or (enabled and not record.tx_enable_ready)
+        ):
+            self.status_changed.emit(ProductControlStatus.STATE_NOT_ALLOWED, {})
+            return False
+        request_id = secrets.randbelow(0xFFFFFFFF) + 1
+        expected = _ManualGeoTxControl(target_request_id, enabled)
+        return self._begin(
+            request_id,
+            ServiceControlOp.SET_TX_ENABLE,
+            expected,
+            build_service_set_manual_geo_tx(request_id, target_request_id, enabled),
         )
 
     def request_tx_enable(
@@ -733,7 +821,7 @@ class ProductControlController(QObject):
             request_id,
             operation,
             expected,
-            readback_cursor=self._telemetry_cursor(operation),
+            readback_cursor=self._telemetry_cursor(operation, expected),
         )
         if not self._operation_gateway.update_operation_context(
             self._lease_token,
@@ -768,6 +856,9 @@ class ProductControlController(QObject):
             or response.operation != int(pending.operation)
         ):
             return
+        manual_tx = isinstance(pending.expected, _ManualGeoTxControl)
+        if (manual_tx or pending.operation == ServiceControlOp.APPLY_MANUAL_GEO) and pending.response_received:
+            return
         try:
             result = ServiceResultCode(response.result_code)
         except ValueError:
@@ -776,14 +867,14 @@ class ProductControlController(QObject):
             self._finish(_RESULT_STATUS.get(result, ProductControlStatus.INTERNAL_ERROR))
             return
         request_cursor = pending.readback_cursor
-        current_cursor = self._telemetry_cursor(pending.operation)
+        current_cursor = self._telemetry_cursor(pending.operation, pending.expected)
         if request_cursor is None or current_cursor.epoch != request_cursor.epoch:
             self._finish_unknown(
                 ProductControlStatus.SESSION_CHANGED,
                 "Product control telemetry epoch changed before confirmation",
             )
             return
-        required_mask = _PRODUCT_CONTROL_APPLIED_MASKS.get(pending.operation)
+        required_mask = 0 if manual_tx else _PRODUCT_CONTROL_APPLIED_MASKS.get(pending.operation)
         if (
             required_mask is None
             or (response.applied_mask & required_mask) != required_mask
@@ -807,12 +898,20 @@ class ProductControlController(QObject):
     @Slot()
     def _check_readback(self) -> None:
         pending = self._pending
-        if pending is None or not pending.response_received:
+        if pending is None:
+            return
+        manual_tx = isinstance(pending.expected, _ManualGeoTxControl)
+        if manual_tx or pending.operation == ServiceControlOp.APPLY_MANUAL_GEO:
+            failure = self._manual_geo_access()
+            if failure is not None:
+                self._finish_unknown(failure, "Manual GEO access changed before applied readback")
+                return
+        if not pending.response_received:
             return
         baseline = pending.readback_cursor
         if baseline is None:
             return
-        current = self._telemetry_cursor(pending.operation)
+        current = self._telemetry_cursor(pending.operation, pending.expected)
         if current.epoch != baseline.epoch:
             self._finish_unknown(
                 ProductControlStatus.SESSION_CHANGED,
@@ -831,6 +930,29 @@ class ProductControlController(QObject):
             return
         if not _cursor_proves_later_measurement(baseline, current):
             return
+        if manual_tx:
+            record = self._session.product_store.manual_geo_status_record
+            if (
+                record is not None
+                and record.request_id == pending.expected.target_request_id
+                and record.tx_requested == pending.expected.enabled
+                and record.tx_state_valid
+                and record.tx_enabled == pending.expected.enabled
+            ):
+                self._finish(ProductControlStatus.APPLIED, tx_enabled=record.tx_enabled)
+            return
+        if pending.operation == ServiceControlOp.APPLY_MANUAL_GEO:
+            record = self._session.product_store.manual_geo_status_record
+            if (
+                record is not None
+                and record.request_id == pending.request_id
+                and record.applied
+                and record.config == pending.expected
+                and (not pending.expected.has_tx_config or record.tx_applied)
+            ):
+                self._finish(ProductControlStatus.APPLIED)
+            return
+
         operation = self._session.product_store.snapshot().operation
         matched = False
         if pending.operation == ServiceControlOp.SET_CONTROL_MODE:
@@ -861,9 +983,12 @@ class ProductControlController(QObject):
     def _telemetry_cursor(
         self,
         operation: ServiceControlOp,
+        expected: Any,
     ) -> ProductTelemetryCursor:
         """Return the Product telemetry stream that proves this operation applied."""
         store = self._session.product_store
+        if operation == ServiceControlOp.APPLY_MANUAL_GEO or isinstance(expected, _ManualGeoTxControl):
+            return store.manual_geo_telemetry_cursor
         if operation == ServiceControlOp.APPLY_RF:
             return store.slow_telemetry_cursor
         return store.fast_telemetry_cursor
@@ -910,12 +1035,12 @@ class ProductControlController(QObject):
         self.pending_changed.emit(False)
         self.status_changed.emit(status, {})
 
-    def _finish(self, status: ProductControlStatus) -> None:
+    def _finish(self, status: ProductControlStatus, **values: Any) -> None:
         self._timeout.stop()
         self._pending = None
         self._operation_gateway.release_operation(self._lease_token)
         self.pending_changed.emit(False)
-        self.status_changed.emit(status, {})
+        self.status_changed.emit(status, values)
 
     @Slot(object)
     def _on_destroyed(self, _obj=None) -> None:

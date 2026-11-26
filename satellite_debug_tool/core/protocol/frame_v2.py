@@ -59,6 +59,10 @@ MOUNT_STATUS_VALID_IMU_ROTATION = 1 << 4  # Internal raw-IMU diagnostic only.
 MOUNT_STATUS_VALID_RBV_VERIFIED = 1 << 5
 MOUNT_STATUS_VALID_RESTART_REQUIRED = 1 << 6
 
+# UFD45 v9 manual GEO requires a valid capability bit and its feature flag.
+SERVICE_FEATURE_MANUAL_GEO = 1 << 3
+SERVICE_CAPABILITY_MANUAL_GEO = 1 << 8
+
 
 class CmdType(IntEnum):
     """顶层命令类型，见规范 §4。"""
@@ -96,6 +100,8 @@ class CmdType(IntEnum):
     SERVICE_NAV_SOURCE_INFO = 0x2A
     SERVICE_EXTERNAL_INS_DIAGNOSTICS = 0x2B
     SERVICE_MOUNT_STATUS = 0x2C
+    SERVICE_RECEIVER_SIGNAL = 0x2D
+    SERVICE_MANUAL_GEO_STATUS = 0x2E
     # XESA01 Orbit/TLE service. It uses the Debug v2 envelope but remains
     # independent from continuous engineering telemetry and product service.
     ORBIT_REQUEST = 0x30
@@ -178,7 +184,7 @@ class ParaType(IntEnum):
 
 
 class ServiceControlOp(IntEnum):
-    """AFD01 product-service control operations."""
+    """Product Service control operations."""
 
     SUBSCRIBE = 0
     SET_CONTROL_MODE = 1
@@ -186,6 +192,7 @@ class ServiceControlOp(IntEnum):
     SET_TX_ENABLE = 3
     SET_CAPTURE_PROFILE = 4
     SET_DEVICE_MOUNT = 5
+    APPLY_MANUAL_GEO = 6
 
 
 class ServiceResultCode(IntEnum):
@@ -509,6 +516,7 @@ class OrbitCurrentSample:
     tle_age_days: float
     stale: bool
     visible: bool
+    active_source: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -733,6 +741,100 @@ class ServiceFastState:
     beam_az_deg: float
     beam_el_deg: float
     snr_db: float
+
+
+class ReceiverSignalMetric(IntEnum):
+    UNKNOWN = 0
+    DVB_CNR = 1
+    BEACON_POWER = 2
+    DEMOD_POWER = 3
+
+
+class ReceiverSignalQuality(IntEnum):
+    WAITING = 0
+    VALID = 1
+    UNLOCKED = 2
+    OFFLINE = 3
+    STALE = 4
+
+
+class ManualGeoMode(IntEnum):
+    DVB = 0
+    DETECTOR = 1
+    BEACON = 2
+
+
+@dataclass(frozen=True)
+class ManualGeoConfig:
+    """Manual GEO target with receive and optional transmit parameters."""
+
+    sat_lon_deg: float
+    rx_rf_khz: int
+    rx_lo_mhz: int
+    rx_polar: int
+    receiver_mode: ManualGeoMode
+    symbol_rate_sps: int = 0
+    search_khz: int = 0
+    roll_percent: int = 0
+    tx_rf_khz: int = 0
+    tx_lo_mhz: int = 0
+    tx_modem: int = 0
+
+    @property
+    def if_khz(self) -> int:
+        return self.rx_rf_khz - 1000 * self.rx_lo_mhz
+
+    @property
+    def has_tx_config(self) -> bool:
+        """Whether this target includes transmit parameters."""
+        return self.tx_rf_khz > 0
+
+
+@dataclass(frozen=True)
+class ServiceReceiverSignal:
+    schema: int
+    timestamp: int
+    mode_epoch: int
+    metric: ReceiverSignalMetric
+    quality: ReceiverSignalQuality
+    sample_age_ms: int
+    value: float
+
+
+@dataclass(frozen=True)
+class ServiceManualGeoStatus:
+    """Connection-scoped, device-reported evidence for the active manual GEO."""
+
+    schema: int
+    timestamp: int
+    request_id: int
+    config: Optional[ManualGeoConfig]
+    report_period_ms: int
+    applied: bool
+    beam_sent: bool
+    signal_valid: bool
+    locked: bool
+    tx_applied: bool = False
+    tx_requested: bool = False
+    tx_enabled: bool = False
+    tx_state_valid: bool = False
+
+    @property
+    def tx_enable_ready(self) -> bool:
+        """Return whether fresh active-target evidence permits a TX enable request."""
+        return bool(
+            self.config is not None
+            and self.request_id != 0
+            and self.config.has_tx_config
+            and self.applied
+            and self.tx_applied
+            and self.beam_sent
+            and self.signal_valid
+            and self.locked
+            and self.tx_state_valid
+            and not self.tx_requested
+            and not self.tx_enabled
+        )
 
 
 @dataclass(frozen=True)
@@ -993,6 +1095,8 @@ FrameV2Record = Union[
     ServiceNavigationSourceInfo,
     ServiceExternalInsDiagnostics,
     ServiceFastState,
+    ServiceReceiverSignal,
+    ServiceManualGeoStatus,
     ServiceSlowState,
     ServiceLinkDetail,
     ServiceRfLockStatus,
@@ -1030,6 +1134,7 @@ __all__ = [
     "EVENT_ID_MIN", "EVENT_ID_MAX", "EVENT_ID_USER_MARK",
     "DATA_REPORT_MAX_CHANNELS", "EVENT_PAYLOAD_MAX",
     "SERVICE_FEATURE_DEVICE_MOUNT", "SERVICE_PERSISTED_DEVICE_MOUNT",
+    "SERVICE_FEATURE_MANUAL_GEO", "SERVICE_CAPABILITY_MANUAL_GEO",
     "MOUNT_CONTRACT_FRD1",
     "MOUNT_STATUS_VALID_CONTRACT", "MOUNT_STATUS_VALID_ANGLES",
     "MOUNT_STATUS_VALID_EXPECTED_RBV", "MOUNT_STATUS_VALID_READBACK_RBV",
@@ -1059,6 +1164,8 @@ __all__ = [
     "ServiceIdentity", "ServiceHardwareIdentity",
     "ServiceNavigationSourceInfo", "ServiceExternalInsDiagnostics",
     "ServiceFastState", "ServiceSlowState", "ServiceLinkDetail",
+    "ServiceReceiverSignal", "ReceiverSignalMetric", "ReceiverSignalQuality",
+    "ServiceManualGeoStatus", "ManualGeoConfig", "ManualGeoMode",
     "ServiceRfLockStatus",
     "ServiceComponentValue", "ServiceComponentHealth",
     "ServiceCapabilities", "ServiceMountStatus", "ServiceControlResponse",

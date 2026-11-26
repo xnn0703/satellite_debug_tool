@@ -24,7 +24,10 @@ from satellite_debug_tool.core.protocol import (
     ChannelSample,
     DataReport,
     DataType,
+    ReceiverSignalMetric,
+    ReceiverSignalQuality,
     ServiceFastState,
+    ServiceReceiverSignal,
     ServiceSlowState,
 )
 
@@ -44,6 +47,9 @@ class CustomerPlaybackChannel(IntEnum):
     LONGITUDE = 6
     LATITUDE = 7
     ALTITUDE = 8
+    DVB_CNR = 9
+    BEACON_POWER = 10
+    DEMOD_POWER = 11
 
 
 @dataclass(frozen=True)
@@ -139,14 +145,26 @@ CUSTOMER_CHANNEL_SPECS = (
         20000.0,
         CHANNEL_ROLE_GPS_ALT,
     ),
+    CustomerChannelSpec(CustomerPlaybackChannel.DVB_CNR, "DVB CNR", "dB", 3, -10.0, 30.0, "rx_dvb_cnr"),
+    CustomerChannelSpec(CustomerPlaybackChannel.BEACON_POWER, "Beacon power", "dBm", 4, -120.0, 0.0, "rx_beacon_power"),
+    CustomerChannelSpec(CustomerPlaybackChannel.DEMOD_POWER, "Demodulated power", "dBm", 4, -120.0, 0.0, "rx_demod_power"),
 )
+
+
+_SIGNAL_CHANNELS = {
+    ReceiverSignalMetric.DVB_CNR: CustomerPlaybackChannel.DVB_CNR,
+    ReceiverSignalMetric.BEACON_POWER: CustomerPlaybackChannel.BEACON_POWER,
+    ReceiverSignalMetric.DEMOD_POWER: CustomerPlaybackChannel.DEMOD_POWER,
+}
 
 
 def customer_channel_entries(
     translate: Callable[[str], str] = lambda text: text,
+    *, receiver_signals: bool = False,
 ) -> list[ChannelDefEntry]:
     """Build the synthetic profile used only by the customer playback chart."""
 
+    excluded = {CustomerPlaybackChannel.SNR} if receiver_signals else set(_SIGNAL_CHANNELS.values())
     return [
         ChannelDefEntry(
             channel_id=int(spec.channel),
@@ -159,11 +177,12 @@ def customer_channel_entries(
             display_max=spec.display_max,
         )
         for spec in CUSTOMER_CHANNEL_SPECS
+        if spec.channel not in excluded
     ]
 
 
 class CustomerPlaybackProjector:
-    """Convert product-service or legacy Debug records into nine stable curves."""
+    """Convert product-service or legacy Debug records into stable physical-quantity curves."""
 
     def __init__(
         self,
@@ -175,6 +194,10 @@ class CustomerPlaybackProjector:
         self._prefer_product_service = bool(prefer_product_service)
         self._clock = U32UptimeMapper()
         self._legacy_ids: dict[int, int] = {}
+        self._signal_scope: Optional[tuple[int, CustomerPlaybackChannel]] = None
+        self._signal_source_ms: Optional[int] = None
+        self._signal_report_ms: Optional[int] = None
+        self._signal_gap = False
         if source_profile is not None and source_hw_type:
             for spec in CUSTOMER_CHANNEL_SPECS:
                 entry = source_profile.find_channel_by_role(
@@ -186,11 +209,45 @@ class CustomerPlaybackProjector:
     def project(self, record: object) -> Optional[DataReport]:
         if isinstance(record, ServiceFastState):
             return self._project_fast(record)
+        if isinstance(record, ServiceReceiverSignal):
+            return self._project_receiver_signal(record)
         if isinstance(record, ServiceSlowState):
             return self._project_slow(record)
         if isinstance(record, DataReport) and not self._prefer_product_service:
             return self._project_legacy(record)
         return None
+
+    def begin_epoch(self) -> None:
+        """Clear signal admission state at a recorded connection boundary."""
+        self._signal_scope = None
+        self._signal_source_ms = None
+        self._signal_report_ms = None
+        self._signal_gap = False
+
+    def _project_receiver_signal(self, record: ServiceReceiverSignal) -> Optional[DataReport]:
+        report_ms = self._clock.add(record.timestamp)
+        if self._signal_report_ms is not None and report_ms <= self._signal_report_ms:
+            return None
+        self._signal_report_ms = report_ms
+        channel = _SIGNAL_CHANNELS.get(record.metric)
+        scope = None if channel is None else (record.mode_epoch, channel)
+        samples: list[ChannelSample] = []
+        valid = channel is not None and record.quality == ReceiverSignalQuality.VALID
+        scope_changed = self._signal_scope != scope
+        if (scope_changed or not valid) and not self._signal_gap:
+            if self._signal_scope is not None and self._signal_source_ms is not None:
+                samples.append(ChannelSample(int(self._signal_scope[1]), float("nan")))
+                self._signal_gap = True
+        if scope_changed:
+            self._signal_source_ms = None
+        self._signal_scope = scope
+        if valid:
+            source_ms = report_ms - record.sample_age_ms
+            if self._signal_source_ms is None or source_ms > self._signal_source_ms:
+                self._signal_source_ms = source_ms
+                self._signal_gap = False
+                samples.append(ChannelSample(int(channel), record.value))
+        return DataReport(report_ms, samples) if samples else None
 
     def _report(
         self, timestamp: int, samples: list[ChannelSample]

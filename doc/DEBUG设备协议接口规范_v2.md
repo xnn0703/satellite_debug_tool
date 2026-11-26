@@ -60,8 +60,8 @@
 └────────┴──────────┴──────────┴──────────┴────────┴────────┴────────┘
 ```
 
-`*` 命令空间分段分配：通用 Debug/GNSS/Tracking/INS 工程流为 `0x01..0x12`，Product Service（AFD01 / AFD01A / AFD01B2 / AFD01C / AFD01D / ESA01）为
-`0x20..0x2C`，XESA01 Orbit 为 `0x30..0x31`；中间保留值不因图中范围而成为有效命令。
+`*` 命令空间分段分配：通用 Debug/GNSS/Tracking/INS 工程流为 `0x01..0x12`，Product Service（AFD01 / AFD01A / AFD01B2 / AFD01C / AFD01D / ESA01 / UFD45）为
+`0x20..0x2E`，XESA01 和 UFD45 Orbit 为 `0x30..0x31`；中间保留值不因图中范围而成为有效命令。
 
 CRC16-CCITT（poly=0x1021, init=0xFFFF），计算范围：帧头起至数据末尾（不含 CRC 和帧尾）。
 
@@ -106,7 +106,9 @@ CRC16-CCITT（poly=0x1021, init=0xFFFF），计算范围：帧头起至数据末
 | 0x2A | `SERVICE_NAV_SOURCE_INFO` | D→H | 导航源角色与外部 INS 能力 | 接入时 + 0.2 Hz |
 | 0x2B | `SERVICE_EXTERNAL_INS_DIAGNOSTICS` | D→H | 已配置外部 INS 的类型化诊断 | 1 Hz |
 | 0x2C | `SERVICE_MOUNT_STATUS` | D→H | 设备安装姿态、期望/读回 RBV | 接入时 + 1 Hz |
-| 0x30 | `ORBIT_REQUEST` | H→D | XESA01 TLE 目录、预测、选星和上传请求 | 按需 |
+| 0x2D | `SERVICE_RECEIVER_SIGNAL` | D→H | UFD45 接收量、质量与采样龄期 | 订阅期间 |
+| 0x2E | `SERVICE_MANUAL_GEO_STATUS` | D→H | UFD45 手动 GEO 目标、调谐与发射证据 | 订阅期间 |
+| 0x30 | `ORBIT_REQUEST` | H→D | TLE 目录、预测、选星和上传请求 | 按需 |
 | 0x31 | `ORBIT_REPORT` | D→H | 带 request_id 的 Orbit 分页响应/确认 | 按需 |
 
 **定义帧（0x04/0x05/0x06/0x07/0x0C）**：下位机启动后立刻全量发送，之后每 5 秒重发一次（处理 UDP 丢包 / 上位机后接入）。上位机也可主动 `CONTROL` 请求重发。`PROFILE_SEMANTICS` 是 M13 扩展帧，不参与握手 ready 判定；旧上位机可忽略，旧下位机缺失时上位机按名称 fallback。
@@ -493,12 +495,13 @@ signal[N]:
   `LOCK` 与 `USED` 是两个独立维度，未参与解算的锁定信号仍应显示 C/N0。
 - 旧上位机把 0x0F/0x10 当 RawFrame 忽略；新上位机继续兼容 0x0D/0x0E 和旧 SDB。
 
-### 5.16 产品服务扩展 (0x20~0x2C)
+### 5.16 产品服务扩展 (0x20~0x2E)
 
 **用途**：为客户工作台提供稳定的产品语义。该扩展复用 v2 帧包络，但不依赖动态
 `CHANNEL_DEFINE/STATE_DEFINE` 名称；工程 Debug 与产品服务可以同时存在。上位机当前登记
 AFD01、AFD01A、AFD01B2、AFD01C 与 ESA01：旧 AFD01 兼容 service protocol 2~8；
-AFD01A、AFD01B2、AFD01C 使用 protocol 8；ESA01 使用完整的 protocol 6。
+AFD01A、AFD01B2、AFD01C、AFD01D 使用 protocol 8。ESA01 使用完整的 protocol 6。
+UFD45 使用 protocol 9，产品身份为 `ufd45` / `UFD45`。
 AFD01A 是后续出货的原 AFD01 型号，仍使用独立 `afd01a` / `AFD01A` 设备身份；
 AFD01B2 使用 `afd01b2` / `AFD01B2`。四种 AFD01 产品的 OTA 包和试产 recipe 精确匹配各自身份。
 其他 `hw_type` 不支持客户 Product Service，收到 0x25 必须明确返回不支持，不能靠同名 Debug
@@ -599,7 +602,8 @@ polarization_mask, feature_flags, capture_profile_mask u8, u8, u8
 `polarization_mask` 的 bit 位置等于极化枚举值；AFD01、AFD01C 与 ESA01/503 当前均为 `0x0C`。
 ESA01/503 当前声明的 RX 范围为 17700~21200 MHz，TX 范围为 27500~31000 MHz。
 `feature_flags.bit0` 表示
-收发极化可独立设置，bit1 表示支持发射控制，bit2 表示支持设备安装姿态原子配置与0x2C读回。
+收发极化可独立设置，bit1 表示支持发射控制，bit2 表示支持设备安装姿态原子配置与 0x2C 读回。
+UFD45 Product Service v9 的 `valid_mask.bit8=1` 且 `feature_flags.bit3=1` 声明 §5.16.14 的手动 GEO 能力。
 `capture_profile_mask.bit0=customer_live`，
 bit1=`support_full`。
 客户 RF 控制只有在 bit0..5 均有效且 `feature_flags.bit0=1` 时才可启用；bit5 缺失或 bit0 为
@@ -621,9 +625,10 @@ payload       bytes
 | 0 | `SUBSCRIBE` | `fast_rate_hz u8`，范围 1~20 |
 | 1 | `SET_CONTROL_MODE` | `mode u8`，0=AUTO / 1=MANUAL |
 | 2 | `APPLY_RF` | `rx_freq f32 + tx_freq f32 + rx_polar u8 + tx_polar u8`，原子应用 |
-| 3 | `SET_TX_ENABLE` | `enabled u8`，0/1 |
+| 3 | `SET_TX_ENABLE` | AFD01 为 `enabled u8`；UFD45 手动 GEO 为 `target_request_id u32 + enabled u8`，0/1 |
 | 4 | `SET_CAPTURE_PROFILE` | `profile u8`，0=customer_live / 1=support_full |
 | 5 | `SET_DEVICE_MOUNT` | `mount_yaw f32 + mount_pitch f32 + mount_roll f32`，单位度；总 DATA 长度固定18 B |
+| 6 | `APPLY_MANUAL_GEO` | UFD45 手动 GEO 收发配置，详见 §5.16.14 |
 
 `SUBSCRIBE` 是上位机的 Product Service 发现与保活请求：连接后立即发送一次，确认后每 1000 ms
 使用新的 `request_id` 幂等重发，断开后停止。未收到保活时是否执行发射 fail-close 属于具体产品和
@@ -809,7 +814,82 @@ operation 5成功后，设备发布带新角度且`restart_required=1`的新0x2C
 `attitude_source`代替这三个稳定配置事实；其他配置不要求RBV验证。请求、ACK或重启指令发送成功均不能单独
 作为安装姿态已应用证据。
 
-### 5.17 XESA01 Orbit/TLE 扩展 (0x30~0x31)
+#### 5.16.13 `SERVICE_RECEIVER_SIGNAL` (0x2D)
+
+UFD45 Product Service v9 使用固定小端格式 `<BIIBBHf`，DATA 长度 17 B。
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `schema` | u8 | 固定 1 |
+| `timestamp_ms` | u32 | 报告时设备 uptime |
+| `mode_epoch` | u32 | 接收量或中心频率变化时递增的模式代际 |
+| `metric` | u8 | 0 未知，1 DVB CNR（dB），2 信标功率（dBm），3 检波功率（dBm） |
+| `quality` | u8 | 0 等待，1 有效，2 未锁定，3 离线，4 陈旧 |
+| `sample_age_ms` | u16 | 采样距报告的毫秒数，65535 表示未知或超出范围 |
+| `value` | f32 | 质量为有效时可读的物理量 |
+
+接收端依据 `timestamp_ms - sample_age_ms` 去除重复采样。总览在模式代际变化时重开该量的五分钟曲线。
+回放按量纲写入独立曲线，并为质量丢失与模式变化保留断点。
+
+`SERVICE_LINK_DETAIL` 保持原布局。UFD45 v9 用 valid_mask bit16 指明当前 LEO 目标来自上位机，
+bit17 指明来自基带。来源位和 bit5 表示同一份当前 NORAD 回读，可表示尚未出现在上位机目录中的目标。
+没有来源位时，目标来源未知。
+
+#### 5.16.14 UFD45 手动 GEO (0x21/0x25/0x26/0x2E)
+
+上位机依据设备身份和 0x24 能力开放手动 GEO。使用 `SET_CONTROL_MODE` 切换 AUTO（0）或 MANUAL（1），
+以 ACK 后新收到的 0x21 `valid_mask.bit0=1` 和对应 `control_mode` 确认切换。MANUAL 将选星控制
+交给上位机，指向和捕获由终端跟踪引擎处理。进入 MANUAL 后，基带激活请求由固件按控制模式拒绝。
+切回 AUTO 清退手动目标和发射许可，并允许基带恢复控制。LEO 继续只收。
+
+`APPLY_MANUAL_GEO` 的完整 DATA 为 34 B，小端格式 `<BIBfIIIHBBBIHB`。
+请求头为 `schema=1`、非零 `request_id` 和 `operation=6`，其余字段按下表排列。
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `sat_lon_deg` | f32 | GEO 经度，东经为正，范围 −180 至 180 度 |
+| `rx_rf_khz` | u32 | 下行频点，kHz |
+| `rx_lo_mhz` | u32 | LNB 本振，9750 / 10600 / 11300 MHz |
+| `symbol_rate_sps` | u32 | DVB 或检波符号率，symbols/s |
+| `search_khz` | u16 | 检波或单音信标搜索半窗，kHz |
+| `rx_polar` | u8 | 0=V、1=H、2=L、3=R |
+| `receiver_mode` | u8 | 0=DVB、1=检波、2=单音信标 |
+| `roll_percent` | u8 | 检波滚降的百分数整数，例如 35 对应 0.35 |
+| `tx_rf_khz` | u32 | 上行频点，kHz |
+| `tx_lo_mhz` | u16 | BUC 本振，12800 / 13050 MHz |
+| `tx_modem` | u8 | 0=内置基带、1=外置基带 |
+
+未使用的 RX 模式字段填零。DVB 的中频为 `[950, 2200)` MHz，符号率 100000 至 499999999 symbols/s。
+检波的整个搜索区间应落在该中频范围内，符号率 100000 至 40000000 symbols/s，半窗 100 至 5000 kHz，
+滚降 1 至 35。单音信标半窗 50 至 245 kHz，整个区间应落在 `[950, 2200]` MHz。
+三个 TX 字段均为零表示省略 TX 配置。存在 TX 配置时，TX RF 减去 BUC 本振应落在 `[950, 2200)` MHz。
+
+UFD45 的 `SET_TX_ENABLE` 完整 DATA 为 11 B。标准六字节头之后是当前选中配置的
+`target_request_id u32` 和 `enabled u8`。仅当前 MANUAL GEO 目标受理操作。
+启用要求接收、锁定和 BUC 已就绪，设备在当前 TX 波束与 TX 阵面使能均已由 SPI 写出后才开启 BUC。
+关闭可在失锁时发出。配置或发射操作的 0x26 只确认接受，`applied_mask=0`。同设备操作使用同一事务租约。
+模式、配置及发射操作重传使用原请求号，设备在最近八条接受记录且 10 秒内复用回执。
+
+`SERVICE_MANUAL_GEO_STATUS`（0x2E）的 DATA 为 40 B，格式 `<BIIBfIIIHBBBHIHB`。
+依次编码 `schema u8`、`timestamp_ms u32`、选中的配置 `request_id u32`、`flags u8`、表中 RX 字段、
+`report_period_ms u16` 和表中 TX 字段。周期为零表示周期回读待确认。没有当前手动 GEO 时，
+`request_id`、`flags` 及所有配置和周期字段均为零。
+
+| `flags` 位 | 设备证据 |
+|---|---|
+| 0 | 本次 LNB 和 LX-XB-M 配置回读匹配 |
+| 1 | 本次目标的 RX 波束已从 SPI 写出 |
+| 2 | 本次目标的有效接收样本 |
+| 3 | Tracking 当前锁定 |
+| 4 | BUC 本振锁定，LO 和基带选择回读与当前目标匹配 |
+| 5 | 当前目标的 TX 请求已生效 |
+| 6 | BUC 回读 TX 已开启，仅 bit7 有效时使用 |
+| 7 | BUC TX 状态回读有效 |
+
+上位机收到 ACK 后继续等待本次目标和配置匹配的 0x2E。发射操作等待与当前目标匹配的 TX 请求和
+BUC 实际回读。TX 频点随目标提交，用于 TX 波束计算。BUC 回包提供本振、基带选择和使能状态。
+
+### 5.17 Orbit/TLE 扩展 (0x30~0x31)
 
 Orbit Service 复用 Debug v2 envelope，但不依赖 `DEBUG_ENABLE`，也不会因 capability/查询请求隐式打开连续
 工程遥测。所有多字节整数和 float32 均为 little-endian。
@@ -844,7 +924,7 @@ operation 和请求 payload：
 | 4 | `CURRENT` | `norad:u32, page:u16`；0=all | generation、total/page/count、卫星 LLA、az/el/range、TLE age/flags |
 | 5 | `PREDICT_SUBMIT` | `norad:u32, horizon:u32, step:u16, min_el:f32` | job/generation/参数、起点 UTC、固定站位 LLA、assumption flags |
 | 6 | `PREDICT_PAGE` | `job:u32, page:u16` | 单星每页 16 点；all 每页 8 颗首过境摘要 |
-| 7 | `SELECT` | `norad:u32` | 无 payload；只替换 tracking target，不改变 TX |
+| 7 | `SELECT` | `norad:u32` | 无 payload。UFD45 使用非零 NORAD 激活 LEO 下行，0 恢复当前 GEO 目标 |
 | 8 | `UPLOAD_BEGIN` | `size:u32, crc32:u32` | 接受的文件总长度 |
 | 9 | `UPLOAD_CHUNK` | `offset:u32, len:u16, bytes[1..1012]` | 已确认的累计 offset；bytes 上限固定为 1012 B |
 | 10 | `UPLOAD_END` | — | 长度/CRC/parser/原子替换和 rescan 结果 |
@@ -857,9 +937,10 @@ bit3=array sky snapshot；未声明 bit3 的旧固件继续使用 `CURRENT`，�
 `CATALOG` 每页最多 4 项。每项为
 `norad:u32, epoch_unix_s:u32, name_len:u8, source_len:u8, name:utf8, source:utf8`。`CURRENT` 每项为
 `norad:u32, utc_unix_ms:u64, sat_lat/lon/alt:f32×3, az/el/range:f32×3, tle_age_days:f32, flags:u8`，
-flags bit0=stale、bit1=地平线以上。
+flags bit0=stale、bit1=地平线以上。UFD45 另用 bit2/bit3 表示当前目标由上位机/基带激活。
 
-`PREDICT_PAGE` 首字节 `mode=0` 表示单星采样，`mode=1` 表示 all-satellite 首过境摘要；之后固定包含
+UFD45 的 `PREDICT_SUBMIT` 要求具体的非零 NORAD。
+`PREDICT_PAGE` 首字节 `mode=0` 表示单星采样，`mode=1` 表示 XESA01 的 all-satellite 首过境摘要，之后固定包含
 `job_id:u32, page:u16, generation:u32, total:u16, count:u8`。预测提交的 `assumption_flags.bit0` 表示整个
 窗口固定使用请求时地面站位置。上位机不得将该结果标成未来真实平台姿态或可直接执行的 TX 波束命令。
 `PREDICT_PAGE` 在 Debug RX 上只完成校验与排队，页内 SGP4 计算和回包由低优先级 Orbit owner 异步执行；
@@ -899,7 +980,7 @@ flags bit0=stale、bit1=地平线可见、bit2=阵面正半球、bit3=硬离轴�
 snapshot ID、generation 和元数据的连续分页后才能原子替换显示；迟到页、缺页和跨 generation 页必须丢弃。
 本操作只读，不执行阵面指向、自动换星或 TX 授权。
 
-上传会话使用同一个 request ID，严格等待每片 ACK 后再发送下一 offset；总文件最大 64 KiB。
+上传会话使用同一个 request ID，严格等待每片 ACK 后再发送下一 offset。XESA01 最大文件 64 KiB，UFD45 以设备声明的上限为准。
 `UPLOAD_CHUNK.bytes` 为 1..1012 B，1012 B 上限独立于 `MAX_DATA_LENGTH=1536`，不得因长帧能力自动增大。
 上位机可显式 `UPLOAD_ABORT`；设备会回收 10 秒无合法分片的会话。乱序、重复、越界、错误 CRC、坏 TLE
 或未知版本均失败关闭，并保留旧 active catalog。

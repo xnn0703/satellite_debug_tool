@@ -77,6 +77,7 @@ from satellite_debug_tool.core.protocol import (
     build_orbit_capabilities,
     build_orbit_select,
     build_orbit_sky_snapshot,
+    build_orbit_upload_abort,
 )
 from satellite_debug_tool.core.session import (
     CaptureProfileController,
@@ -87,8 +88,10 @@ from satellite_debug_tool.core.session import (
     DebugController,
     DebugRequestResult,
     DeviceSessionCore,
+    LegacySessionOperationGateway,
     ProductSubscriptionController,
     SessionOperationClass,
+    SessionOperationGateway,
     SessionRecorderKind,
     SessionRecorderLease,
     SessionRegistry,
@@ -134,6 +137,7 @@ class LiveView(QWidget):
     customer_capture_stage_changed = Signal(str)
     capture_profile_resync_changed = Signal(bool)
     orbit_capability_changed = Signal(bool)
+    orbit_mutation_timeout = Signal(object)
 
     def __init__(
         self,
@@ -190,6 +194,12 @@ class LiveView(QWidget):
         self._orbit_sky_timer = QTimer(self)
         self._orbit_sky_timer.setInterval(1000)
         self._orbit_sky_timer.timeout.connect(self.request_orbit_sky_refresh)
+        self._orbit_mutation: Optional[tuple[SessionOperationGateway, int, OrbitOperation]] = None
+        self._orbit_mutation_owner = object()
+        self._orbit_mutation_timer = QTimer(self)
+        self._orbit_mutation_timer.setSingleShot(True)
+        self._orbit_mutation_timer.setInterval(5000)
+        self._orbit_mutation_timer.timeout.connect(self._on_orbit_mutation_timeout)
         self._product_store = self._session_core.product_store
         self._product_subscription_controller = (
             ProductSubscriptionController(self._session_core, parent=self)
@@ -205,6 +215,7 @@ class LiveView(QWidget):
         self._orbit_dock: Optional[QDockWidget] = None
         self._orbit_store.capability_changed.connect(self._on_orbit_capability_changed)
         self._orbit_store.changed.connect(self._on_orbit_store_changed)
+        self._orbit_store.cleared.connect(self._release_orbit_mutation)
         self._event_log.event_added.connect(self._on_event_added_for_chart)
         self._profile_store.profile_changed.connect(self._on_profile_changed_sync)
         self._session_core.record_received.connect(self._on_session_record)
@@ -498,14 +509,86 @@ class LiveView(QWidget):
             return False
         return True
 
+    def orbit_geo_supported(self) -> bool:
+        model = self._product_store.product_identity or self._profile_store.current_hw_type()
+        return self._orbit_store.available and (model or "").casefold() == "ufd45"
+
     def select_orbit_tracking_target(self, norad_id: int) -> bool:
-        """Send the existing confirmed single-target selection; this never controls TX."""
-        if not self._is_connected or not (1 <= int(norad_id) <= 0xFFFFFFFF):
+        """Request one tracking target through the lease shared with catalog mutations."""
+        norad_id = int(norad_id)
+        if not 0 <= norad_id <= 0xFFFFFFFF or (norad_id == 0 and not self.orbit_geo_supported()):
             return False
-        return self._send_control_frame(
-            build_orbit_select(self.next_product_request_id(), int(norad_id)),
-            operation=SessionOperationClass.MUTATING,
+        request_id = self.next_product_request_id()
+        return self._send_orbit_mutation(
+            OrbitOperation.SELECT, request_id, build_orbit_select(request_id, norad_id),
+            (("norad_id", norad_id),),
         )
+
+    def _send_orbit_query(self, frame: bytes) -> bool:
+        return self._send_control_frame(frame, operation=SessionOperationClass.READ_ONLY_QUERY)
+
+    def _send_orbit_mutation(
+        self,
+        operation: OrbitOperation,
+        request_id: int,
+        frame: bytes,
+        target_facts: tuple[tuple[str, object], ...] = (),
+    ) -> bool:
+        if not self._is_connected or not self._orbit_store.available:
+            return False
+        pending = self._orbit_mutation
+        owner = self._orbit_mutation_owner
+        if pending is None:
+            if operation not in {OrbitOperation.SELECT, OrbitOperation.SCAN, OrbitOperation.UPLOAD_BEGIN}:
+                return False
+            self._sync_session_transport()
+            gateway = self.new_operation_gateway()
+            if gateway is None:
+                if self._customer_binding is not None:
+                    return False
+                gateway = LegacySessionOperationGateway(self._session_core)
+            if not gateway.try_acquire_operation(owner, purpose=f"orbit:{operation.name.lower()}"):
+                self.status_message.emit(tr("Another device operation is active"), 3000)
+                return False
+            self._orbit_mutation = (gateway, request_id, operation)
+            if not gateway.update_operation_context(
+                owner, request_id=request_id, target_facts=(("operation", operation.name), *target_facts)
+            ):
+                self._release_orbit_mutation()
+                return False
+        else:
+            gateway, active_id, last_operation = pending
+            if (
+                request_id != active_id
+                or last_operation not in {OrbitOperation.UPLOAD_BEGIN, OrbitOperation.UPLOAD_CHUNK}
+                or operation not in {OrbitOperation.UPLOAD_CHUNK, OrbitOperation.UPLOAD_END, OrbitOperation.UPLOAD_ABORT}
+            ):
+                return False
+            self._orbit_mutation = (gateway, request_id, operation)
+        self._orbit_mutation_timer.start()
+        if gateway.send(frame, operation=SessionOperationClass.MUTATING):
+            return True
+        self._release_orbit_mutation()
+        return False
+
+    @Slot()
+    def _release_orbit_mutation(self) -> None:
+        self._orbit_mutation_timer.stop()
+        pending, self._orbit_mutation = self._orbit_mutation, None
+        if pending is not None:
+            pending[0].release_operation(self._orbit_mutation_owner)
+
+    @Slot()
+    def _on_orbit_mutation_timeout(self) -> None:
+        pending = self._orbit_mutation
+        if pending is None:
+            return
+        gateway, request_id, operation = pending
+        if operation in {OrbitOperation.UPLOAD_BEGIN, OrbitOperation.UPLOAD_CHUNK, OrbitOperation.UPLOAD_END}:
+            gateway.send(build_orbit_upload_abort(request_id), operation=SessionOperationClass.MUTATING)
+        self._release_orbit_mutation()
+        self.orbit_mutation_timeout.emit(request_id)
+        self.status_message.emit(tr("Orbit request timed out"), 3500)
 
     def _reset_orbit_sky_request(self) -> None:
         self._orbit_sky_request_active = False
@@ -2876,15 +2959,17 @@ class LiveView(QWidget):
             if report.request_id == self._orbit_sky_request_id:
                 self._reset_orbit_sky_request()
             return
-        if isinstance(report, OrbitStatusReport) and report.operation == OrbitOperation.SELECT:
-            if report.status == OrbitStatus.OK:
-                self.status_message.emit(tr("Tracking target accepted; TX state was not changed"), 3500)
-            else:
-                self.status_message.emit(
-                    tr("Orbit request {operation} failed: {status}", operation=report.operation.name,
-                       status=report.status.name),
-                    5000,
-                )
+        if isinstance(report, OrbitStatusReport):
+            pending = self._orbit_mutation
+            if pending is not None and (report.request_id, report.operation) == pending[1:]:
+                self._release_orbit_mutation()
+                if report.status != OrbitStatus.OK:
+                    self.status_message.emit(tr(
+                        "Orbit request {operation} failed: {status}",
+                        operation=report.operation.name, status=report.status.name,
+                    ), 5000)
+                elif report.operation == OrbitOperation.SELECT:
+                    self.status_message.emit(tr("Tracking target accepted by device"), 3500)
             return
         if (
             not isinstance(report, OrbitSkyReport)
@@ -2946,12 +3031,16 @@ class LiveView(QWidget):
 
             self._orbit_widget = OrbitWidget(
                 self._orbit_store,
-                self._send_control_frame,
+                self._send_orbit_query,
                 self.next_product_request_id,
                 self.is_connected,
                 self.set_orbit_sky_consumer,
                 self.request_orbit_sky_refresh,
+                send_mutation=self._send_orbit_mutation,
+                select_target=self.select_orbit_tracking_target,
+                geo_supported=self.orbit_geo_supported,
             )
+            self.orbit_mutation_timeout.connect(self._orbit_widget.on_mutation_timeout)
             self._orbit_widget.set_theme(self._theme)
             self._orbit_widget.status_message.connect(self.status_message)
             self._orbit_dock = QDockWidget(tr("Satellite catalog and orbit prediction — Live"), self)

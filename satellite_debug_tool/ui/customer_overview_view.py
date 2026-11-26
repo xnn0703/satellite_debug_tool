@@ -36,6 +36,7 @@ from satellite_debug_tool.core.product import (
     TrackingPhase,
 )
 from satellite_debug_tool.core.profile import CHANNEL_ROLE_SNR
+from satellite_debug_tool.core.protocol import ReceiverSignalMetric, ReceiverSignalQuality
 from satellite_debug_tool.i18n import register_translatable, tr, tr_source
 from satellite_debug_tool.ui import icons, styles as S
 from satellite_debug_tool.core.production.fixture_telemetry import FixtureTelemetryBus
@@ -217,6 +218,13 @@ class _MetricValue(QWidget):
         self._layout.setContentsMargins(*margins[:4])
         self._layout.setSpacing(margins[4])
         set_semantic_property(self, "density", density)
+
+    def set_quantity(self, title_source: str, unit: str) -> None:
+        if (self._title_source, self._unit) == (title_source, unit):
+            return
+        self._title_source = title_source
+        self._unit = unit
+        self.retranslate_ui()
 
     def set_product_value(self, value: ProductValue, decimals: int = 2) -> None:
         if value.value is None:
@@ -1321,14 +1329,24 @@ class CustomerOverviewView(QWidget):
         elif mode.value == SatelliteMode.LEO_TLE:
             name = op.satellite_name
             sat_id = op.satellite_id
+            origin = op.satellite_target_source
             if name.value:
                 selected.append(name)
                 text = str(name.value)
+                if sat_id.value is not None and origin.value is not None:
+                    selected.append(sat_id)
+                    text = tr("{name} · NORAD {id}", name=name.value, id=sat_id.value)
             elif sat_id.value is not None:
                 selected.append(sat_id)
                 text = tr("NORAD {id}", id=sat_id.value)
             else:
                 text = tr("LEO/TLE")
+            if origin.value == "desktop":
+                selected.append(origin)
+                text += " · " + tr("Active via desktop")
+            elif origin.value == "modem":
+                selected.append(origin)
+                text += " · " + tr("Active via modem")
         else:
             for candidate in (op.satellite_name, op.satellite_id):
                 if candidate.value is not None:
@@ -1396,13 +1414,37 @@ class CustomerOverviewView(QWidget):
         )
 
     def _refresh_snr(self, snapshot: ProductSnapshot) -> None:
-        self._snr_readout.set_product_value(snapshot.operation.snr_db, 2)
-        if (self._service_store is not None
-                and self._service_store.telemetry_ready
-                and snapshot.source == "product_service"):
-            times, values = self._service_store.snr_history(window_s=300.0)
+        product = snapshot.identity.model.value or self._live.profile_store().current_hw_type() or ""
+        if product.casefold() == "ufd45" and self._service_store is not None:
+            metric, quality, value = self._service_store.receiver_signal()
+            labels = {
+                ReceiverSignalMetric.DVB_CNR: (tr_source("DVB CNR"), "dB"),
+                ReceiverSignalMetric.BEACON_POWER: (tr_source("Beacon power"), "dBm"),
+                ReceiverSignalMetric.DEMOD_POWER: (tr_source("Demodulated power"), "dBm"),
+            }
+            title, unit = labels.get(metric, (tr_source("Signal strength"), ""))
+            self._snr_readout.set_quantity(title, unit)
+            self._snr_plot.setLabel("left", tr(title), units=unit)
+            self._snr_readout.set_product_value(value, 2)
+            quality_text = {
+                ReceiverSignalQuality.WAITING: tr("Waiting for signal"),
+                ReceiverSignalQuality.UNLOCKED: tr("Signal unlocked"),
+                ReceiverSignalQuality.OFFLINE: tr("Receiver offline"),
+                ReceiverSignalQuality.STALE: tr("Signal stale"),
+            }.get(quality, "")
+            self._snr_readout.quality.setText(quality_text)
+            self._snr_readout.quality.setVisible(bool(quality_text))
+            times, values = self._service_store.receiver_signal_history()
         else:
-            times, values = self._projector.channel_history(CHANNEL_ROLE_SNR, window_s=300.0)
+            self._snr_readout.set_quantity(tr_source("SNR"), "dB")
+            self._snr_plot.setLabel("left", tr("SNR"), units="dB")
+            self._snr_readout.set_product_value(snapshot.operation.snr_db, 2)
+            if (self._service_store is not None
+                    and self._service_store.telemetry_ready
+                    and snapshot.source == "product_service"):
+                times, values = self._service_store.snr_history(window_s=300.0)
+            else:
+                times, values = self._projector.channel_history(CHANNEL_ROLE_SNR, window_s=300.0)
         self._snr_curve.setData(times, values)
         finite_values = [float(value) for value in values if math.isfinite(float(value))]
         if finite_values:

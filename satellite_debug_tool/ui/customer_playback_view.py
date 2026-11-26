@@ -68,6 +68,9 @@ def _customer_channel_name(source: str) -> str:
         "Beam azimuth": tr("Beam azimuth"),
         "Beam elevation": tr("Beam elevation"),
         "SNR": tr("SNR"),
+        "DVB CNR": tr("DVB CNR"),
+        "Beacon power": tr("Beacon power"),
+        "Demodulated power": tr("Demodulated power"),
         "Longitude": tr("Longitude"),
         "Latitude": tr("Latitude"),
         "Altitude": tr("Altitude"),
@@ -181,7 +184,9 @@ class CustomerPlaybackView(QWidget):
         self._profile_store.apply_meta(
             MetaInfo(2, "", CUSTOMER_PLAYBACK_HW_TYPE, "")
         )
-        entries = customer_channel_entries(_customer_channel_name)
+        entries = customer_channel_entries(
+            _customer_channel_name, receiver_signals=self._identity_parts[0].strip().casefold() == "ufd45"
+        )
         if self._fixture_alignment.has_attitude:
             entries.extend(fixture_attitude_channel_entries(0, tr))
         self._profile_store.apply_channel_define(

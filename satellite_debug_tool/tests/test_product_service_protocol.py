@@ -699,3 +699,62 @@ def test_service_control_builders_reject_invalid_values() -> None:
         build_service_apply_rf(1, float("nan"), 29798.0, 0, 0)
     with pytest.raises(CodecError):
         build_service_apply_rf(1, 19798.0, 29798.0, 4, 0)
+
+
+def test_ufd45_receiver_signal_wire_history_and_playback_quality(qapplication_session):
+    import math
+
+    from satellite_debug_tool.core.product import CustomerPlaybackChannel, CustomerPlaybackProjector
+    from satellite_debug_tool.core.protocol.codec_v2 import decode_service_receiver_signal
+
+    store = ProductServiceStore()
+    projector = CustomerPlaybackProjector(prefer_product_service=True)
+    metric = protocol.ReceiverSignalMetric
+    quality = protocol.ReceiverSignalQuality
+
+    def record(timestamp, epoch, mode, state, age_ms, value):
+        return _decode(
+            CmdType.SERVICE_RECEIVER_SIGNAL,
+            struct.pack("<BIIBBHf", 1, timestamp, epoch, mode, state, age_ms, value),
+        )
+
+    valid = record(1000, 1, metric.DVB_CNR, quality.VALID, 20, 12.5)
+    assert store.feed(valid, received_monotonic=5.0)
+    kind, state, reading = store.receiver_signal(now_monotonic=5.0)
+    assert (kind, state, reading.value, reading.device_timestamp_ms) == (metric.DVB_CNR, quality.VALID, 12.5, 980)
+    assert projector.project(valid).samples[0].channel_id == CustomerPlaybackChannel.DVB_CNR
+
+    repeated = record(1020, 1, metric.DVB_CNR, quality.VALID, 40, 12.5)
+    assert store.feed(repeated, received_monotonic=5.02)
+    assert list(store.receiver_signal_history()[1]) == [12.5]
+    assert projector.project(repeated) is None
+
+    unlocked = record(1050, 1, metric.DVB_CNR, quality.UNLOCKED, 0xFFFF, 0)
+    assert store.feed(unlocked, received_monotonic=5.05)
+    assert math.isnan(store.receiver_signal_history()[1][-1])
+    assert math.isnan(projector.project(unlocked).samples[0].value)
+    assert not store.feed(valid, received_monotonic=5.1)
+    assert projector.project(valid) is None
+
+    beacon = record(2000, 2, metric.BEACON_POWER, quality.VALID, 5, -82)
+    assert store.feed(beacon, received_monotonic=6.0)
+    assert list(store.receiver_signal_history()[1]) == [-82.0]
+    assert [sample.channel_id for sample in projector.project(beacon).samples] == [CustomerPlaybackChannel.BEACON_POWER]
+    assert store.receiver_signal(now_monotonic=7.1)[1] == quality.STALE
+    store.begin_telemetry_epoch()
+    assert store.receiver_signal()[0] == metric.UNKNOWN
+
+    with pytest.raises(CodecError, match="sample"):
+        decode_service_receiver_signal(struct.pack("<BIIBBHf", 1, 100, 1, metric.DEMOD_POWER, quality.VALID, 0xFFFF, 1.0))
+
+
+def test_ufd45_link_reports_a_modem_target_independently_of_catalog(qapplication_session):
+    store = ProductServiceStore()
+    store.feed(ServiceIdentity(1, 10, 0x11, "UFD45", "", "", "", 9), received_monotonic=1)
+    link = ServiceLinkDetail(1, 30, (1 << 17) | 0x28, False, 0, 0, 2, 0, 46275, "")
+    assert store.feed(link, received_monotonic=1)
+    assert store.snapshot(now_monotonic=1).operation.satellite_id.value == 46275
+    assert store.snapshot(now_monotonic=1).operation.satellite_target_source.value == "modem"
+    assert store.snapshot(now_monotonic=5).operation.satellite_target_source.availability is Availability.STALE
+    assert store.feed(ServiceLinkDetail(1, 31, 0x18, False, 0, 0, 1, 11, 0, ""), received_monotonic=5)
+    assert store.snapshot(now_monotonic=5).operation.satellite_target_source.value is None

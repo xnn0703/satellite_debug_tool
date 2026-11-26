@@ -22,6 +22,7 @@ from satellite_debug_tool.core.protocol import (
     GnssSignalReport,
     GnssSkyReport,
     ServiceFastState,
+    ServiceReceiverSignal,
     ServiceIdentity,
     ServiceSlowState,
     StateReport,
@@ -185,9 +186,10 @@ def build_customer_playback(
             if starts_epoch:
                 product_provider.begin_epoch()
                 legacy_provider.begin_epoch()
+                product_projector.begin_epoch()
                 product_aligner.begin_epoch()
                 legacy_aligner.begin_epoch()
-            if isinstance(record, (ServiceFastState, ServiceSlowState)):
+            if isinstance(record, (ServiceFastState, ServiceSlowState, ServiceReceiverSignal)):
                 report = product_projector.project(record)
                 if report is not None:
                     product_provider.append_report(report)

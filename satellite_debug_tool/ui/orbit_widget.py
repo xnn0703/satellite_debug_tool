@@ -54,11 +54,9 @@ from satellite_debug_tool.core.protocol import (
     build_orbit_predict,
     build_orbit_prediction_page,
     build_orbit_scan,
-    build_orbit_select,
     build_orbit_upload_begin,
     build_orbit_upload_chunk,
     build_orbit_upload_end,
-    build_orbit_upload_abort,
 )
 from satellite_debug_tool.i18n import register_translatable, tr, tr_source
 from satellite_debug_tool.ui import styles as S
@@ -139,10 +137,17 @@ class OrbitWidget(QWidget):
         set_sky_consumer: Optional[Callable[[str, bool], None]] = None,
         request_sky_refresh: Optional[Callable[[], bool]] = None,
         parent: Optional[QWidget] = None,
+        *,
+        send_mutation: Optional[Callable[..., bool]] = None,
+        select_target: Optional[Callable[[int], bool]] = None,
+        geo_supported: Optional[Callable[[], bool]] = None,
     ) -> None:
         super().__init__(parent)
         self._store = store
         self._send_frame = send_frame
+        self._send_mutation = send_mutation
+        self._select_target_request = select_target
+        self._geo_supported = geo_supported
         self._next_request_id = next_request_id
         self._is_connected = is_connected
         self._set_sky_consumer = set_sky_consumer
@@ -150,7 +155,7 @@ class OrbitWidget(QWidget):
         self._theme = "dark"
         self._upload_data: Optional[bytes] = None
         self._upload_request_id = 0
-        self._upload_offset = 0
+        self._upload_expected_ack: Optional[tuple[OrbitOperation, int]] = None
         self._refresh_ticks = 0
         self._status_source = tr_source("Waiting for Orbit capability...")
         self._status_values: dict[str, object] = {}
@@ -159,10 +164,6 @@ class OrbitWidget(QWidget):
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setInterval(1000)
         self._refresh_timer.timeout.connect(self._on_refresh_tick)
-        self._upload_timer = QTimer(self)
-        self._upload_timer.setSingleShot(True)
-        self._upload_timer.setInterval(5000)
-        self._upload_timer.timeout.connect(self._on_upload_timeout)
         self._setup_ui()
         self._store.changed.connect(self._on_store_changed)
         self._store.cleared.connect(self._on_store_cleared)
@@ -189,11 +190,16 @@ class OrbitWidget(QWidget):
         self._scan_btn = QPushButton(tr("Scan device"))
         self._catalog_refresh_btn = QPushButton(tr("Refresh"))
         self._select_btn = QPushButton(tr("Set tracking target"))
+        self._geo_btn = QPushButton(tr("Return to GEO"))
+        self._geo_btn.setVisible(self._geo_supported is not None and self._geo_supported())
+        self._geo_btn.clicked.connect(self._select_geo)
         self._upload_btn.clicked.connect(self._choose_upload)
         self._scan_btn.clicked.connect(self._scan)
         self._catalog_refresh_btn.clicked.connect(self.request_catalog)
         self._select_btn.clicked.connect(self._select_target)
-        for button in (self._upload_btn, self._scan_btn, self._catalog_refresh_btn, self._select_btn):
+        for button in (
+            self._upload_btn, self._scan_btn, self._catalog_refresh_btn, self._select_btn, self._geo_btn
+        ):
             tools.addWidget(button)
         tools.addStretch(1)
         layout.addLayout(tools)
@@ -246,7 +252,8 @@ class OrbitWidget(QWidget):
         layout = QVBoxLayout(self._prediction_tab)
         controls = QHBoxLayout()
         self._target_combo = QComboBox()
-        self._target_combo.addItem(tr("All satellites (pass summary)"), 0)
+        if not self._requires_single_satellite():
+            self._target_combo.addItem(tr("All satellites (pass summary)"), 0)
         self._horizon = QSpinBox()
         self._horizon.setRange(60, 86400)
         self._horizon.setValue(3600)
@@ -260,6 +267,7 @@ class OrbitWidget(QWidget):
         self._prediction_min_el.setValue(0.0)
         self._prediction_min_el.setSuffix("°")
         self._predict_btn = QPushButton(tr("Predict"))
+        self._predict_btn.setEnabled(self._target_combo.count() > 0)
         self._export_btn = QPushButton(tr("Export CSV/JSON"))
         self._predict_btn.clicked.connect(self._predict)
         self._export_btn.clicked.connect(self._export_prediction)
@@ -333,12 +341,22 @@ class OrbitWidget(QWidget):
 
     @Slot()
     def _scan(self) -> None:
-        if self._request(build_orbit_scan):
+        request_id = self._next_request_id()
+        if self._send_mutation is not None and self._send_mutation(
+            OrbitOperation.SCAN, request_id, build_orbit_scan(request_id)
+        ):
             self._set_status(tr_source("Device scan requested"))
+        else:
+            self._set_status(tr_source("Orbit command could not be sent"))
+
+    def _requires_single_satellite(self) -> bool:
+        return self._geo_supported is not None and self._geo_supported()
 
     @Slot()
     def _predict(self) -> None:
         norad_id = int(self._target_combo.currentData() or 0)
+        if norad_id == 0 and self._requires_single_satellite():
+            return
         points = self._horizon.value() // self._step.value() + 1
         capabilities = self._store.capabilities
         if capabilities is not None and norad_id != 0 and points > capabilities.max_output_points:
@@ -367,10 +385,25 @@ class OrbitWidget(QWidget):
             tr("Set {name} (NORAD {norad}) as the tracking target? This does not enable TX.", name=name, norad=norad_id),
         )
         if answer == QMessageBox.Yes:
-            self._request(build_orbit_select, norad_id)
+            self._request_target(norad_id)
+
+    @Slot()
+    def _select_geo(self) -> None:
+        answer = QMessageBox.question(
+            self, tr("Tracking target"),
+            tr("Resume GEO tracking using the current modem configuration?"),
+        )
+        if answer == QMessageBox.Yes:
+            self._request_target(0)
+
+    def _request_target(self, norad_id: int) -> None:
+        if self._select_target_request is None or not self._select_target_request(norad_id):
+            self._set_status(tr_source("Orbit command could not be sent"))
 
     @Slot()
     def _choose_upload(self) -> None:
+        if self._upload_data is not None or self._send_mutation is None:
+            return
         path, _ = QFileDialog.getOpenFileName(self, tr("Select tle.txt"), "", tr("TLE text (*.txt);;All files (*)"))
         if not path:
             return
@@ -384,48 +417,59 @@ class OrbitWidget(QWidget):
         if not data or len(data) > limit:
             QMessageBox.warning(self, tr("TLE upload"), tr("The selected file is empty or exceeds {limit} bytes.", limit=limit))
             return
+        self._start_upload(data)
+
+    def _start_upload(self, data: bytes) -> None:
+        if self._send_mutation is None or self._upload_data is not None:
+            return
+        request_id = self._next_request_id()
+        checksum = zlib.crc32(data) & 0xFFFFFFFF
         self._upload_data = data
-        self._upload_offset = 0
-        self._upload_request_id = self._next_request_id()
-        frame = build_orbit_upload_begin(self._upload_request_id, len(data), zlib.crc32(data) & 0xFFFFFFFF)
-        if self._send_frame(frame):
-            self._upload_timer.start()
-            self._set_status(
-                tr_source("Uploading tle.txt: {percent}%"),
-                percent=0,
-            )
+        self._upload_request_id = request_id
+        self._upload_expected_ack = (OrbitOperation.UPLOAD_BEGIN, len(data))
+        if self._send_mutation(
+            OrbitOperation.UPLOAD_BEGIN, request_id, build_orbit_upload_begin(request_id, len(data), checksum),
+            (("size", len(data)), ("crc32", checksum)),
+        ):
+            self._set_status(tr_source("Uploading tle.txt: {percent}%"), percent=0)
         else:
             self._reset_upload()
+            self._set_status(tr_source("Orbit command could not be sent"))
 
     def _send_upload_chunk(self, offset: int) -> None:
-        if self._upload_data is None:
+        data = self._upload_data
+        if data is None or self._send_mutation is None:
             return
-        chunk = self._upload_data[offset:offset + min(768, ORBIT_UPLOAD_CHUNK_MAX)]
-        if not chunk:
-            if self._send_frame(build_orbit_upload_end(self._upload_request_id)):
-                self._upload_timer.start()
-            return
-        if self._send_frame(build_orbit_upload_chunk(self._upload_request_id, offset, chunk)):
-            self._upload_timer.start()
+        request_id = self._upload_request_id
+        chunk = data[offset:offset + min(768, ORBIT_UPLOAD_CHUNK_MAX)]
+        if chunk:
+            operation = OrbitOperation.UPLOAD_CHUNK
+            frame = build_orbit_upload_chunk(request_id, offset, chunk)
+            self._upload_expected_ack = (operation, offset + len(chunk))
+        else:
+            operation = OrbitOperation.UPLOAD_END
+            frame = build_orbit_upload_end(request_id)
+            self._upload_expected_ack = None
+        if not self._send_mutation(operation, request_id, frame):
+            self._reset_upload()
+            self._set_status(tr_source("Orbit command could not be sent"))
 
-    @Slot()
-    def _on_upload_timeout(self) -> None:
-        if self._upload_request_id != 0 and self._is_connected():
-            self._send_frame(build_orbit_upload_abort(self._upload_request_id))
-        self._set_status(
-            tr_source("TLE upload timed out and was cancelled.")
-        )
-        self._reset_upload()
+    @Slot(object)
+    def on_mutation_timeout(self, request_id: int) -> None:
+        if request_id == self._upload_request_id:
+            self._reset_upload()
+            self._set_status(tr_source("TLE upload timed out"))
 
     def _reset_upload(self) -> None:
-        self._upload_timer.stop()
         self._upload_data = None
         self._upload_request_id = 0
-        self._upload_offset = 0
+        self._upload_expected_ack = None
 
     @Slot(object)
     def _on_store_changed(self, report: object) -> None:
         if isinstance(report, OrbitCapabilitiesReport):
+            self._geo_btn.setVisible(self._geo_supported is not None and self._geo_supported())
+            self._render_catalog()
             self._set_status(
                 tr_source(
                     "Orbit service ready · {count} satellites · {hours} h maximum"
@@ -465,18 +509,15 @@ class OrbitWidget(QWidget):
             if len(self._store.pass_summaries()) < report.total_satellites and report.passes:
                 self._request(build_orbit_prediction_page, report.job_id, report.page + 1)
         elif isinstance(report, OrbitUploadProgress) and report.request_id == self._upload_request_id:
-            if self._upload_data is None:
+            if (
+                self._upload_data is None
+                or (report.operation, report.acknowledged_size) != self._upload_expected_ack
+            ):
                 return
-            if report.operation == OrbitOperation.UPLOAD_BEGIN:
-                self._send_upload_chunk(0)
-            elif report.operation == OrbitOperation.UPLOAD_CHUNK:
-                self._upload_offset = report.acknowledged_size
-                percent = 100 * self._upload_offset // len(self._upload_data)
-                self._set_status(
-                    tr_source("Uploading tle.txt: {percent}%"),
-                    percent=percent,
-                )
-                self._send_upload_chunk(self._upload_offset)
+            offset = 0 if report.operation == OrbitOperation.UPLOAD_BEGIN else report.acknowledged_size
+            percent = 100 * offset // len(self._upload_data)
+            self._set_status(tr_source("Uploading tle.txt: {percent}%"), percent=percent)
+            self._send_upload_chunk(offset)
         elif isinstance(report, OrbitStatusReport):
             self._handle_status(report)
 
@@ -487,26 +528,28 @@ class OrbitWidget(QWidget):
                 operation=report.operation.name,
                 status=report.status.name,
             )
-            if report.request_id == self._upload_request_id:
+            if report.request_id == self._upload_request_id and (
+                report.operation == OrbitOperation.UPLOAD_END and self._upload_expected_ack is None
+                or self._upload_expected_ack is not None and report.operation == self._upload_expected_ack[0]
+            ):
                 self._reset_upload()
             return
-        if report.operation == OrbitOperation.UPLOAD_END and report.request_id == self._upload_request_id:
+        if (
+            report.operation == OrbitOperation.UPLOAD_END and report.request_id == self._upload_request_id
+            and self._upload_data is not None and self._upload_expected_ack is None
+        ):
             self._reset_upload()
             self._set_status(
                 tr_source("tle.txt uploaded; device catalog scan requested")
             )
             QTimer.singleShot(250, self.request_catalog)
-        elif report.operation == OrbitOperation.SELECT:
-            self._set_status(
-                tr_source("Tracking target accepted; TX state was not changed")
-            )
         elif report.operation == OrbitOperation.SCAN:
             QTimer.singleShot(200, self.request_catalog)
 
     @Slot()
     def _on_store_cleared(self) -> None:
         self._set_status(tr_source("Orbit data cleared; waiting for device"))
-        self._catalog_table.setRowCount(0)
+        self._render_catalog()
         self._current_table.setRowCount(0)
         self._prediction_table.setRowCount(0)
         self._sky_plot.set_samples(())
@@ -525,7 +568,8 @@ class OrbitWidget(QWidget):
         self._catalog_table.setRowCount(len(snapshot.entries))
         self._target_combo.blockSignals(True)
         self._target_combo.clear()
-        self._target_combo.addItem(tr("All satellites (pass summary)"), 0)
+        if not self._requires_single_satellite():
+            self._target_combo.addItem(tr("All satellites (pass summary)"), 0)
         now_s = time.time()
         stale_days = 7.0 if self._store.capabilities is None else self._store.capabilities.stale_days
         for row, entry in enumerate(snapshot.entries):
@@ -547,6 +591,7 @@ class OrbitWidget(QWidget):
         index = self._target_combo.findData(selected)
         self._target_combo.setCurrentIndex(max(0, index))
         self._target_combo.blockSignals(False)
+        self._predict_btn.setEnabled(self._target_combo.count() > 0)
 
     @Slot()
     def _render_current(self) -> None:
@@ -556,11 +601,20 @@ class OrbitWidget(QWidget):
         self._sky_plot.set_samples(samples)
         self._current_table.setRowCount(len(samples))
         for row, sample in enumerate(samples):
+            tle_status = (
+                tr("stale ({age:.1f} d)", age=sample.tle_age_days) if sample.stale
+                else tr("valid ({age:.1f} d)", age=sample.tle_age_days)
+            )
+            origin = getattr(sample, "active_source", None)
+            if origin == "desktop":
+                tle_status += " · " + tr("Active via desktop")
+            elif origin == "modem":
+                tle_status += " · " + tr("Active via modem")
             values = (
                 str(sample.norad_id), _number(sample.azimuth_deg), _number(sample.elevation_deg),
                 _number(sample.slant_range_m / 1000.0, 1), _number(sample.latitude_deg, 4),
                 _number(sample.longitude_deg, 4), _number(sample.altitude_m / 1000.0, 1),
-                tr("stale ({age:.1f} d)", age=sample.tle_age_days) if sample.stale else tr("valid ({age:.1f} d)", age=sample.tle_age_days),
+                tle_status,
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
@@ -657,6 +711,7 @@ class OrbitWidget(QWidget):
         self._scan_btn.setText(tr("Scan device"))
         self._catalog_refresh_btn.setText(tr("Refresh"))
         self._select_btn.setText(tr("Set tracking target"))
+        self._geo_btn.setText(tr("Return to GEO"))
         self._current_refresh_btn.setText(tr("Refresh current positions"))
         self._current_min_el_label.setText(tr("Minimum elevation"))
         self._predict_btn.setText(tr("Predict"))
@@ -725,10 +780,12 @@ class OrbitWidget(QWidget):
     def showEvent(self, event) -> None:  # noqa: N802 - Qt override
         super().showEvent(event)
         self._refresh_ticks = 0
+        self._geo_btn.setVisible(self._geo_supported is not None and self._geo_supported())
         self._refresh_timer.start()
         if self._set_sky_consumer is not None:
             self._set_sky_consumer("orbit_popup", True)
         if self._store.available:
+            self._render_catalog()
             self.request_catalog()
             self.request_current()
         else:

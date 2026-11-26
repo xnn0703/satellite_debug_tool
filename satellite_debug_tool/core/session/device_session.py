@@ -31,6 +31,7 @@ from satellite_debug_tool.core.profile import ProfileCache, ProfileStore
 from satellite_debug_tool.core.security import device_firmware_versions_equal
 from satellite_debug_tool.core.protocol import (
     CommandResponse,
+    DATA_REPORT_MAX_CHANNELS,
     DataReport,
     EventReport,
     FrameReceiverV2,
@@ -171,7 +172,7 @@ class DeviceSessionCore(QObject):
         self.transport: object | None = None
         self.meta_info: MetaInfo | None = None
         self.receiver = FrameReceiverV2()
-        self.data_store = TelemetrySeriesStore()
+        self.data_store = TelemetrySeriesStore(max_channels=DATA_REPORT_MAX_CHANNELS)
         self.profile_store = profile_store or ProfileStore(
             cache=profile_cache or ProfileCache()
         )

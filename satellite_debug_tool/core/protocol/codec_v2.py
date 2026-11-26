@@ -34,6 +34,8 @@ from .frame_v2 import (
     FRAME_HEADER_1,
     Heartbeat,
     InsTraceRecord,
+    ManualGeoConfig,
+    ManualGeoMode,
     MAX_DATA_LENGTH,
     MOUNT_STATUS_VALID_ANGLES,
     MOUNT_STATUS_VALID_CONTRACT,
@@ -70,10 +72,14 @@ from .frame_v2 import (
     ServiceControlOp,
     ServiceControlResponse,
     ServiceFastState,
+    ServiceReceiverSignal,
+    ReceiverSignalMetric,
+    ReceiverSignalQuality,
     ServiceExternalInsDiagnostics,
     ServiceHardwareIdentity,
     ServiceIdentity,
     ServiceLinkDetail,
+    ServiceManualGeoStatus,
     ServiceMountStatus,
     ServiceNavigationSourceInfo,
     ServiceRfLockStatus,
@@ -305,9 +311,97 @@ def build_service_apply_rf(
     )
 
 
+_MANUAL_GEO_CONFIG = struct.Struct("<fIIIHBBBIHB")
+
+
+def _validate_manual_geo(config: ManualGeoConfig) -> None:
+    """Validate tuning against UFD45's LNB selection and LX-XB-M limits."""
+
+    if not math.isfinite(config.sat_lon_deg) or not -180 <= config.sat_lon_deg <= 180:
+        raise CodecError("manual GEO longitude must be within -180..180 degrees")
+    if not all(
+        isinstance(value, int)
+        for value in (
+            config.rx_rf_khz, config.rx_lo_mhz, config.rx_polar, config.receiver_mode,
+            config.symbol_rate_sps, config.search_khz, config.roll_percent,
+            config.tx_rf_khz, config.tx_lo_mhz, config.tx_modem,
+        )
+    ):
+        raise CodecError("manual GEO tuning fields must be integers")
+    if config.rx_lo_mhz not in (9750, 10600, 11300) or config.rx_polar not in range(4):
+        raise CodecError("manual GEO LO or RX polarization is outside the device capabilities")
+    limit = 2200000 if config.receiver_mode == ManualGeoMode.BEACON else 2199999
+    if not 950000 <= config.if_khz <= limit:
+        raise CodecError("manual GEO intermediate frequency is outside the receiver limits")
+    if config.receiver_mode == ManualGeoMode.DVB:
+        valid = 100000 <= config.symbol_rate_sps < 500000000 and config.search_khz == config.roll_percent == 0
+    elif config.receiver_mode == ManualGeoMode.DETECTOR:
+        valid = (
+            100000 <= config.symbol_rate_sps <= 40000000
+            and 100 <= config.search_khz <= 5000
+            and 1 <= config.roll_percent <= 35
+            and config.if_khz - config.search_khz >= 950000
+            and config.if_khz + config.search_khz < 2200000
+        )
+    elif config.receiver_mode == ManualGeoMode.BEACON:
+        valid = (
+            50 <= config.search_khz <= 245
+            and config.symbol_rate_sps == config.roll_percent == 0
+            and config.if_khz - config.search_khz >= 950000
+            and config.if_khz + config.search_khz <= 2200000
+        )
+    else:
+        valid = False
+    if not valid:
+        raise CodecError("manual GEO tuning parameters are invalid for the selected receiver mode")
+    if config.tx_rf_khz == 0:
+        if config.tx_lo_mhz != 0 or config.tx_modem != 0:
+            raise CodecError("manual GEO omitted TX parameters must be zero")
+    elif (
+        config.tx_lo_mhz not in (12800, 13050)
+        or config.tx_modem not in (0, 1)
+        or not 950000 <= config.tx_rf_khz - config.tx_lo_mhz * 1000 < 2200000
+    ):
+        raise CodecError("manual GEO TX target parameters are outside the converter limits")
+
+
+def build_service_apply_manual_geo(request_id: int, config: ManualGeoConfig) -> bytes:
+    """Build one atomic receive-only target selection for UFD45."""
+
+    if request_id == 0:
+        raise CodecError("manual GEO requires a nonzero request ID")
+    _validate_manual_geo(config)
+    return _build_service_control(
+        request_id,
+        ServiceControlOp.APPLY_MANUAL_GEO,
+        _MANUAL_GEO_CONFIG.pack(
+            config.sat_lon_deg,
+            config.rx_rf_khz,
+            config.rx_lo_mhz,
+            config.symbol_rate_sps,
+            config.search_khz,
+            config.rx_polar,
+            config.receiver_mode,
+            config.roll_percent,
+            config.tx_rf_khz,
+            config.tx_lo_mhz,
+            config.tx_modem,
+        ),
+    )
+
+
 def build_service_set_tx_enable(request_id: int, enabled: bool) -> bytes:
     return _build_service_control(
         request_id, ServiceControlOp.SET_TX_ENABLE, bytes([1 if enabled else 0])
+    )
+
+
+def build_service_set_manual_geo_tx(request_id: int, target_request_id: int, enabled: bool) -> bytes:
+    """Build a UFD45 TX command bound to the current manual GEO target."""
+    if not 1 <= request_id <= 0xFFFFFFFF or not 1 <= target_request_id <= 0xFFFFFFFF:
+        raise CodecError("manual GEO TX requires nonzero u32 request and target IDs")
+    return _build_service_control(
+        request_id, ServiceControlOp.SET_TX_ENABLE, struct.pack("<IB", target_request_id, int(bool(enabled)))
     )
 
 
@@ -425,8 +519,8 @@ def build_orbit_prediction_page(request_id: int, job_id: int, page: int = 0) -> 
 
 
 def build_orbit_select(request_id: int, norad_id: int) -> bytes:
-    if not (1 <= norad_id <= 0xFFFFFFFF):
-        raise CodecError("orbit selection requires a non-zero NORAD id")
+    if not (0 <= norad_id <= 0xFFFFFFFF):
+        raise CodecError("orbit selection NORAD id out of range")
     return _build_orbit_request(request_id, OrbitOperation.SELECT, struct.pack("<I", norad_id))
 
 
@@ -611,6 +705,68 @@ def decode_service_fast_state(data: bytes) -> ServiceFastState:
         beam_az_deg=values[12],
         beam_el_deg=values[13],
         snr_db=values[14],
+    )
+
+
+def decode_service_receiver_signal(data: bytes) -> ServiceReceiverSignal:
+    fmt = "<BIIBBHf"
+    if len(data) != struct.calcsize(fmt):
+        raise CodecError("SERVICE_RECEIVER_SIGNAL invalid length")
+    schema, timestamp, epoch, raw_metric, raw_quality, age_ms, value = struct.unpack(fmt, data)
+    _require_service_schema(schema, "SERVICE_RECEIVER_SIGNAL")
+    try:
+        metric = ReceiverSignalMetric(raw_metric)
+        quality = ReceiverSignalQuality(raw_quality)
+    except ValueError as exc:
+        raise CodecError("SERVICE_RECEIVER_SIGNAL invalid metric or quality") from exc
+    if quality == ReceiverSignalQuality.VALID and (
+        metric == ReceiverSignalMetric.UNKNOWN or epoch == 0 or age_ms == 0xFFFF or not math.isfinite(value)
+    ):
+        raise CodecError("SERVICE_RECEIVER_SIGNAL invalid sample")
+    return ServiceReceiverSignal(schema, timestamp, epoch, metric, quality, age_ms, value)
+
+
+def decode_service_manual_geo_status(data: bytes) -> ServiceManualGeoStatus:
+    """Decode the active UFD45 manual GEO target and receiver evidence."""
+
+    fmt = "<BIIBfIIIHBBBHIHB"
+    if len(data) != struct.calcsize(fmt):
+        raise CodecError("SERVICE_MANUAL_GEO_STATUS invalid length")
+    (
+        schema, timestamp, request_id, flags, lon, rf, lo, symbol, search, polar,
+        raw_mode, roll, period, tx_rf, tx_lo, tx_modem,
+    ) = struct.unpack(fmt, data)
+    _require_service_schema(schema, "SERVICE_MANUAL_GEO_STATUS")
+    if period != 0 and not 4 <= period <= 60:
+        raise CodecError("SERVICE_MANUAL_GEO_STATUS invalid report period")
+
+    config = None
+    if request_id > 0:
+        try:
+            mode = ManualGeoMode(raw_mode)
+        except ValueError as exc:
+            raise CodecError("SERVICE_MANUAL_GEO_STATUS invalid receiver mode") from exc
+        config = ManualGeoConfig(lon, rf, lo, polar, mode, symbol, search, roll, tx_rf, tx_lo, tx_modem)
+        _validate_manual_geo(config)
+        if flags & 0x10 and not config.has_tx_config:
+            raise CodecError("SERVICE_MANUAL_GEO_STATUS TX evidence has no TX target")
+    elif any((flags, lon, rf, lo, symbol, search, polar, raw_mode, roll, period, tx_rf, tx_lo, tx_modem)):
+        raise CodecError("SERVICE_MANUAL_GEO_STATUS inactive record has target data")
+
+    return ServiceManualGeoStatus(
+        schema=schema,
+        timestamp=timestamp,
+        request_id=request_id,
+        config=config,
+        report_period_ms=period,
+        applied=bool(flags & 0x01),
+        beam_sent=bool(flags & 0x02),
+        signal_valid=bool(flags & 0x04),
+        locked=bool(flags & 0x08),
+        tx_applied=bool(flags & 0x10),
+        tx_requested=bool(flags & 0x20),
+        tx_enabled=bool(flags & 0x40),
+        tx_state_valid=bool(flags & 0x80),
     )
 
 
@@ -868,7 +1024,8 @@ def decode_orbit_report(data: bytes):
             values = struct.unpack_from(sample_fmt, data, offset)
             offset += sample_size
             flags = values[9]
-            samples.append(OrbitCurrentSample(*values[:9], bool(flags & 1), bool(flags & 2)))
+            origin = {4: "desktop", 8: "modem"}.get(flags & 0x0C)
+            samples.append(OrbitCurrentSample(*values[:9], bool(flags & 1), bool(flags & 2), origin))
         return OrbitCurrentReport(*header, generation, total_entries, page, tuple(samples))
 
     if operation == OrbitOperation.SKY_SNAPSHOT:
@@ -1454,6 +1611,8 @@ __all__ = [
     "build_ota_abort", "build_device_reboot",
     "build_service_subscribe", "build_service_set_control_mode",
     "build_service_apply_rf", "build_service_set_tx_enable",
+    "build_service_apply_manual_geo",
+    "build_service_set_manual_geo_tx",
     "build_service_set_capture_profile",
     "ORBIT_SCHEMA_VERSION", "ORBIT_UPLOAD_CHUNK_MAX", "ORBIT_FEATURE_SKY_SNAPSHOT",
     "build_orbit_capabilities", "build_orbit_scan", "build_orbit_catalog",
@@ -1469,10 +1628,12 @@ __all__ = [
     "decode_gnss_sat_report", "decode_gnss_signal_report",
     "decode_service_identity", "decode_service_hardware_identity",
     "decode_service_fast_state",
+    "decode_service_receiver_signal",
     "decode_service_slow_state", "decode_service_link_detail",
     "decode_service_rf_lock_status",
     "decode_service_component_health",
     "decode_service_capabilities", "decode_service_control_response",
+    "decode_service_manual_geo_status",
     "decode_orbit_report",
 ]
 
