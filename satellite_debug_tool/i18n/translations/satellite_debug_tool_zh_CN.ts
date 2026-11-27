@@ -850,7 +850,7 @@ Configuration file: {path}</source>
     </message>
     <message>
         <location filename="../../ui/chart_group_titles.py" line="19"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="192"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="197"/>
         <source>Attitude</source>
         <translation>姿态</translation>
     </message>
@@ -958,7 +958,7 @@ Configuration file: {path}</source>
         <location filename="../../ui/control_panel_widget.py" line="125"/>
         <location filename="../../ui/control_panel_widget.py" line="147"/>
         <location filename="../../ui/customer_overview_view.py" line="696"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="386"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="391"/>
         <location filename="../../ui/settings_dialog.py" line="328"/>
         <location filename="../../ui/update_dialog.py" line="346"/>
         <source>Cancel</source>
@@ -1126,13 +1126,13 @@ Its channels will return to the unassigned list.</source>
     </message>
     <message>
         <location filename="../../ui/ms6222_debug_workspace.py" line="160"/>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="662"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="668"/>
         <source>MS-6222 connection</source>
         <translation>MS-6222 连接</translation>
     </message>
     <message>
         <location filename="../../ui/ms6222_debug_workspace.py" line="163"/>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="663"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="669"/>
         <source>Serial port</source>
         <translation>MS-6222 串口</translation>
     </message>
@@ -1152,7 +1152,7 @@ Its channels will return to the unassigned list.</source>
     </message>
     <message>
         <location filename="../../ui/ms6222_debug_workspace.py" line="183"/>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="665"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="671"/>
         <source>Stream quality</source>
         <translation>数据流质量</translation>
     </message>
@@ -1248,25 +1248,25 @@ Its channels will return to the unassigned list.</source>
     </message>
     <message>
         <location filename="../../ui/ms6222_debug_workspace.py" line="240"/>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="682"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="688"/>
         <source>Reference attitude — last five minutes</source>
         <translation>参考姿态——最近五分钟</translation>
     </message>
     <message>
         <location filename="../../ui/ms6222_debug_workspace.py" line="247"/>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="684"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="690"/>
         <source>Elapsed time</source>
         <translation>已用时间</translation>
     </message>
     <message>
         <location filename="../../ui/ms6222_debug_workspace.py" line="260"/>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="685"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="691"/>
         <source>Independent evidence session</source>
         <translation>独立证据会话</translation>
     </message>
     <message>
         <location filename="../../ui/ms6222_debug_workspace.py" line="263"/>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="686"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="692"/>
         <location filename="../../ui/production_workspace.py" line="326"/>
         <location filename="../../ui/production_workspace.py" line="3080"/>
         <location filename="../../ui/production_workspace.py" line="3144"/>
@@ -1275,19 +1275,19 @@ Its channels will return to the unassigned list.</source>
     </message>
     <message>
         <location filename="../../ui/ms6222_debug_workspace.py" line="265"/>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="687"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="693"/>
         <source>Notes</source>
         <translation>备注</translation>
     </message>
     <message>
         <location filename="../../ui/ms6222_debug_workspace.py" line="272"/>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="696"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="702"/>
         <source>Start capture</source>
         <translation>开始采集</translation>
     </message>
     <message>
         <location filename="../../ui/ms6222_debug_workspace.py" line="275"/>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="697"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="703"/>
         <source>Finish capture</source>
         <translation>结束采集</translation>
     </message>
@@ -1317,32 +1317,32 @@ Its channels will return to the unassigned list.</source>
         <translation>已确认有效数据：{frame_type} v{version}</translation>
     </message>
     <message>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="504"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="510"/>
         <source>No valid MS-6222 data for {seconds} seconds</source>
         <translation>连续 {seconds} 秒未收到有效 MS-6222 数据</translation>
     </message>
     <message>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="559"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="565"/>
         <source>Capture started: {path}</source>
         <translation>采集已开始：{path}</translation>
     </message>
     <message>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="582"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="588"/>
         <source>Finalizing MS-6222 evidence...</source>
         <translation>正在收尾 MS-6222 证据...</translation>
     </message>
     <message>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="588"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="594"/>
         <source>MS-6222 evidence saved: {path}</source>
         <translation>MS-6222 证据已保存：{path}</translation>
     </message>
     <message>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="705"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="711"/>
         <source>Close MS-6222 diagnostics</source>
         <translation>关闭 MS-6222 测试</translation>
     </message>
     <message>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="706"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="712"/>
         <source>An MS-6222 capture is active. Closing will save it as incomplete. Close anyway?</source>
         <translation>MS-6222 正在采集。关闭后将保存为不完整会话，仍要关闭吗？</translation>
     </message>
@@ -3159,10 +3159,10 @@ group_id：{group_id}  flags：0x{flags:02X}
     </message>
     <message>
         <location filename="../../ui/device_view.py" line="219"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="878"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2860"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="891"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2965"/>
         <location filename="../../ui/ms6222_debug_workspace.py" line="166"/>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="664"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="670"/>
         <location filename="../../ui/orbit_widget.py" line="191"/>
         <location filename="../../ui/orbit_widget.py" line="712"/>
         <source>Refresh</source>
@@ -3849,8 +3849,8 @@ group_id：{group_id}  flags：0x{flags:02X}
         <location filename="../../ui/customer_overview_view.py" line="996"/>
         <location filename="../../ui/customer_overview_view.py" line="1092"/>
         <location filename="../../ui/customer_overview_view.py" line="1483"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="885"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="3009"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="898"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3115"/>
         <location filename="../../ui/production_snr_widget.py" line="72"/>
         <location filename="../../ui/production_workspace.py" line="1379"/>
         <source>Offline</source>
@@ -4451,7 +4451,7 @@ A manually adjusted Y axis is shown in orange.</source>
     </message>
     <message>
         <location filename="../../ui/customer_overview_view.py" line="80"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="3011"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3117"/>
         <location filename="../../ui/production_workspace.py" line="813"/>
         <source>Ready</source>
         <translation>就绪</translation>
@@ -4609,16 +4609,19 @@ Range: {range_km} km · TLE age: {age_days} d</source>
     </message>
     <message>
         <location filename="../../ui/customer_overview_view.py" line="1385"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2639"/>
         <source>Waiting for attitude</source>
         <translation>等待姿态</translation>
     </message>
     <message>
         <location filename="../../ui/customer_overview_view.py" line="1387"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2640"/>
         <source>Attitude data is stale</source>
         <translation>姿态数据已过期</translation>
     </message>
     <message>
         <location filename="../../ui/customer_overview_view.py" line="1388"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2641"/>
         <source>Reference quality invalid</source>
         <translation>参考姿态质量无效</translation>
     </message>
@@ -4834,7 +4837,7 @@ Range: {range_km} km · TLE age: {age_days} d</source>
     <message>
         <location filename="../../ui/customer_iperf_view.py" line="222"/>
         <location filename="../../ui/customer_iperf_view.py" line="521"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="191"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="196"/>
         <location filename="../../ui/grouped_chart_widget.py" line="345"/>
         <location filename="../../ui/power_supply_debug_workspace.py" line="845"/>
         <source>Time</source>
@@ -4847,7 +4850,7 @@ Range: {range_km} km · TLE age: {age_days} d</source>
     </message>
     <message>
         <location filename="../../ui/customer_overview_view.py" line="698"/>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="618"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="624"/>
         <location filename="../../ui/power_supply_debug_workspace.py" line="216"/>
         <location filename="../../ui/power_supply_debug_workspace.py" line="827"/>
         <location filename="../../ui/power_supply_debug_workspace.py" line="886"/>
@@ -4945,7 +4948,7 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <location filename="../../ui/customer_overview_view.py" line="694"/>
         <location filename="../../ui/live_view.py" line="879"/>
         <location filename="../../ui/ms6222_debug_workspace.py" line="168"/>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="618"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="624"/>
         <location filename="../../ui/tcp_shell_workspace.py" line="493"/>
         <location filename="../../ui/tcp_shell_workspace.py" line="631"/>
         <source>Connect</source>
@@ -6514,7 +6517,7 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>导出 CSV/JSON</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="464"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="469"/>
         <location filename="../../ui/orbit_widget.py" line="276"/>
         <source>Target</source>
         <translation>目标</translation>
@@ -6536,7 +6539,7 @@ Range: {range_km} km · TLE age: {age_days} d</source>
     </message>
     <message>
         <location filename="../../ui/ms6222_debug_workspace.py" line="245"/>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="683"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="689"/>
         <location filename="../../ui/orbit_widget.py" line="294"/>
         <location filename="../../ui/orbit_widget.py" line="751"/>
         <source>Angle</source>
@@ -6775,75 +6778,73 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>预测结果已导出至 {path}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1291"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1325"/>
         <source>Fixture profile</source>
         <translation>夹具档案</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="222"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1230"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="227"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1263"/>
         <source>Custom or migrated profile</source>
         <translation>自定义或迁移档案</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="242"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="867"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2856"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="247"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="880"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2961"/>
         <source>Motion platform model</source>
         <translation>摇摆台型号</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="243"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="248"/>
         <location filename="../../ui/production_configuration_dialog.py" line="100"/>
         <source>Profile ID</source>
         <translation>档案 ID</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="248"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="253"/>
         <source>Calibration ID</source>
         <translation>标定 ID</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="249"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="254"/>
         <source>Minimum command time (ms)</source>
         <translation>最短指令时间 (ms)</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="264"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1043"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1065"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2866"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="269"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1098"/>
         <source>Axis</source>
         <translation>轴</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="265"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="270"/>
         <source>Angle (deg)</source>
         <translation>角度 (deg)</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="266"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="271"/>
         <source>Frequency (Hz)</source>
         <translation>频率 (Hz)</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="267"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="272"/>
         <source>Velocity (deg/s)</source>
         <translation>速度 (deg/s)</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="268"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="273"/>
         <source>Acceleration (deg/s²)</source>
         <translation>加速度 (deg/s²)</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="269"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="274"/>
         <source>Sign</source>
         <translation>符号</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="290"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="372"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="295"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="377"/>
         <location filename="../../ui/power_supply_debug_workspace.py" line="139"/>
         <location filename="../../ui/power_supply_debug_workspace.py" line="140"/>
         <location filename="../../ui/power_supply_debug_workspace.py" line="819"/>
@@ -6851,28 +6852,28 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>必填</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="303"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="373"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="308"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="378"/>
         <source>Confirmed A6 geometry</source>
         <translation>已确认的 A6 几何位姿</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="317"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="322"/>
         <source>Center Z (mm)</source>
         <translation>回中 Z (mm)</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="318"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="323"/>
         <source>Minimum Z (mm)</source>
         <translation>最小 Z (mm)</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="319"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="324"/>
         <source>Maximum Z (mm)</source>
         <translation>最大 Z (mm)</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="383"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="388"/>
         <location filename="../../ui/production_configuration_dialog.py" line="291"/>
         <location filename="../../ui/production_configuration_dialog.py" line="366"/>
         <location filename="../../ui/production_configuration_dialog.py" line="413"/>
@@ -6882,834 +6883,874 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>保存</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="465"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="470"/>
         <source>Measured</source>
         <translation>实测</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="466"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="471"/>
         <source>Error</source>
         <translation>误差</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="471"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="572"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="476"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="578"/>
         <source>Session time</source>
         <translation>会话时间</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="808"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2836"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="820"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2941"/>
         <source>Motion platform profile</source>
         <translation>摇摆台档案</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="863"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2838"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="876"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2943"/>
         <source>Fixture profile and reference</source>
         <translation>夹具档案与姿态参考</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="873"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1268"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2571"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="886"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1301"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2674"/>
         <source>No fixture profile</source>
         <translation>未选择夹具档案</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="875"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2859"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="888"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2964"/>
         <source>MS-6222 port</source>
         <translation>MS-6222 端口</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="880"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1371"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1384"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1426"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2862"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="893"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1404"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1422"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1460"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2967"/>
         <source>Connect reference</source>
         <translation>连接姿态参考</translation>
     </message>
     <message>
         <location filename="../../ui/customer_overview_view.py" line="1386"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="882"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1373"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1389"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1429"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2927"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="895"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1406"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1427"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1463"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2627"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2643"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2662"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3033"/>
         <source>Reference disconnected</source>
         <translation>姿态参考未连接</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="902"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2840"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="915"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2945"/>
         <source>Motion safety gate</source>
         <translation>运动安全确认</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="908"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="921"/>
         <source>Platform is centered</source>
         <translation>摇摆台已回中</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="909"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="922"/>
         <source>Area is clear</source>
         <translation>运动区域已清空</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="910"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="923"/>
         <source>Emergency stop is available</source>
         <translation>急停可用</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="911"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="924"/>
         <source>Fixture is secured</source>
         <translation>设备安装牢固</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="918"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2841"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="931"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2946"/>
         <source>Start engineering session</source>
         <translation>开始工程会话</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="921"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2842"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="934"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2947"/>
         <source>Finish session</source>
         <translation>结束会话</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="954"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2554"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2854"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="988"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2609"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2959"/>
         <source>Target / measured / error attitude</source>
         <translation>目标 / 实测 / 误差姿态</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="960"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2566"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="993"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2621"/>
         <source>Raw attitude only; no confirmed coordinate calibration.</source>
         <translation>仅显示原始姿态；尚无已确认的坐标标定。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="967"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2855"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="999"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2960"/>
         <source>Fixture events</source>
         <translation>夹具事件</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="984"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1619"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1019"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1648"/>
         <source>Profile not ready</source>
         <translation>档案未就绪</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="988"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2907"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1023"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3013"/>
         <location filename="../../ui/ms6222_debug_workspace.py" line="269"/>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="690"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="696"/>
         <source>Inconclusive</source>
         <translation>无法判定</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="989"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2908"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1024"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3014"/>
         <location filename="../../ui/ms6222_debug_workspace.py" line="270"/>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="691"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="697"/>
         <location filename="../../ui/production_progress_widgets.py" line="57"/>
         <source>Pass</source>
         <translation>通过</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="990"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2909"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1025"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3015"/>
         <location filename="../../ui/ms6222_debug_workspace.py" line="271"/>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="692"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="698"/>
         <location filename="../../ui/production_progress_widgets.py" line="58"/>
         <source>Fail</source>
         <translation>不通过</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="992"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2903"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1027"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3009"/>
         <source>Operator notes</source>
         <translation>操作员备注</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="994"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2904"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1029"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3010"/>
         <location filename="../../ui/ms6222_debug_workspace.py" line="267"/>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="688"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="694"/>
         <source>Engineering conclusion</source>
         <translation>工程结论</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1001"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2843"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1036"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2948"/>
         <source>Absolute movement (device FRD)</source>
         <translation>绝对运动（设备 FRD）</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1005"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2845"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1040"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2950"/>
         <source>FRD positive directions: Roll right wing down / Pitch nose up / Yaw right (clockwise from above)</source>
         <translation>FRD 正方向：Roll 右翼下沉 / Pitch 机头上抬 / Yaw 向右（俯视顺时针）</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2166"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2202"/>
         <source>Motion stopped within the actuator guard; maximum residual {error:.4f} mm.</source>
         <translation>运动已停止且位于执行器保护范围内；最大残差 {error:.4f} mm。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2173"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2209"/>
         <source>Motion stopped outside the actuator guard; maximum residual {error:.4f} mm.</source>
         <translation>运动已停止但超出执行器保护范围；最大残差 {error:.4f} mm。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2457"/>
-        <source>Absolute movement</source>
-        <translation>绝对定位</translation>
-    </message>
-    <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1030"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2877"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1071"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2983"/>
         <source>Send absolute target</source>
         <translation>下发绝对目标</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="252"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="353"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="257"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="358"/>
         <source>Model parameters and FRD-to-controller signs are generated by software. The pending calibration ID is replaced after guided MS-6222 calibration.</source>
         <translation>型号参数及 FRD 到控制器的符号转换由软件生成。完成 MS-6222 引导标定后，待标定 ID 将替换为真实标定 ID。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="822"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2830"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="835"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2935"/>
         <source>Motion platform and attitude reference</source>
         <translation>摇摆台与姿态参考</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="823"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2831"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="836"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2936"/>
         <source>Motion safety confirmation</source>
         <translation>运动控制安全确认</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="824"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2832"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="837"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2937"/>
         <source>Start control session</source>
         <translation>开始控制会话</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="825"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2833"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="838"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2938"/>
         <source>Finish control session</source>
         <translation>结束控制会话</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="962"/>
-        <source>MS-6222 absolute heading: unavailable</source>
-        <translation>MS-6222 绝对航向：不可用</translation>
-    </message>
-    <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1020"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1061"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2974"/>
         <source>MS-6222 bounded attitude correction</source>
         <translation>MS-6222 有界姿态修正</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1032"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2460"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2878"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1073"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2515"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2984"/>
         <source>Center</source>
         <translation>回中</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1044"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2867"/>
-        <source>Target angle</source>
-        <translation>目标角度</translation>
-    </message>
-    <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1045"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2868"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1083"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2973"/>
         <source>Total completion time</source>
         <translation>总完成时间</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1061"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2850"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1094"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2955"/>
         <source>Three-axis sine trajectory</source>
         <translation>三轴正弦轨迹</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1066"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1099"/>
         <source>Amplitude</source>
         <translation>幅值</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1067"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1100"/>
         <source>Frequency</source>
         <translation>频率</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1068"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1101"/>
         <source>Phase</source>
         <translation>相位</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1110"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2874"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1143"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2980"/>
         <source>Ramp in</source>
         <translation>渐入</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1111"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2875"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1144"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2981"/>
         <source>Steady</source>
         <translation>稳定段</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1112"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2876"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1145"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2982"/>
         <source>Ramp out</source>
         <translation>渐出</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="829"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1120"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2881"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="842"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1153"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2987"/>
         <source>Preview and validate</source>
         <translation>预览并校验</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="190"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="195"/>
         <source>Trajectory preview</source>
         <translation>轨迹预览</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="470"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="571"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="475"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="577"/>
         <source>Attitude and error</source>
         <translation>姿态与误差</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="828"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2848"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="841"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2953"/>
         <source>Combined continuous rocking</source>
         <translation>组合连续摇摆</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="830"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2883"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="843"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2989"/>
         <source>Start combined rocking</source>
         <translation>开始组合摇摆</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1122"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2885"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1155"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2991"/>
         <source>Start trajectory</source>
         <translation>开始轨迹</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1141"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2853"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1174"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2958"/>
         <source>Guided coordinate calibration</source>
         <translation>引导式坐标标定</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1165"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2852"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1198"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2957"/>
         <source>Automatic platform qualification</source>
         <translation>摇摆台自动资格测试</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1169"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2897"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1202"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3003"/>
         <source>Ready to test center and Roll/Pitch/Yaw ±3 deg with MS-6222.</source>
         <translation>已准备使用 MS-6222 测试中心位及 Roll/Pitch/Yaw ±3°。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1172"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1736"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2893"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1205"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1766"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2999"/>
         <source>Start automatic test</source>
         <translation>开始自动测试</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1534"/>
-        <source>MS-6222 absolute heading: {heading:.3f} deg | standard deviation {std:.3f} deg</source>
-        <translation>MS-6222 绝对航向：{heading:.3f}° | 标准差 {std:.3f}°</translation>
-    </message>
-    <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1545"/>
-        <source>MS-6222 absolute heading: unavailable (reference quality invalid)</source>
-        <translation>MS-6222 绝对航向：不可用（参考质量无效）</translation>
-    </message>
-    <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1731"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2891"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1761"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2997"/>
         <source>Stop automatic test</source>
         <translation>停止自动测试</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1734"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1764"/>
         <source>Cancel automatic test start</source>
         <translation>取消自动测试启动</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1750"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1780"/>
         <source>Automatic test start cancelled.</source>
         <translation>已取消自动测试启动。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1756"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1786"/>
         <source>Opening MS-6222 and waiting for a valid attitude frame...</source>
         <translation>正在打开 MS-6222 并等待有效姿态帧...</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1763"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1793"/>
         <source>Automatic test could not start.</source>
         <translation>自动测试无法启动。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1773"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1803"/>
         <source>Waiting for a valid MS-6222 attitude frame...</source>
         <translation>正在等待有效的 MS-6222 姿态帧...</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1835"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1865"/>
         <source>Automatic platform qualification started.</source>
         <translation>摇摆台自动资格测试已开始。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1858"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1889"/>
         <source>Qualification stage command submitted: {stage}</source>
         <translation>资格测试阶段指令已提交：{stage}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1872"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1903"/>
         <source>Stage {index}/{total}: {stage} | {state}</source>
         <translation>阶段 {index}/{total}：{stage} | {state}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1889"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1920"/>
         <source>Automatic test complete; finalizing evidence package...</source>
         <translation>自动测试已完成，正在收尾证据包…</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1892"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1923"/>
         <source>Automatic platform qualification sequence completed.</source>
         <translation>摇摆台自动资格测试序列已完成。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1906"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1937"/>
         <source>Automatic platform qualification completed; thresholds remain engineering-only.</source>
         <translation>摇摆台自动资格测试已完成；阈值仍为工程验证用途。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1912"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1943"/>
         <source>Automatic test incomplete: {details}</source>
         <translation>自动测试未完成：{details}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1915"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1946"/>
         <source>Automatic platform qualification stopped: {details}</source>
         <translation>摇摆台自动资格测试已停止：{details}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1992"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2024"/>
         <source>Home platform</source>
         <translation>平台回原点</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1993"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2025"/>
         <source>Homing may interrupt feedback for about one minute. Confirm the mechanism is safe before continuing.</source>
         <translation>回原点期间反馈可能中断约一分钟。继续前请确认机构处于安全状态。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2179"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2215"/>
         <source>Trajectory generation stopped; no final position conclusion.</source>
         <translation>轨迹生成已停止；没有最终位置结论。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2182"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2218"/>
         <source>Control request completed without a motion settlement result.</source>
         <translation>控制请求已结束，但没有运动停止结果。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2230"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2278"/>
         <source>Attitude correction iteration {iteration}: error {error:.3f} deg.</source>
         <translation>姿态修正第 {iteration} 轮：误差 {error:.3f}°。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2244"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2292"/>
         <source>MS-6222 verified the target attitude; residual {error:.3f} deg.</source>
         <translation>MS-6222 已确认目标姿态；残差 {error:.3f}°。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2248"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2296"/>
         <source>Attitude correction stopped at its iteration limit; residual {error:.3f} deg.</source>
         <translation>姿态修正达到迭代上限并停止；残差 {error:.3f}°。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2252"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2300"/>
         <source>Attitude correction stopped because the error increased to {error:.3f} deg.</source>
         <translation>姿态误差增大至 {error:.3f}°，修正已停止。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2264"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2313"/>
         <source>Attitude correction stopped: {details}</source>
         <translation>姿态修正已停止：{details}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2291"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2344"/>
         <source>Fading motion...</source>
         <translation>正在渐出减幅...</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2292"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2345"/>
         <source>Centering...</source>
         <translation>正在回正...</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2293"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2346"/>
         <source>Centered</source>
         <translation>已回正</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2294"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2347"/>
         <source>Center failed</source>
         <translation>回正失败</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2298"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2351"/>
         <source>Soft-center phase: {phase}.</source>
         <translation>缓停回正阶段：{phase}。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2461"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2516"/>
         <source>Home</source>
         <translation>回原点</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2491"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2546"/>
         <source>Coordinate calibration rejected</source>
         <translation>坐标标定已拒绝</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2493"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2548"/>
         <source>The center reference is not stable. Maximum center dispersion is {dispersion:.3f} deg; the engineering limit is {limit:.3f} deg. Wait for MS-6222 heading to stabilize, then run the qualification test again.</source>
         <translation>中心参考不稳定。最大中心离散度为 {dispersion:.3f}°，工程门限为 {limit:.3f}°。请等待 MS-6222 航向稳定后重新执行资格测试。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2542"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2597"/>
         <source>Coordinate calibration confirmed and saved: {calibration_id}</source>
         <translation>坐标标定已确认并保存：{calibration_id}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2684"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2628"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2644"/>
+        <source>MS-6222 attitude: {state}</source>
+        <translation>MS-6222 姿态：{state}</translation>
+    </message>
+    <message>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2629"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2663"/>
+        <source>MS-6222 GNSS: {state}</source>
+        <translation>MS-6222 GNSS：{state}</translation>
+    </message>
+    <message>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2648"/>
+        <source>MS-6222 absolute attitude · Roll {roll:.3f}° | Pitch {pitch:.3f}° | Heading {heading:.3f}°</source>
+        <translation>MS-6222 绝对姿态 · 横滚 {roll:.3f}° | 俯仰 {pitch:.3f}° | 航向 {heading:.3f}°</translation>
+    </message>
+    <message>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2656"/>
+        <source>Waiting for GNSS position</source>
+        <translation>等待 GNSS 定位数据</translation>
+    </message>
+    <message>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2657"/>
+        <source>No position fix</source>
+        <translation>未定位</translation>
+    </message>
+    <message>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2658"/>
+        <source>Unknown position fix ({fix})</source>
+        <translation>定位状态待确认（{fix}）</translation>
+    </message>
+    <message>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2659"/>
+        <source>Invalid GNSS coordinates</source>
+        <translation>GNSS 坐标无效</translation>
+    </message>
+    <message>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2660"/>
+        <source>GNSS position is stale</source>
+        <translation>GNSS 定位数据已过期</translation>
+    </message>
+    <message>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2667"/>
+        <source>MS-6222 GNSS · Longitude {longitude:.8f}° | Latitude {latitude:.8f}° | Ellipsoid height {altitude:.3f} m | Position fix ({fix})</source>
+        <translation>MS-6222 GNSS · 经度 {longitude:.8f}° | 纬度 {latitude:.8f}° | 椭球高 {altitude:.3f} m | 已定位（状态 {fix}）</translation>
+    </message>
+    <message>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2789"/>
         <source>Diagnostic ZIP generation failed: {details}</source>
         <translation>诊断 ZIP 生成失败：{details}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2688"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2793"/>
         <source>Diagnostic ZIP saved: {path}</source>
         <translation>诊断 ZIP 已保存：{path}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2938"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3044"/>
         <source>A fixture engineering session is active. Closing will stop future commands, close controller feedback, and save the session as incomplete. The platform may continue an already accepted movement. Close anyway?</source>
         <translation>夹具工程会话正在运行。关闭将停止后续指令、关闭控制器反馈，并把会话保存为不完整。平台可能继续执行已经接受的运动。仍要关闭吗？</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2990"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3096"/>
         <source>Motion controller feedback is connected.</source>
         <translation>运动控制器反馈已连接。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="3010"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3116"/>
         <source>Waiting for controller feedback</source>
         <translation>等待控制器反馈</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="3012"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3118"/>
         <source>Homing</source>
         <translation>正在回原点</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="3013"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3119"/>
         <source>Moving</source>
         <translation>正在运动</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="3014"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3120"/>
         <source>Trajectory running</source>
         <translation>轨迹运行中</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="3015"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3121"/>
         <source>Recovery required</source>
         <translation>需要执行恢复</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="3016"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3122"/>
         <source>Controller fault</source>
         <translation>控制器故障</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="3025"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3131"/>
         <source>{state} | generation {generation} | feedback {age} | servo errors {errors} | target [{target}] | actual [{actual}] | delta [{delta}] | {details}</source>
         <translation>{state} | 连接代次 {generation} | 反馈 {age} | 伺服错误 {errors} | 目标 [{target}] | 实际 [{actual}] | 差值 [{delta}] | {details}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1144"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1175"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2426"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1177"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1208"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2482"/>
         <source>Not started</source>
         <translation>尚未开始</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="831"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1125"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2285"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2317"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2879"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="116"/>
+        <source>Target roll</source>
+        <translation>横滚 Roll</translation>
+    </message>
+    <message>
+        <location filename="../../ui/fixture_debug_workspace.py" line="117"/>
+        <source>Target pitch</source>
+        <translation>俯仰 Pitch</translation>
+    </message>
+    <message>
+        <location filename="../../ui/fixture_debug_workspace.py" line="118"/>
+        <source>Target yaw</source>
+        <translation>偏航 Yaw</translation>
+    </message>
+    <message>
+        <location filename="../../ui/fixture_debug_workspace.py" line="844"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1158"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2338"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2372"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2985"/>
         <source>Soft stop and center</source>
         <translation>缓停并回正</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1146"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2899"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1179"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3005"/>
         <source>Start guide</source>
         <translation>开始标定引导</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1148"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2900"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1181"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3006"/>
         <source>Send guide pose</source>
         <translation>下发引导位姿</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1151"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2901"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1184"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3007"/>
         <source>Capture last 2 s</source>
         <translation>采集最近 2 s</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1154"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2902"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1187"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3008"/>
         <source>Evaluate and confirm...</source>
         <translation>评估并确认...</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1262"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2575"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1295"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2678"/>
         <source>Profile valid | r{revision} | SHA {sha}</source>
         <translation>档案有效 | r{revision} | SHA {sha}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1353"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1387"/>
         <source>Opening reference serial port...</source>
         <translation>正在打开姿态参考串口...</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1384"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2862"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1422"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2967"/>
         <source>Disconnect reference</source>
         <translation>断开姿态参考</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1387"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1425"/>
         <source>Reference serial open: {port}</source>
         <translation>姿态参考串口已打开：{port}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1392"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1430"/>
         <source>MS-6222 serial connected</source>
         <translation>MS-6222 串口已连接</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1392"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1430"/>
         <source>MS-6222 serial disconnected</source>
         <translation>MS-6222 串口已断开</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1410"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2924"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1446"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3030"/>
         <source>Reference error: {details}</source>
         <translation>姿态参考错误：{details}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1447"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1481"/>
         <source>Reference open | INS {ins:.1f} Hz | GNSS {gnss:.1f} Hz | RAWIMU {raw:.1f} Hz | valid {ratio:.1f}% | GNSS/Fix/EKF {quality}</source>
         <translation>参考源已打开 | INS {ins:.1f} Hz | GNSS {gnss:.1f} Hz | RAWIMU {raw:.1f} Hz | 有效率 {ratio:.1f}% | GNSS/定位/EKF {quality}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1980"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2011"/>
         <source>Soft stopping...</source>
         <translation>正在缓停...</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1983"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2014"/>
         <source>Soft stop requested; amplitude will fade before feedback-confirmed centering. Use the physical emergency stop for an unsafe motion.</source>
         <translation>已请求缓停；幅值将逐步衰减，随后回正并等待反馈确认。危险运动请使用物理急停。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2041"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2073"/>
         <source>Trajectory validated: {points} command points, {duration:.1f} s; axis {axis} minimum extension {margin:.2f} mm. Single-axis limits do not guarantee combined-pose reachability.</source>
         <translation>轨迹校验通过：{points} 个指令点，时长 {duration:.1f} s；轴 {axis} 最小伸长量 {margin:.2f} mm。单轴角度限制不代表任意组合姿态均可达。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2132"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2164"/>
         <source>Trajectory executed: sent {sent}/{intended}, skipped {skipped}; maximum scheduler lateness {lateness:.2f} ms, maximum send interval {interval:.2f} ms, control gaps {gaps}, timing fault {fault}.</source>
         <translation>轨迹执行：已发送 {sent}/{intended}，跳过 {skipped}；最大调度迟到 {lateness:.2f} ms，最大发送间隔 {interval:.2f} ms，控制空洞 {gaps}，时序故障 {fault}。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2443"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2499"/>
         <source>Center static sample (start)</source>
         <translation>回中静置采样（开始）</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2444"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2500"/>
         <source>Roll +3 deg</source>
         <translation>横滚 +3°</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2445"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2501"/>
         <source>Roll -3 deg</source>
         <translation>横滚 -3°</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2446"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2502"/>
         <source>Pitch +3 deg</source>
         <translation>俯仰 +3°</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2447"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2503"/>
         <source>Pitch -3 deg</source>
         <translation>俯仰 -3°</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2448"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2504"/>
         <source>Yaw +3 deg</source>
         <translation>航向 +3°</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2449"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2505"/>
         <source>Yaw -3 deg</source>
         <translation>航向 -3°</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2450"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2506"/>
         <source>Center static sample (end)</source>
         <translation>回中静置采样（结束）</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2458"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2513"/>
         <source>Absolute pose</source>
         <translation>绝对位姿</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2459"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2514"/>
         <source>Trajectory</source>
         <translation>周期轨迹</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2564"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2619"/>
         <source>MS-6222 raw installation attitude</source>
         <translation>MS-6222 原始安装姿态</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2668"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2773"/>
         <source>Finalizing incomplete fixture session...</source>
         <translation>正在收尾未完成的夹具会话...</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2695"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2800"/>
         <source>Session incomplete: {path}</source>
         <translation>会话未完成：{path}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2698"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2803"/>
         <source>Fixture evidence failed; session saved as incomplete.</source>
         <translation>夹具证据记录失败；会话已按未完成状态保存。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2772"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2877"/>
         <source>Evidence recording failed: {details}</source>
         <translation>证据记录失败：{details}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2936"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="3042"/>
         <source>Close fixture diagnostics</source>
         <translation>关闭夹具调试</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1617"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1646"/>
         <source>Preflight complete | control lease held</source>
         <translation>预检完成 | 已持有控制权</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="212"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="337"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="217"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="342"/>
         <source>Installation configuration</source>
         <translation>安装配置</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="260"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="357"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="265"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="362"/>
         <source>Axis operating envelope</source>
         <translation>各轴运行边界</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="871"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2857"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="884"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2962"/>
         <source>Installation configuration...</source>
         <translation>安装配置...</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1621"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1650"/>
         <source>Waiting for all safety confirmations</source>
         <translation>等待全部安全确认</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1623"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1652"/>
         <source>Profile valid | ready to start engineering session</source>
         <translation>档案有效 | 可开始工程会话</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1694"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1724"/>
         <source>Engineering session started: {path}</source>
         <translation>工程会话已开始：{path}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2118"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2150"/>
         <source>Command sent | {action} | sequence {sequence}</source>
         <translation>指令已发送 | {action} | 序号 {sequence}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2270"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2321"/>
         <source>Control request failed: {details}</source>
         <translation>控制请求失败：{details}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2429"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2485"/>
         <source>All guide stages captured; evaluate the result.</source>
         <translation>全部引导阶段已采集，请评估结果。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2433"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2489"/>
         <source>Next stage: {stage} ({completed}/{total})</source>
         <translation>下一阶段：{stage} ({completed}/{total})</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2511"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2566"/>
         <source>Confirm coordinate calibration</source>
         <translation>确认坐标标定</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2513"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2568"/>
         <source>Detected mapping: {mapping}
 Maximum cross coupling: {coupling:.3f}
 This remains ENGINEERING_ONLY. Confirm and save?</source>
@@ -7718,65 +7759,65 @@ This remains ENGINEERING_ONLY. Confirm and save?</source>
 结果仍标记为 ENGINEERING_ONLY。确认并保存吗？</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2421"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2479"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2477"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2534"/>
         <source>Calibration saved: {calibration_id}</source>
         <translation>标定已保存：{calibration_id}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="244"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="249"/>
         <source>Local feedback IPv4</source>
         <translation>本机反馈 IPv4</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="245"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="250"/>
         <source>Feedback port</source>
         <translation>反馈端口</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="246"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="251"/>
         <source>Controller IPv4</source>
         <translation>控制器 IPv4</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="247"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="252"/>
         <source>Command port</source>
         <translation>命令端口</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="884"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2858"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="897"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2963"/>
         <source>Motion controller</source>
         <translation>运动控制器</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1034"/>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2880"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1075"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2986"/>
         <source>Home...</source>
         <translation>回原点...</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2557"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2612"/>
         <source>Coordinate calibration {calibration_id} applied. Timing uses host serial arrival; phase and delay are engineering estimates.</source>
         <translation>已应用坐标标定 {calibration_id}。时间采用主机串口到达时刻；相位和时延仅为工程估计。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2670"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2775"/>
         <source>Finishing session and calculating engineering metrics...</source>
         <translation>正在结束会话并计算工程指标...</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2691"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2796"/>
         <source>Session saved: {path}</source>
         <translation>会话已保存：{path}</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2692"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2797"/>
         <source>Fixture engineering session saved.</source>
         <translation>夹具工程会话已保存。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2706"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2811"/>
         <source>Session finalization failed: {details}</source>
         <translation>会话收尾失败：{details}</translation>
     </message>
@@ -8891,12 +8932,12 @@ This remains ENGINEERING_ONLY. Confirm and save?</source>
 <context>
     <name>FixtureDebugWorkspace</name>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="1329"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="1365"/>
         <source>Select an MS-6222 serial port.</source>
         <translation>请选择 MS-6222 串口。</translation>
     </message>
     <message>
-        <location filename="../../ui/fixture_debug_workspace.py" line="2029"/>
+        <location filename="../../ui/fixture_debug_workspace.py" line="2061"/>
         <source>Select a valid fixture profile first.</source>
         <translation>请先选择有效的夹具档案。</translation>
     </message>
@@ -8909,12 +8950,12 @@ This remains ENGINEERING_ONLY. Confirm and save?</source>
         <translation>请选择 MS-6222 串口。</translation>
     </message>
     <message>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="540"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="546"/>
         <source>Open the MS-6222 serial port before starting capture.</source>
         <translation>开始采集前请先打开 MS-6222 串口。</translation>
     </message>
     <message>
-        <location filename="../../ui/ms6222_debug_workspace.py" line="596"/>
+        <location filename="../../ui/ms6222_debug_workspace.py" line="602"/>
         <source>MS-6222 evidence finalization failed: {details}</source>
         <translation>MS-6222 证据收尾失败：{details}</translation>
     </message>

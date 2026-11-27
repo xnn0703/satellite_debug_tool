@@ -16,7 +16,7 @@ from .fixture_control import FixtureControlWorker
 from .fixture_runtime import FixtureRuntime, FixtureRuntimeState
 from .fixture_analysis import TimedAttitude
 from .ms6222_worker import Ms6222SerialWorker
-from .ms6222_protocol import Ms6222FrameType, Ms6222InsRecord
+from .ms6222_protocol import Ms6222FrameType, Ms6222GnssRecord, Ms6222InsRecord
 from .fixture_session import FixtureSessionRecorder, FixtureSessionConclusion
 from .fixture_telemetry import FixtureAttitudeSource, FixtureAttitudeSample
 from .production_power import ProductionPowerWorker
@@ -190,10 +190,17 @@ class ProductionExecutionHardware(QObject):
         if (self._power_phase is PowerOnRockingPhase.RECOVERING_REFERENCE
                 and envelope.host_monotonic_ns < self._power_restored_at_ns):
             return
-        if not envelope.valid or envelope.frame_type is not Ms6222FrameType.INSPVAXB:
+        if not envelope.valid:
             return
         record = envelope.record
-        if not isinstance(record, Ms6222InsRecord):
+        if envelope.frame_type is Ms6222FrameType.GNSS and isinstance(record, Ms6222GnssRecord):
+            self.runtime.telemetry.publish_reference_position(
+                host_monotonic_ns=envelope.host_monotonic_ns,
+                latitude_deg=record.latitude_deg, longitude_deg=record.longitude_deg,
+                altitude_m=record.altitude_m, fix_sign=record.fix_sign,
+            )
+            return
+        if envelope.frame_type is not Ms6222FrameType.INSPVAXB or not isinstance(record, Ms6222InsRecord):
             return
         profile = self.configuration.reference_profile
         angles = (record.roll_deg, record.pitch_deg, record.yaw_deg)

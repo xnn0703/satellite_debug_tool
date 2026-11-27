@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import struct
 import threading
 import time
 
@@ -208,6 +209,284 @@ def _controller_factory(commands=None):
     return lambda profile: ConfirmedMotionController(profile.to_motion_config(), captured)
 
 
+def _m74_workspace(tmp_path: Path, monkeypatch, *, commands=None, customer_mode=False):
+    from satellite_debug_tool.core.production import (
+        FixtureCalibrationStore,
+        FixtureControlLease,
+        FixtureProfileStore,
+        fixture_model_preset,
+    )
+    from satellite_debug_tool.ui.fixture_debug_workspace import FixtureDebugWorkspace
+
+    profile = fixture_model_preset("lingjing-a6-200mm").create_profile("fixture-ui")
+    profile_store = FixtureProfileStore(tmp_path / "profiles")
+    profile_store.save(profile)
+    return FixtureDebugWorkspace(
+        _settings(tmp_path, monkeypatch),
+        FixtureControlLease(),
+        profile_store=profile_store,
+        calibration_store=FixtureCalibrationStore(tmp_path / "calibrations"),
+        session_root=tmp_path / "sessions",
+        controller_factory=_controller_factory(commands),
+        customer_mode=customer_mode,
+    )
+
+
+def _m74_confirmed_calibration(profile):
+    from satellite_debug_tool.core.production import FixtureCalibration
+
+    return FixtureCalibration(
+        calibration_id="MS6222-CAL-M74",
+        profile_id=profile.profile_id,
+        profile_sha256=profile.sha256,
+        created_utc="2026-11-28T00:00:00+00:00",
+        sensor_axis_for_logical=("pitch", "roll", "yaw"),
+        logical_signs=(-1, 1, 1),
+        zero_offsets_deg=(0.25, -0.5, 5.0),
+        response_matrix=((0.0, -1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
+        cross_coupling_ratio=(0.0, 0.0, 0.0),
+        static_noise_std_deg=(0.0, 0.0, 0.0),
+        sample_coverage_ratio=1.0,
+        confirmed=True,
+    )
+
+
+def test_absolute_pose_button_preserves_other_axes_and_rejects_unreachable_pose(
+    qapp, tmp_path: Path, monkeypatch,
+) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    from satellite_debug_tool.core.motion_platform import (
+        MotionPlatformError,
+        PlatformPose,
+        build_position_frame,
+        solve_actuator_targets,
+    )
+    from satellite_debug_tool.core.production import Ms6222StreamParser
+    from satellite_debug_tool.tests.test_ms6222_protocol import _ins_frame
+
+    commands = []
+    workspace = _m74_workspace(tmp_path, monkeypatch, commands=commands)
+    profile = workspace.profile
+    config = profile.to_motion_config()
+    targets = workspace._absolute_targets
+    failures = []
+    workspace.status_message.connect(lambda message, _duration: failures.append(message))
+
+    def angles():
+        return tuple(targets[axis].value() for axis in ("roll", "pitch", "yaw"))
+
+    def send_and_check(expected_angles):
+        before = len(commands)
+        finished = len(workspace._run_summaries)
+        workspace._move.click()
+        assert _wait_until(
+            qapp,
+            lambda: len(workspace._run_summaries) == finished + 1 and workspace._move.isEnabled(),
+        )
+        pose = PlatformPose(*expected_angles, z_mm=100.0)
+        expected_frame = build_position_frame(370, solve_actuator_targets(config, pose).pulses)
+        assert commands[before:] == [(expected_frame, ("192.168.15.201", 7408))]
+        assert angles() == expected_angles
+        assert workspace._run_summaries[-1]["target_guard_passed"]
+
+    try:
+        for axis, control in targets.items():
+            assert not control.isHidden()
+            limit = profile.axis_limits[axis].abs_angle_deg
+            assert (control.minimum(), control.maximum()) == (-limit, limit)
+        for check in workspace._safety_checks:
+            check.setChecked(True)
+        workspace._session_start.click()
+        assert _wait_until(qapp, workspace._move.isEnabled)
+        assert angles() == (0.0, 0.0, 0.0)
+        workspace._duration.setValue(0.37)
+
+        targets["yaw"].setValue(20.0)
+        send_and_check((0.0, 0.0, 20.0))
+        targets["pitch"].setValue(10.0)
+        send_and_check((0.0, 10.0, 20.0))
+        combined_frame = commands[-1]
+        targets["yaw"].setValue(0.0)
+        send_and_check((0.0, 10.0, 0.0))
+
+        workspace._calibration = _m74_confirmed_calibration(profile)
+        workspace._on_ms_connection_changed(True, "MS-TEST")
+        for envelope in Ms6222StreamParser().feed(_ins_frame()):
+            workspace._on_ms_frame(envelope)
+        workspace._closed_loop.setChecked(True)
+        targets["yaw"].setValue(20.0)
+        send_and_check((0.0, 10.0, 20.0))
+        assert commands[-1] == combined_frame
+        assert workspace._outer_loop_timer.isActive()
+
+        targets["pitch"].setValue(25.0)
+        targets["yaw"].setValue(25.0)
+        for envelope in Ms6222StreamParser().feed(_ins_frame()):
+            workspace._on_ms_frame(envelope)
+        workspace._move.click()
+        assert _wait_until(qapp, lambda: bool(failures) and workspace._move.isEnabled())
+        assert "axis 5 extension" in failures[-1]
+        assert len(commands) == 4
+        assert angles() == (0.0, 25.0, 25.0)
+        assert not workspace._outer_loop.active
+        assert not workspace._outer_loop_timer.isActive()
+        workspace._closed_loop.setChecked(False)
+        workspace._on_ms_connection_changed(False, "MS-TEST")
+        workspace._on_ms_connection_changed(True, "MS-TEST")
+        with pytest.raises(MotionPlatformError, match="no recent valid attitude"):
+            workspace._require_outer_loop_ready()
+
+        def center_failed(**_kwargs):
+            raise MotionPlatformError("center feedback not reached")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(workspace._control.controller, "recover_to_center", center_failed)
+            workspace._center.click()
+            assert _wait_until(qapp, lambda: len(failures) == 2 and workspace._center.isEnabled())
+            assert angles() == (0.0, 25.0, 25.0)
+
+        workspace._center.click()
+        assert _wait_until(
+            qapp,
+            lambda: len(workspace._run_summaries) == 5 and workspace._center.isEnabled(),
+        )
+        assert angles() == (0.0, 0.0, 0.0)
+        assert commands[-1][0] == build_position_frame(
+            370, solve_actuator_targets(config, profile.center_pose).pulses,
+        )
+
+        targets["yaw"].setValue(20.0)
+        monkeypatch.setattr(QMessageBox, "warning", lambda *_args: QMessageBox.StandardButton.Yes)
+        workspace._reset.click()
+        assert _wait_until(qapp, lambda: len(workspace._run_summaries) == 6)
+        assert angles() == (0.0, 0.0, 0.0)
+
+        targets["yaw"].setValue(20.0)
+        workspace._session_end.click()
+        assert _wait_until(qapp, lambda: not workspace.session_active and workspace._finalizer is None)
+        for check in workspace._safety_checks:
+            check.setChecked(True)
+        workspace._session_start.click()
+        assert _wait_until(qapp, workspace._move.isEnabled)
+        assert angles() == (0.0, 0.0, 0.0)
+    finally:
+        workspace.shutdown()
+        workspace.close()
+
+
+def test_reference_readouts_use_independent_ins_and_gnss_frames(
+    qapp, tmp_path: Path, monkeypatch,
+) -> None:
+    from satellite_debug_tool.core.production import Ms6222StreamParser
+    from satellite_debug_tool.core.production.ms6222_protocol import append_ms6222_crc
+    from satellite_debug_tool.i18n import tr
+    from satellite_debug_tool.tests.test_ms6222_protocol import _gnss_frame, _ins_frame
+
+    workspace = _m74_workspace(tmp_path, monkeypatch, customer_mode=True)
+    parser = Ms6222StreamParser()
+    now_ns = time.monotonic_ns()
+    monkeypatch.setattr(time, "monotonic_ns", lambda: now_ns)
+
+    def deliver(frame):
+        envelopes = parser.feed(frame)
+        assert envelopes
+        for envelope in envelopes:
+            workspace._on_ms_frame(envelope)
+        workspace._refresh_reference_readouts()
+        return envelopes[0]
+
+    ins = bytearray(_ins_frame()[:-4])
+    struct.pack_into("<d", ins, 104, -27.25)
+    struct.pack_into("<f", ins, 144, 0.125)
+    ins_frame = append_ms6222_crc(ins)
+
+    def gnss_frame(*, v2, fix=2, longitude=0.0, latitude=0.0, height=51.25):
+        data = bytearray(_gnss_frame(v2=v2)[:-4])
+        data[23] = fix
+        struct.pack_into("<ddf", data, 36, longitude, latitude, height)
+        return append_ms6222_crc(data)
+
+    attitude = workspace._reference_attitude
+    position = workspace._reference_position
+
+    try:
+        disconnected = (attitude.text(), position.text())
+        workspace._on_ms_connection_changed(True, "MS-TEST")
+        waiting = (attitude.text(), position.text())
+        assert tr("Waiting for attitude") in waiting[0]
+        assert tr("Waiting for GNSS position") in waiting[1]
+
+        assert deliver(ins_frame).valid
+        assert "-2.500" in attitude.text() and "1.250" in attitude.text()
+        assert "332.750" in attitude.text()
+        assert "0.125" not in attitude.text()
+        absolute_attitude = attitude.text()
+        assert position.text() == waiting[1]
+
+        first = gnss_frame(v2=False, longitude=112.125, latitude=28.375, height=19.5)
+        assert deliver(first).protocol_version == 1
+        assert all(value in position.text() for value in ("112.12500000", "28.37500000", "19.500"))
+        assert all(value not in position.text() for value in ("118.80000000", "31.20000000", "12.300"))
+
+        workspace._calibration = _m74_confirmed_calibration(workspace.profile)
+        now_ns += 1_000_000_000
+        assert deliver(ins_frame).valid
+        workspace.activate_view()
+        displayed = (-1.750, -2.750, -32.250)
+        assert attitude.text() == absolute_attitude
+        for axis, expected in zip(("roll", "pitch", "yaw"), displayed):
+            assert f"{expected:.3f}" not in attitude.text()
+            curve = workspace._attitude_plot._curves[axis]["measured"]
+            assert curve.getData()[1][-1] == pytest.approx(expected)
+
+        assert deliver(gnss_frame(v2=True)).protocol_version == 2
+        assert position.text().count("0.00000000") == 2
+        assert "51.250" in position.text()
+        for kwargs, status_text in (
+            ({"fix": 0}, tr("No position fix")),
+            ({"fix": 8}, tr("Unknown position fix ({fix})", fix=8)),
+            ({"latitude": 91.0}, tr("Invalid GNSS coordinates")),
+            ({"height": float("nan")}, tr("Invalid GNSS coordinates")),
+        ):
+            assert deliver(gnss_frame(v2=True, **kwargs)).valid
+            assert status_text in position.text()
+            assert "0.00000000" not in position.text()
+            assert attitude.text() == absolute_attitude
+
+        assert deliver(gnss_frame(v2=True)).valid
+        last_position = position.text()
+        now_ns += 2_000_000_000
+        corrupt = first[:-1] + bytes([first[-1] ^ 1])
+        assert not deliver(corrupt).valid
+        assert parser.statistics.crc_errors == 1
+        assert position.text() == last_position
+        assert attitude.text() == absolute_attitude
+
+        workspace.deactivate_view()
+        now_ns += 1_250_000_000
+        workspace.activate_view()
+        assert tr("Attitude data is stale") in attitude.text()
+        assert tr("GNSS position is stale") in position.text()
+        assert deliver(gnss_frame(v2=True)).valid
+        assert tr("Attitude data is stale") in attitude.text()
+        assert position.text() == last_position
+
+        workspace._on_ms_connection_changed(False, "MS-TEST")
+        assert (attitude.text(), position.text()) == disconnected
+        workspace._on_ms_connection_changed(True, "MS-TEST")
+        assert (attitude.text(), position.text()) == waiting
+        assert deliver(gnss_frame(v2=True)).valid
+        assert attitude.text() == waiting[0]
+        assert position.text() == last_position
+        now_ns += 3_000_000_001
+        assert _wait_until(qapp, lambda: tr("GNSS position is stale") in position.text())
+        assert attitude.text() == waiting[0]
+    finally:
+        workspace.shutdown()
+        workspace.close()
+
+
 def test_trajectory_result_uses_nested_arrival_settlement() -> None:
     from satellite_debug_tool.core.motion_platform import PlatformPose, TrajectoryResult
     from satellite_debug_tool.tests.motion_fakes import ConfirmedMotionController
@@ -226,6 +505,60 @@ def test_trajectory_result_uses_nested_arrival_settlement() -> None:
 
     assert _settlement_result(trajectory) is arrival
     assert _settlement_result(trajectory).target_guard_passed
+
+
+def test_soft_center_resets_absolute_inputs_on_confirmation(qapp, tmp_path, monkeypatch) -> None:
+    from dataclasses import replace
+
+    from satellite_debug_tool.core.motion_platform import TrajectoryResult
+    from satellite_debug_tool.tests.motion_fakes import ConfirmedMotionController
+
+    workspace = _m74_workspace(tmp_path, monkeypatch)
+    try:
+        yaw = workspace._absolute_targets["yaw"]
+        yaw.setValue(20.0)
+        center = workspace.profile.center_pose
+        controller = ConfirmedMotionController(workspace.profile.to_motion_config())
+        arrival = controller.wait_for_target(center)
+        result = TrajectoryResult(
+            intended_points=10,
+            sent_points=10,
+            skipped_points=0,
+            maximum_lateness_ms=0.0,
+            stopped=True,
+            arrival=None,
+            soft_center_requested=True,
+        )
+        workspace._on_control_finished("trajectory-failed", result)
+        assert yaw.value() == 20.0
+
+        workspace._on_control_finished(
+            "trajectory-centered", replace(result, arrival=arrival, center_confirmed=True)
+        )
+        assert yaw.value() == center.yaw_deg
+    finally:
+        workspace.shutdown()
+        workspace.close()
+
+
+def test_home_confirmation_stops_pending_attitude_correction(qapp, tmp_path, monkeypatch) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    workspace = _m74_workspace(tmp_path, monkeypatch)
+
+    def cancel_home(*_args):
+        assert not workspace._outer_loop.active
+        assert not workspace._outer_loop_timer.isActive()
+        return QMessageBox.StandardButton.Cancel
+
+    try:
+        workspace._outer_loop.begin(workspace.profile.center_pose)
+        workspace._outer_loop_timer.start()
+        monkeypatch.setattr(QMessageBox, "warning", cancel_home)
+        workspace._send_reset()
+    finally:
+        workspace.shutdown()
+        workspace.close()
 
 
 def test_automatic_calibration_preview_can_be_confirmed_and_saved(
@@ -371,6 +704,8 @@ def test_trajectory_completion_records_execution_statistics(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    from dataclasses import replace
+
     from satellite_debug_tool.core.motion_platform import (
         MotionActionOutcome,
         MotionActionResult,
@@ -431,7 +766,9 @@ def test_trajectory_completion_records_execution_statistics(
         arrival=arrival,
     )
 
+    workspace._absolute_targets["yaw"].setValue(10.0)
     workspace._on_control_finished("trajectory-test", result)
+    assert workspace._absolute_targets["yaw"].value() == 10.0
 
     execution = next(item for item in events if item[1] == "trajectory_execution_completed")
     assert "3999/4000" in execution[0]
@@ -450,6 +787,11 @@ def test_trajectory_completion_records_execution_statistics(
             "fade_points": 0,
             "center_confirmed": False,
     }
+    workspace._on_control_finished(
+        "soft-center-test",
+        replace(result, soft_center_requested=True, center_confirmed=True),
+    )
+    assert workspace._absolute_targets["yaw"].value() == workspace.profile.center_pose.yaw_deg
     workspace.shutdown()
     workspace.close()
 
@@ -503,6 +845,7 @@ def test_customer_mode_hides_maintenance_and_keeps_daily_pose_controls(
         Ms6222FrameType,
         Ms6222InsRecord,
     )
+    from satellite_debug_tool.i18n import tr
     from satellite_debug_tool.ui.fixture_debug_workspace import FixtureDebugWorkspace
 
     profile_store = FixtureProfileStore(tmp_path / "profiles-customer-mode")
@@ -524,8 +867,8 @@ def test_customer_mode_hides_maintenance_and_keeps_daily_pose_controls(
     assert workspace._reset.isHidden()
     assert not workspace._manual_group.isHidden()
     assert not workspace._live_group.isHidden()
-    assert workspace._absolute_heading.objectName() == "fixtureAbsoluteHeading"
-    assert workspace._absolute_heading.text()
+    assert workspace._reference_attitude.objectName() == "fixtureReferenceAttitude"
+    assert workspace._reference_attitude.text()
     assert workspace._profile_group.title() == "摇摆台与姿态参考"
     assert workspace._safety_group.title() == "运动控制安全确认"
     assert workspace._session_start.text() == "开始控制会话"
@@ -608,6 +951,7 @@ def test_customer_mode_hides_maintenance_and_keeps_daily_pose_controls(
         pitch_std_deg=0.0,
         yaw_std_deg=0.02,
     )
+    workspace._on_ms_connection_changed(True, "MS-TEST")
     workspace._on_ms_frame(
         Ms6222FrameEnvelope(
             frame_type=Ms6222FrameType.INSPVAXB,
@@ -619,8 +963,9 @@ def test_customer_mode_hides_maintenance_and_keeps_daily_pose_controls(
             record=invalid_record,
         )
     )
-    assert "不可用" in workspace._absolute_heading.text()
-    assert "153.500" not in workspace._absolute_heading.text()
+    workspace._refresh_reference_readouts()
+    assert "153.500" not in workspace._reference_attitude.text()
+    assert tr("Reference quality invalid") in workspace._reference_attitude.text()
     assert workspace._session_end.text() == "结束控制会话"
     workspace.retranslate_ui()
     assert workspace._profile_group.title() == "摇摆台与姿态参考"
@@ -939,7 +1284,10 @@ def test_engineering_session_requires_no_batch_dut_or_reference(
         qapp,
         lambda: workspace._control.controller.snapshot.state.value == "ready",
     )
-    workspace._control.submit_axis_move("roll", 4.0, total_duration_ms=300)
+    assert _wait_until(qapp, workspace._move.isEnabled)
+    workspace._absolute_targets["roll"].setValue(4.0)
+    workspace._duration.setValue(0.3)
+    workspace._move.click()
     assert _wait_until(qapp, lambda: len(workspace._run_summaries) == 1)
     assert len(commands) == 1
     assert commands[0][0].startswith(b"\xAA\x55\x00\x1b\xC0")
@@ -1344,14 +1692,23 @@ def test_fixture_workspace_runtime_retranslates_dynamic_status(
     qapp,
     tmp_path: Path,
     monkeypatch,
+    request,
 ) -> None:
+    from itertools import combinations
+
+    from PySide6.QtCore import QPoint, QRect
+
     from satellite_debug_tool.core.production import (
         FixtureCalibrationStore,
-        FixtureControlLease,
         FixtureProfileStore,
+        FixtureRuntime,
+        Ms6222StreamParser,
     )
+    from satellite_debug_tool.core.production.ms6222_protocol import append_ms6222_crc
     from satellite_debug_tool.i18n import initialize_translation_manager
-    from satellite_debug_tool.ui.fixture_debug_workspace import FixtureDebugWorkspace
+    from satellite_debug_tool.tests.test_ms6222_protocol import _gnss_frame, _ins_frame
+    from satellite_debug_tool.ui import qss
+    from satellite_debug_tool.ui.customer_fixture_dialog import CustomerFixtureDialog
 
     monkeypatch.delenv("SATELLITE_DEBUG_LOCALE", raising=False)
     settings = _settings(tmp_path, monkeypatch)
@@ -1360,15 +1717,52 @@ def test_fixture_workspace_runtime_retranslates_dynamic_status(
     manager.set_preference("zh_CN")
     profile_store = FixtureProfileStore(tmp_path / "profiles-i18n")
     profile_store.save(_profile())
-    workspace = FixtureDebugWorkspace(
-        settings,
-        FixtureControlLease(),
+    runtime = FixtureRuntime(
         profile_store=profile_store,
         calibration_store=FixtureCalibrationStore(tmp_path / "calibrations-i18n"),
-        session_root=tmp_path / "sessions-i18n",
     )
+    dialog = CustomerFixtureDialog(settings, runtime)
+    request.addfinalizer(dialog.close)
+    dialog.setStyleSheet(qss.build("light", "small"))
+    workspace = dialog.workspace
+    workspace.set_theme("light", "small")
+    for spin in workspace._absolute_targets.values():
+        spin.setValue(spin.minimum())
+    dialog.resize(960, 620)
+    dialog.show()
     qapp.processEvents()
     assert workspace._profile_status.text().startswith("档案有效")
+
+    def assert_critical_controls_and_readouts_fit():
+        qapp.processEvents()
+        assert (dialog.width(), dialog.height()) == (960, 620)
+        for control in (
+            *workspace._manual_labels.values(),
+            workspace._move,
+            workspace._center,
+        ):
+            assert control.visibleRegion().boundingRect() == control.rect()
+            assert control.fontMetrics().horizontalAdvance(control.text()) <= control.width()
+        for spin in workspace._absolute_targets.values():
+            assert spin.visibleRegion().boundingRect() == spin.rect()
+            assert spin.suffix().strip() == "°"
+            editor = spin.lineEdit()
+            assert editor.fontMetrics().horizontalAdvance(editor.text()) <= editor.width()
+
+        readouts = (
+            workspace._reference_attitude,
+            workspace._reference_position,
+        )
+        for readout in readouts:
+            assert readout.visibleRegion().boundingRect() == readout.rect()
+            assert readout.heightForWidth(readout.width()) <= readout.height()
+        plot = workspace._attitude_plot
+        assert not plot.visibleRegion().isEmpty()
+        boxes = [
+            QRect(widget.mapTo(dialog, QPoint()), widget.size())
+            for widget in (*readouts, plot)
+        ]
+        assert all(not first.intersects(second) for first, second in combinations(boxes, 2))
 
     manager.set_preference("en_US")
     qapp.processEvents()
@@ -1376,12 +1770,41 @@ def test_fixture_workspace_runtime_retranslates_dynamic_status(
     assert workspace._profile_status.text().startswith("Profile valid")
     assert workspace._ms_status.text() == "Reference disconnected"
     assert workspace._safety_checks[0].text() == "Platform is centered"
+    assert workspace._manual_labels["roll"].text() == "Target roll"
+    assert workspace._manual_labels["pitch"].text() == "Target pitch"
+    assert workspace._manual_labels["yaw"].text() == "Target yaw"
+
+    workspace._on_ms_connection_changed(True, "MS-TEST")
+    assert "Waiting for attitude" in workspace._reference_attitude.text()
+    assert "Waiting for GNSS position" in workspace._reference_position.text()
+    workspace._calibration = _m74_confirmed_calibration(workspace.profile)
+    ins = bytearray(_ins_frame()[:-4])
+    struct.pack_into("<ddd", ins, 88, -179.5, 83.625, -27.25)
+    gnss = bytearray(_gnss_frame(v2=True)[:-4])
+    struct.pack_into("<ddf", gnss, 36, -179.99999999, -89.99999999, 12345.875)
+    frames = append_ms6222_crc(ins) + append_ms6222_crc(gnss)
+    for envelope in Ms6222StreamParser().feed(frames):
+        workspace._on_ms_frame(envelope)
+    workspace._refresh_reference_readouts()
+    assert "absolute attitude" in workspace._reference_attitude.text()
+    assert "yaw" not in workspace._reference_attitude.text().lower()
+    assert "Roll -179.500° | Pitch 83.625° | Heading 332.750°" in workspace._reference_attitude.text()
+    assert "Ellipsoid height 12345.875 m" in workspace._reference_position.text()
+    assert "-179.99999999°" in workspace._reference_position.text()
+    assert "-89.99999999°" in workspace._reference_position.text()
+    assert_critical_controls_and_readouts_fit()
 
     manager.set_preference("zh_CN")
     qapp.processEvents()
     assert workspace._safety_checks[0].text() == "摇摆台已回中"
-    workspace.shutdown()
-    workspace.close()
+    assert "横滚" in workspace._manual_labels["roll"].text()
+    assert "俯仰" in workspace._manual_labels["pitch"].text()
+    assert "偏航" in workspace._manual_labels["yaw"].text()
+    assert "绝对姿态" in workspace._reference_attitude.text()
+    assert "偏航" not in workspace._reference_attitude.text()
+    assert "横滚 -179.500° | 俯仰 83.625° | 航向 332.750°" in workspace._reference_attitude.text()
+    assert "椭球高 12345.875 m" in workspace._reference_position.text()
+    assert_critical_controls_and_readouts_fit()
 
 
 def test_active_session_requires_close_confirmation(

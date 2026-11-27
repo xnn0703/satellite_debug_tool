@@ -20,7 +20,7 @@ from satellite_debug_tool.core.production.power_supply import (
     PowerActionResult, PowerCommandRecord, PowerEvidenceLevel, PowerMeasurement, PowerSupplyState,
 )
 from satellite_debug_tool.core.production.ms6222_protocol import Ms6222InsRecord, Ms6222StreamParser
-from satellite_debug_tool.tests.test_ms6222_protocol import _ins_frame
+from satellite_debug_tool.tests.test_ms6222_protocol import _gnss_frame, _ins_frame
 from satellite_debug_tool.tests.test_production_configuration_workspace import _catalog
 from satellite_debug_tool.tests.test_production_execution import execution, confirm_prelock
 
@@ -165,6 +165,27 @@ def reference_hardware(qapplication_session, tmp_path, monkeypatch, request):
     runtime.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     qapplication_session.processEvents()
+
+
+def test_gnss_readout_preserves_formal_attitude_gate(reference_hardware) -> None:
+    case = reference_hardware
+    for v2 in (False, True):
+        frame = Ms6222StreamParser().feed(
+            _gnss_frame(v2=v2), host_monotonic_ns=module.time.monotonic_ns(),
+            host_wall_time_ns=module.time.time_ns(),
+        )[0]
+        case.hardware._reference_frame(frame)
+        readout = case.runtime.telemetry.reference_position_readout(
+            now_ns=frame.host_monotonic_ns,
+        )
+        assert readout.position == pytest.approx((31.2, 118.8, 16.5))
+        assert not case.hardware._reference_data_gate()[0]
+    assert case.hardware.recorder.measurements == []
+    assert len(case.hardware.recorder.frames) == 2
+    case.reference(0.04)
+    assert case.hardware._reference_data_gate()[0]
+    attitude = case.runtime.telemetry.reference_readout(now_ns=module.time.monotonic_ns())
+    assert attitude.angles == (-2.5, 1.25, 359.5)
 
 
 def test_reference_quality_loss_revokes_ready_and_explains_yaw_threshold(reference_hardware) -> None:

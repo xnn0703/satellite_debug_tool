@@ -19,7 +19,7 @@ from satellite_debug_tool.core.production.fixture_telemetry import (
 from satellite_debug_tool.core.production.power_supply import GwInstekPswAdapter, PowerSupplyError, PowerSupplyState
 from satellite_debug_tool.core.production.ms6222_protocol import Ms6222StreamParser
 from satellite_debug_tool.tests.test_external_power_monitor import _identity, _sample
-from satellite_debug_tool.tests.test_ms6222_protocol import _ins_frame
+from satellite_debug_tool.tests.test_ms6222_protocol import _gnss_frame, _ins_frame
 from satellite_debug_tool.tests.test_customer_overview_view import _LiveDouble, _SettingsDouble
 from satellite_debug_tool.ui.customer_overview_view import CustomerOverviewView
 from satellite_debug_tool.ui.external_power_window import ExternalPowerHistoryWindow
@@ -159,6 +159,12 @@ def _ins(now_ns):
     return Ms6222StreamParser().feed(_ins_frame(), host_monotonic_ns=now_ns, host_wall_time_ns=200)[0]
 
 
+def _gnss(now_ns, *, v2):
+    return Ms6222StreamParser().feed(
+        _gnss_frame(v2=v2), host_monotonic_ns=now_ns, host_wall_time_ns=200,
+    )[0]
+
+
 def test_reference_single_snapshot_tracks_quality_age_calibration_and_session():
     bus = FixtureTelemetryBus()
     assert bus.reference_readout().status == "hidden"
@@ -180,6 +186,60 @@ def test_reference_single_snapshot_tracks_quality_age_calibration_and_session():
     bus.set_reference_connected(False)
     assert bus.reference_readout().status == "disconnected"
     bus.set_reference_connected(True)
+    assert bus.reference_readout().status == "waiting"
+
+
+def test_reference_attitude_and_position_age_and_reset_independently():
+    bus = FixtureTelemetryBus()
+    assert bus.reference_position_readout().status == "hidden"
+    bus.set_reference_connected(True)
+    assert bus.reference_position_readout().status == "waiting"
+    _publish(bus, _ins(1_000_000_000))
+    position_ns = 2_000_000_000
+    bus.publish_reference_position(
+        host_monotonic_ns=position_ns, latitude_deg=0.0, longitude_deg=0.0,
+        altitude_m=-3.0, fix_sign=7,
+    )
+    attitude_readout = bus.reference_readout(now_ns=4_000_000_000)
+    assert attitude_readout.status == "valid"
+    assert bus.reference_readout(now_ns=4_000_000_001).status == "stale"
+    position_readout = bus.reference_position_readout(now_ns=5_000_000_000)
+    assert position_readout.status == "valid"
+    assert position_readout.position == (0.0, 0.0, -3.0)
+    assert position_readout.fix_sign == 7
+    _publish(bus, _ins(5_000_000_001))
+    assert bus.reference_readout(now_ns=5_000_000_001).status == "valid"
+    stale = bus.reference_position_readout(now_ns=5_000_000_001)
+    assert stale.status == "stale"
+    assert stale.position is None
+    assert stale.fix_sign is None
+    bus.set_reference_connected(False)
+    assert bus.reference_readout().status == bus.reference_position_readout().status == "disconnected"
+    bus.set_reference_connected(True)
+    assert bus.reference_readout().status == bus.reference_position_readout().status == "waiting"
+
+
+@pytest.mark.parametrize(("fix_sign", "latitude", "longitude", "altitude", "status"), [
+    (0, 31.2, 118.8, 16.5, "no_fix"),
+    (8, 31.2, 118.8, 16.5, "unknown_fix"),
+    (1, 90.001, 118.8, 16.5, "invalid"),
+    (1, 31.2, -180.001, 16.5, "invalid"),
+    (1, float("nan"), 118.8, 16.5, "invalid"),
+    (1, 31.2, 118.8, float("inf"), "invalid"),
+])
+def test_reference_position_requires_recognized_fix_and_finite_coordinates(
+    fix_sign, latitude, longitude, altitude, status,
+):
+    bus = FixtureTelemetryBus()
+    bus.set_reference_connected(True)
+    bus.publish_reference_position(
+        host_monotonic_ns=100, latitude_deg=latitude, longitude_deg=longitude,
+        altitude_m=altitude, fix_sign=fix_sign,
+    )
+    readout = bus.reference_position_readout(now_ns=101)
+    assert readout.status == status
+    assert readout.fix_sign == fix_sign
+    assert readout.position is None
     assert bus.reference_readout().status == "waiting"
 
 
@@ -270,6 +330,15 @@ def test_both_ms_ingress_pages_publish_to_shared_reference(qapplication_session,
         independent._on_connection_changed(True, "COM1")
         independent._on_frame(_ins(time.monotonic_ns()))
         assert bus.reference_readout().angles == (-2.5, 1.25, 359.5)
+        assert bus.reference_position_readout().status == "waiting"
+        for protocol_v2 in (False, True):
+            gnss = _gnss(time.monotonic_ns(), v2=protocol_v2)
+            independent._on_frame(gnss)
+            readout = bus.reference_position_readout()
+            assert readout.status == "valid"
+            assert readout.position == pytest.approx((31.2, 118.8, 16.5))
+        independent._on_frame(replace(gnss, crc_valid=False, host_monotonic_ns=gnss.host_monotonic_ns + 1))
+        assert bus.reference_position_readout(now_ns=gnss.host_monotonic_ns + 3_000_000_001).status == "stale"
         # 懒创建另一页不会清空独立 MS 会话；无串口 owner 的关闭也保持参考。
         fixture = FixtureDebugWorkspace(
             settings, FixtureControlLease(), telemetry=bus,
@@ -281,6 +350,7 @@ def test_both_ms_ingress_pages_publish_to_shared_reference(qapplication_session,
         assert bus.reference_readout().status == "valid"
         independent._on_connection_changed(False, "COM1")
         assert bus.reference_readout().status == "disconnected"
+        assert bus.reference_position_readout().status == "disconnected"
         fixture._on_ms_connection_changed(True, "COM1")
         fixture._on_ms_frame(_ins(time.monotonic_ns()))
         assert bus.reference_readout().angles == (-2.5, 1.25, 359.5)

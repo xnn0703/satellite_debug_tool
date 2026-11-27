@@ -27,7 +27,6 @@ from .fixture_session import FixtureSessionRecorder
 
 
 class FixtureControlRequestType(str, Enum):
-    ABSOLUTE_AXIS = "absolute_axis"
     ABSOLUTE_POSE = "absolute_pose"
     TRAJECTORY = "trajectory"
     CENTER = "center"
@@ -39,8 +38,6 @@ class FixtureControlRequestType(str, Enum):
 class FixtureControlRequest:
     request_id: str
     request_type: FixtureControlRequestType
-    axis: str = ""
-    target_deg: float = 0.0
     duration_ms: int = 0
     trajectory: Optional[SineTrajectory] = None
     trajectory_preflight: Optional[TrajectoryPreflightResult] = None
@@ -71,7 +68,6 @@ class FixtureControlWorker(QThread):
     ) -> None:
         super().__init__(parent)
         profile.validate()
-        self._profile = profile
         factory = controller_factory or (
             lambda selected: DirectMotionPlatformController(
                 selected.to_motion_config(), recorder=recorder
@@ -109,15 +105,6 @@ class FixtureControlWorker(QThread):
 
     def clear_preflight(self) -> None:
         self._preflight_confirmed = False
-
-    def submit_axis_move(self, axis: str, target_deg: float, *, total_duration_ms: int) -> str:
-        return self._submit(FixtureControlRequest(
-            uuid.uuid4().hex,
-            FixtureControlRequestType.ABSOLUTE_AXIS,
-            axis=str(axis),
-            target_deg=float(target_deg),
-            duration_ms=int(total_duration_ms),
-        ))
 
     def preflight_trajectory(self, trajectory: SineTrajectory) -> TrajectoryPreflightResult:
         return MotionTrajectoryRunner(self._controller).preflight(trajectory)
@@ -246,18 +233,6 @@ class FixtureControlWorker(QThread):
         self._controller.close()
 
     def _execute(self, request: FixtureControlRequest):
-        if request.request_type == FixtureControlRequestType.ABSOLUTE_AXIS:
-            if request.axis not in {"roll", "pitch", "yaw"}:
-                raise MotionPlatformError("unsupported platform axis")
-            values = {"roll": 0.0, "pitch": 0.0, "yaw": 0.0}
-            values[request.axis] = request.target_deg
-            pose = PlatformPose(
-                values["roll"], values["pitch"], values["yaw"],
-                z_mm=self._profile.center_pose.z_mm,
-            )
-            return self._controller.move_to(
-                pose, duration_ms=request.duration_ms, action="absolute_axis"
-            )
         if request.request_type == FixtureControlRequestType.ABSOLUTE_POSE:
             if request.target_pose is None:
                 raise MotionPlatformError("absolute pose request has no target")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import struct
 import time
 
 from satellite_debug_tool.core.production import (
@@ -9,6 +10,7 @@ from satellite_debug_tool.core.production import (
     FixtureControlWorker,
     PlatformPose,
     WorkstationFixtureProfile,
+    fixture_model_preset,
 )
 from satellite_debug_tool.core.motion_platform import (
     CONTINUOUS_TRAJECTORY_PERIOD_MS,
@@ -51,30 +53,69 @@ def _factory(commands):
     return lambda profile: ConfirmedMotionController(profile.to_motion_config(), commands)
 
 
-def test_axis_move_records_direct_frame_and_feedback_confirmed_result(
+def test_combined_pose_sends_one_frame_and_records_feedback_confirmed_result(
     qapplication_session,
 ) -> None:
     qapp = qapplication_session
     commands = []
     results = []
-    worker = FixtureControlWorker(_profile(), controller_factory=_factory(commands))
+    profile = fixture_model_preset("lingjing-a6-200mm").create_profile()
+    pose = PlatformPose(0.0, 10.0, 20.0, z_mm=profile.center_pose.z_mm)
+    expected_pulses = (2193435, 5031510, 3665995, 5836520, 1221340, 3760400)
+    worker = FixtureControlWorker(profile, controller_factory=_factory(commands))
     worker.confirm_preflight()
     worker.request_finished.connect(lambda _request_id, result: results.append(result))
     worker.start()
-    assert _wait_until(qapp, lambda: worker.controller.snapshot.ready)
+    try:
+        assert _wait_until(qapp, lambda: worker.controller.snapshot.ready)
+        worker.submit_pose(pose, total_duration_ms=400)
+        assert _wait_until(qapp, lambda: len(results) == 1)
 
-    worker.submit_axis_move("roll", 4.0, total_duration_ms=400)
-    assert _wait_until(qapp, lambda: len(results) == 1)
+        assert len(commands) == 1
+        frame, endpoint = commands[0]
+        assert frame.startswith(b"\xAA\x55\x00\x1b\xC0")
+        assert struct.unpack_from(">H", frame, 5) == (400,)
+        assert struct.unpack_from("<6i", frame, 7) == expected_pulses
+        assert endpoint == ("192.168.15.201", 7408)
+        result = results[0]
+        assert result.target_pose == pose
+        assert result.target_pulses == expected_pulses
+        assert result.successful
+        assert result.motion_stopped
+        assert result.target_guard_passed
+        assert result.maximum_error_pulses == 0
+    finally:
+        worker.shutdown()
+        assert worker.wait(2000)
 
-    assert len(commands) == 1
-    assert commands[0][0].startswith(b"\xAA\x55\x00\x1b\xC0")
-    assert commands[0][1] == ("192.168.15.201", 7408)
-    assert results[0].successful
-    assert results[0].motion_stopped
-    assert results[0].target_guard_passed
-    assert results[0].maximum_error_pulses == 0
-    worker.shutdown()
-    assert worker.wait(2000)
+
+def test_unreachable_combined_pose_reports_actuator_limit_without_sending(
+    qapplication_session,
+) -> None:
+    qapp = qapplication_session
+    commands = []
+    failures = []
+    profile = fixture_model_preset("lingjing-a6-200mm").create_profile()
+    worker = FixtureControlWorker(profile, controller_factory=_factory(commands))
+    worker.confirm_preflight()
+    worker.request_failed.connect(lambda request_id, details: failures.append((request_id, details)))
+    worker.start()
+    try:
+        assert _wait_until(qapp, lambda: worker.controller.snapshot.ready)
+        request_id = worker.submit_pose(
+            PlatformPose(0.0, 25.0, 25.0, z_mm=profile.center_pose.z_mm),
+            total_duration_ms=400,
+        )
+        assert _wait_until(qapp, lambda: bool(failures))
+
+        assert len(failures) == 1
+        assert failures[0][0] == request_id
+        assert "axis 5 extension" in failures[0][1]
+        assert "outside 0..200 mm" in failures[0][1]
+        assert commands == []
+    finally:
+        worker.shutdown()
+        assert worker.wait(2000)
 
 
 def test_stop_drops_queued_requests_without_claiming_emergency_stop(
@@ -153,10 +194,10 @@ def test_command_dispatch_is_reported_before_evidence_failure(
     worker.start()
     assert _wait_until(qapp, lambda: worker.controller.snapshot.ready)
 
-    worker.submit_axis_move("roll", 1.0, total_duration_ms=200)
+    worker.submit_pose(PlatformPose(1.0, 0.0, 0.0), total_duration_ms=200)
 
     assert _wait_until(qapp, lambda: bool(evidence_failures))
-    assert sent_results == [("absolute_axis", "absolute_axis", 1)]
+    assert sent_results == [("absolute_pose", "absolute_pose", 1)]
     assert evidence_failures == ["evidence disk failed"]
     assert not worker.evidence_ready
     assert worker.wait(2000)

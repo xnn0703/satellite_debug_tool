@@ -463,6 +463,12 @@ class Ms6222DebugWorkspace(QWidget):
             )
             self._render_ins(record)
         elif isinstance(record, Ms6222GnssRecord):
+            if self._telemetry is not None:
+                self._telemetry.publish_reference_position(
+                    host_monotonic_ns=envelope.host_monotonic_ns,
+                    latitude_deg=record.latitude_deg, longitude_deg=record.longitude_deg,
+                    altitude_m=record.altitude_m, fix_sign=record.fix_sign,
+                )
             self._latest_gnss = record
             self._render_gnss(record)
         elif isinstance(record, Ms6222RawImuRecord):
