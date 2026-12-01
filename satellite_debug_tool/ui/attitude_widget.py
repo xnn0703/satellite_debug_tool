@@ -58,6 +58,7 @@ mesh 顶点在 FLU 系内构造，要变换到 widget 世界系 NWU：
 from typing import Optional
 from collections import deque
 import numpy as np
+from numpy.typing import ArrayLike
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -118,6 +119,14 @@ def _default_camera_center() -> QVector3D:
     return QVector3D(0.0, 0.0, _CAM_CENTER_Z)
 
 
+def _array_direction_frd(azimuth_deg: ArrayLike, off_axis_deg: ArrayLike) -> np.ndarray:
+    """重建阵面 FRD 单位向量，方位从前向右为正，离轴角从阵面外法线起算。"""
+    azimuth = np.radians(azimuth_deg)
+    off_axis = np.radians(off_axis_deg)
+    radial = np.sin(off_axis)
+    return np.array([radial * np.cos(azimuth), radial * np.sin(azimuth), -np.cos(off_axis)])
+
+
 def _ant_to_world_nwu(
     ant_az_deg: float,
     ant_el_deg: float,
@@ -133,12 +142,7 @@ def _ant_to_world_nwu(
         R_body2geo: 当前载体姿态 DCM（3x3 float64），由 update_attitude 维护
     """
     # Step 1 + 2: 反 Layer 3 输出规整，重建阵面单位向量
-    el_up = np.radians(90.0 - ant_el_deg)
-    az_math = np.radians(-ant_az_deg)
-    ce = np.cos(el_up)
-    v_array = np.array([ce * np.cos(az_math),
-                        ce * np.sin(az_math),
-                        -np.sin(el_up)], dtype=np.float64)
+    v_array = _array_direction_frd(-ant_az_deg, ant_el_deg)
     # Step 3: array → body FRD，Rz(+90°)·v = (-v.y, v.x, v.z)
     v_body = np.array([-v_array[1], v_array[0], v_array[2]], dtype=np.float64)
     # Step 4: body FRD → geo NED
@@ -203,11 +207,16 @@ class AttitudeWidget(QWidget):
 
         # 2026-04-21：移除 5 路通道绑定 combo。所有通道名 → ch_id 的映射
         # 通过 auto_bind_from_profile() 按 profile 通道名自动完成，用户无需手动选。
-        # 只保留"复位视角"按钮一行。
         topbar = QWidget()
         topbar_layout = QHBoxLayout(topbar)
         topbar_layout.setContentsMargins(0, 0, 0, 0)
         topbar_layout.setSpacing(8)
+        self._tilt_preview_lbl = QLabel(tr("Roll and pitch preview"))
+        self._tilt_preview_lbl.hide()
+        topbar_layout.addWidget(self._tilt_preview_lbl)
+        self._command_trail_lbl = QLabel(tr("Beam command trail"))
+        self._command_trail_lbl.hide()
+        topbar_layout.addWidget(self._command_trail_lbl)
         topbar_layout.addStretch(1)
         self._reset_view_btn = QPushButton(tr("Reset view"))
         self._reset_view_btn.setToolTip(
@@ -482,6 +491,7 @@ class AttitudeWidget(QWidget):
             vertexes=self._device_verts, faces=self._device_faces, faceColors=rgba
         )
         prev_tf = None
+        body_visible = self._body is None or self._body.visible()
         if self._body is not None:
             try:
                 prev_tf = self._body.transform()
@@ -495,6 +505,7 @@ class AttitudeWidget(QWidget):
         self._aircraft = self._body
         self._gl_view.addItem(self._body)
         # 换上真实设备模型后，抽象红箭头既被大面板包住看不见、也不再需要
+        self._body.setVisible(body_visible)
         self._nose_arrow.setVisible(False)
         # 沿用换模型前的姿态变换，避免重建时停在零姿态一帧
         try:
@@ -510,9 +521,10 @@ class AttitudeWidget(QWidget):
             and self._device_verts is None
             and self._device_faces is None
         ):
-            self._nose_arrow.setVisible(True)
+            self._nose_arrow.setVisible(self._body_rot is not None)
             return
         previous_transform = None
+        body_visible = self._body is None or self._body.visible()
         if self._body is not None:
             try:
                 previous_transform = self._body.transform()
@@ -525,7 +537,8 @@ class AttitudeWidget(QWidget):
         self._body = self._create_aircraft()
         self._aircraft = self._body
         self._gl_view.addItem(self._body)
-        self._nose_arrow.setVisible(True)
+        self._body.setVisible(body_visible)
+        self._nose_arrow.setVisible(self._body_rot is not None)
         try:
             self._aircraft.setTransform(
                 previous_transform or self._nose_arrow.transform()
@@ -683,6 +696,8 @@ class AttitudeWidget(QWidget):
         )
 
     def retranslate_ui(self) -> None:
+        self._tilt_preview_lbl.setText(tr("Roll and pitch preview"))
+        self._command_trail_lbl.setText(tr("Beam command trail"))
         self._reset_view_btn.setText(tr("Reset view"))
         self._reset_view_btn.setToolTip(
             tr(
@@ -702,23 +717,26 @@ class AttitudeWidget(QWidget):
 
     def update_attitude(
         self,
-        roll: float,
-        pitch: float,
-        yaw: float,
+        roll: Optional[float],
+        pitch: Optional[float],
+        yaw: Optional[float],
         roll_ch: str,
         pitch_ch: str,
         yaw_ch: str,
+        *,
+        show_tilt_preview: bool = False,
     ) -> None:
         """
-        Update the 3D attitude display with new angle values.
+        Display available angles, plus a local tilt preview when requested.
 
         Args:
-            roll: Roll angle in degrees
-            pitch: Pitch angle in degrees
-            yaw: Yaw angle in degrees
+            roll: Roll angle in degrees, or None when unavailable
+            pitch: Pitch angle in degrees, or None when unavailable
+            yaw: Yaw angle in degrees, or None when unavailable
             roll_ch: Name of the roll channel
             pitch_ch: Name of the pitch channel
             yaw_ch: Name of the yaw channel
+            show_tilt_preview: Render valid roll and pitch in an unreferenced view without yaw
         """
         self._roll_value = roll
         self._pitch_value = pitch
@@ -726,13 +744,29 @@ class AttitudeWidget(QWidget):
         self._roll_ch = roll_ch
         self._pitch_ch = pitch_ch
         self._yaw_ch = yaw_ch
-        self._body.setVisible(True)
-        self._nose_arrow.setVisible(self._loaded_model_hw is None)
+        self._roll_val_lbl.setText("—" if roll is None else f"{roll:.1f}°")
+        self._pitch_val_lbl.setText("—" if pitch is None else f"{pitch:.1f}°")
+        self._yaw_val_lbl.setText("—" if yaw is None else f"{yaw:.1f}°")
+        tilt_preview = show_tilt_preview and roll is not None and pitch is not None and yaw is None
+        self._tilt_preview_lbl.setVisible(tilt_preview)
+        self._axes["x"].setVisible(not tilt_preview)
+        self._axes["y"].setVisible(not tilt_preview)
+        pose_valid = roll is not None and pitch is not None and yaw is not None
+        self._body.setVisible(pose_valid or tilt_preview)
+        self._nose_arrow.setVisible(pose_valid and self._loaded_model_hw is None)
+        if not pose_valid:
+            if self._body_rot is not None or not tilt_preview:
+                self._scan_trail.clear()
+                self._draw_pointing(None)
+                self._command_trail_lbl.hide()
+            self._body_rot = None
+        if roll is None or pitch is None or (yaw is None and not tilt_preview):
+            return
 
-        # Convert to radians for rotation matrix
+        # Unknown heading uses the local preview's neutral orientation.
         r = np.radians(roll)
         p = np.radians(pitch)
-        y = np.radians(yaw)
+        y = np.radians(0.0 if yaw is None else yaw)
 
         # Rotation matrix (Z-Y-X Euler angles: yaw, pitch, roll)
         # R = Rz(yaw) * Ry(pitch) * Rx(roll)
@@ -753,38 +787,20 @@ class AttitudeWidget(QWidget):
         r21 = cos_p * sin_r
         r22 = cos_p * cos_r
 
-        # 保存 R_body2geo（FRD→NED），供波束反向解链使用
-        self._body_rot = np.array(
+        rotation = np.array(
             [[r00, r01, r02],
              [r10, r11, r12],
              [r20, r21, r22]], dtype=np.float64
         )
-        # mesh 在 FLU 系内构造，要变换到 widget 世界系 NWU：M = P · R · P
-        # 零姿态时 P·I·P = I，mesh 自然对齐世界轴（详见文件头说明）
-        M = P_NED_NWU @ self._body_rot @ P_NED_NWU
+        if pose_valid:
+            self._body_rot = rotation  # FRD→NED，用于把波束变换到世界系。
+        # 将 FLU 模型变换到 NWU 世界系或局部预览坐标。
+        M = P_NED_NWU @ rotation @ P_NED_NWU
         transform = np.eye(4, dtype=np.float32)
         transform[:3, :3] = M.astype(np.float32)
         self._aircraft.setTransform(transform)
         # 机头箭头与机体共享变换，始终指示当前机头方向
         self._nose_arrow.setTransform(transform)
-
-        # Update value labels
-        self._roll_val_lbl.setText(f"{roll:.1f}°")
-        self._pitch_val_lbl.setText(f"{pitch:.1f}°")
-        self._yaw_val_lbl.setText(f"{yaw:.1f}°")
-        # 2026-04-21：combo 已删除，不再需要高亮样式
-
-    def set_attitude_unavailable(self) -> None:
-        """隐藏没有有效姿态依据的机体和波束。"""
-        self._body.setVisible(False)
-        self._nose_arrow.setVisible(False)
-        self._roll_val_lbl.setText("—")
-        self._pitch_val_lbl.setText("—")
-        self._yaw_val_lbl.setText("—")
-        empty = np.empty((0, 3), dtype=np.float32)
-        self._ant_line.setData(pos=empty)
-        self._trail_line.setData(pos=empty)
-        self._scan_trail.clear()
 
     def get_channel_selections(self) -> tuple[str, str, str]:
         """返回 (roll, pitch, yaw) 当前绑定的 DataStore key。
@@ -824,25 +840,52 @@ class AttitudeWidget(QWidget):
         固定空间点附近（与载体摇摆无关）。
         """
         _ = tgt_az, tgt_el  # 显式吃掉未使用参数
-        empty2 = np.empty((0, 3), dtype=np.float32)
-
-        if self._have_ant and ant_az is not None and ant_el is not None:
+        self._command_trail_lbl.hide()
+        if self._have_ant and self._body_rot is not None and ant_az is not None and ant_el is not None:
             self._ant_az_value = float(ant_az)
             self._ant_el_value = float(ant_el)
-            v_world = _ant_to_world_nwu(ant_az, ant_el, self._body_rot) * R_POINTING
-            self._ant_line.setData(
-                pos=np.array([[0, 0, 0], v_world], dtype=np.float32)
-            )
-            self._scan_trail.append(v_world.copy())
-            if len(self._scan_trail) >= 2:
-                self._trail_line.setData(
-                    pos=np.asarray(self._scan_trail, dtype=np.float32)
-                )
-            else:
-                self._trail_line.setData(pos=empty2)
+            endpoint = _ant_to_world_nwu(ant_az, ant_el, self._body_rot) * R_POINTING
+            self._scan_trail.append(endpoint)
+            self._draw_pointing(endpoint, np.asarray(self._scan_trail, dtype=np.float32))
         else:
-            self._ant_line.setData(pos=empty2)
-            self._trail_line.setData(pos=empty2)
+            self._draw_pointing(None)
+
+    def update_kudp_pointing(
+        self,
+        current: Optional[tuple[float, float]],
+        trail: tuple[tuple[float, float], ...],
+    ) -> None:
+        """按当前机体姿态显示 KuDP 阵面指令。输入依次为原生方位、离轴角，单位为度。"""
+        if current is None or not self._body.visible():
+            self._draw_pointing(None)
+            self._command_trail_lbl.hide()
+            return
+        azimuth, off_axis = np.asarray((*trail, current), dtype=np.float64).T
+        valid = np.isfinite(azimuth) & np.isfinite(off_axis) & (np.abs(off_axis) <= 90.0)
+        if not valid[-1]:
+            self._draw_pointing(None)
+            self._command_trail_lbl.hide()
+            return
+        # KuDP 原生方位 180° 对准面板前向，随 FRD 方位增大而递减。
+        # 面板标称安装角为零，沿用机体 FLU 模型的当前姿态变换。
+        # 异常角度前的采样不参与绘制，避免跨越异常样本连线。
+        invalid = np.flatnonzero(~valid)
+        start = invalid[-1] + 1 if invalid.size else 0
+        panel_frd = _array_direction_frd(180.0 - azimuth[start:], off_axis[start:])
+        model_flu = P_NED_NWU @ panel_frd * R_POINTING
+        points = self._aircraft.transform().map(model_flu).T.astype(np.float32)
+        self._draw_pointing(points[-1], points[:-1])
+        self._command_trail_lbl.setVisible(len(points) > 2)
+
+    def _draw_pointing(
+        self, endpoint: Optional[np.ndarray], trail: Optional[np.ndarray] = None,
+    ) -> None:
+        """绘制共用的波束矢量和最近轨迹，输入为视图坐标中的端点。"""
+        empty = np.empty((0, 3), dtype=np.float32)
+        self._ant_line.setData(
+            pos=empty if endpoint is None else np.array([[0, 0, 0], endpoint], dtype=np.float32)
+        )
+        self._trail_line.setData(pos=trail if trail is not None and len(trail) >= 2 else empty)
 
     # ---------- 主题 / 字号 (M6) ----------
 
@@ -851,7 +894,7 @@ class AttitudeWidget(QWidget):
         selector_px = S.font_px(11, self._scale)
         name_px = S.font_px(11 if self._readout_emphasis else 10, self._scale)
         value_px = S.font_px(15 if self._readout_emphasis else 10, self._scale)
-        for lbl in self._value_name_labels:
+        for lbl in (*self._value_name_labels, self._tilt_preview_lbl, self._command_trail_lbl):
             lbl.setStyleSheet(f"color: {p['text_muted']}; font-size: {name_px}px;")
         for val_lbl in (self._roll_val_lbl, self._pitch_val_lbl, self._yaw_val_lbl):
             val_lbl.setStyleSheet(
@@ -925,6 +968,10 @@ class AttitudeWidget(QWidget):
         self._roll_value = 0.0
         self._pitch_value = 0.0
         self._yaw_value = 0.0
+        self._tilt_preview_lbl.hide()
+        self._command_trail_lbl.hide()
+        self._axes["x"].setVisible(True)
+        self._axes["y"].setVisible(True)
         self._aircraft.setTransform(np.eye(4, dtype=np.float32))
         self._nose_arrow.setTransform(np.eye(4, dtype=np.float32))
         self._body_rot = np.eye(3, dtype=np.float64)

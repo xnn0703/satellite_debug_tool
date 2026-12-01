@@ -1,10 +1,11 @@
-"""XESA01 Orbit/TLE on-demand popup content."""
+"""Orbit/TLE local library and terminal view."""
 
 from __future__ import annotations
 
 import csv
 import json
 import math
+import sqlite3
 import time
 import zlib
 from dataclasses import asdict
@@ -16,12 +17,18 @@ import pyqtgraph as pg
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
+    QFormLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QSpinBox,
     QSplitter,
@@ -33,9 +40,11 @@ from PySide6.QtWidgets import (
 )
 
 from satellite_debug_tool.core.data import OrbitStore
+from satellite_debug_tool.core.orbit_catalog import OrbitLibrary, TLEEntry, parse_tle
 from satellite_debug_tool.core.protocol import (
     ORBIT_UPLOAD_CHUNK_MAX,
     ORBIT_FEATURE_SKY_SNAPSHOT,
+    OrbitActiveTargetReport,
     OrbitCapabilitiesReport,
     OrbitCatalogReport,
     OrbitCurrentReport,
@@ -48,6 +57,7 @@ from satellite_debug_tool.core.protocol import (
     OrbitStatus,
     OrbitStatusReport,
     OrbitUploadProgress,
+    OrbitUploadMode,
     build_orbit_capabilities,
     build_orbit_catalog,
     build_orbit_current,
@@ -70,6 +80,19 @@ def _utc_text(unix_ms: int) -> str:
 
 def _number(value: float, digits: int = 2) -> str:
     return "—" if not math.isfinite(value) else f"{value:.{digits}f}"
+
+
+def _epoch_text(unix_us: int) -> str:
+    if unix_us <= 0:
+        return "—"
+    seconds, micros = divmod(unix_us, 1000000)
+    stamp = datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    return f"{stamp}.{micros:06d} UTC"
+
+
+def _satellite_display_name(norad_id: int, catalog_name: str) -> str:
+    # 中星 26 在不同数据源中也叫 ZHONGXING-26，按 NORAD 统一界面名称。
+    return "CHINASAT-26" if norad_id == 55686 else catalog_name
 
 
 class OrbitSkyPlot(QWidget):
@@ -141,6 +164,12 @@ class OrbitWidget(QWidget):
         send_mutation: Optional[Callable[..., bool]] = None,
         select_target: Optional[Callable[[int], bool]] = None,
         geo_supported: Optional[Callable[[], bool]] = None,
+        library: Optional[OrbitLibrary] = None,
+        refresh_catalog_sync: Optional[Callable[[], bool]] = None,
+        write_library_entries: Optional[Callable[[tuple[TLEEntry, ...], OrbitUploadMode], bool]] = None,
+        delete_catalog_entries: Optional[Callable[[int, tuple[int, ...]], bool]] = None,
+        catalog_write_available: Optional[Callable[[], bool]] = None,
+        device_context: Optional[Callable[[], tuple[object, str]]] = None,
     ) -> None:
         super().__init__(parent)
         self._store = store
@@ -148,6 +177,12 @@ class OrbitWidget(QWidget):
         self._send_mutation = send_mutation
         self._select_target_request = select_target
         self._geo_supported = geo_supported
+        self._library = library
+        self._refresh_catalog_sync = refresh_catalog_sync
+        self._write_library_entries = write_library_entries
+        self._delete_catalog_entries = delete_catalog_entries
+        self._catalog_write_available = catalog_write_available
+        self._device_context = device_context
         self._next_request_id = next_request_id
         self._is_connected = is_connected
         self._set_sky_consumer = set_sky_consumer
@@ -167,6 +202,14 @@ class OrbitWidget(QWidget):
         self._setup_ui()
         self._store.changed.connect(self._on_store_changed)
         self._store.cleared.connect(self._on_store_cleared)
+        if self._library is not None:
+            self._library.changed.connect(self._render_local_catalog)
+            self._library.query_status_changed.connect(self._on_query_status_changed)
+            self._render_local_catalog()
+            self._on_query_status_changed(self._library.query_status)
+            if not self._store.available:
+                self._tabs.setCurrentWidget(self._local_tab)
+        self._update_controls()
         register_translatable(self)
 
     def _setup_ui(self) -> None:
@@ -181,16 +224,22 @@ class OrbitWidget(QWidget):
         self._setup_catalog_tab()
         self._setup_current_tab()
         self._setup_prediction_tab()
+        if self._library is not None:
+            self._setup_local_tab()
 
     def _setup_catalog_tab(self) -> None:
         self._catalog_tab = QWidget()
         layout = QVBoxLayout(self._catalog_tab)
         tools = QHBoxLayout()
-        self._upload_btn = QPushButton(tr("Upload tle.txt"))
+        self._upload_btn = QPushButton()
         self._scan_btn = QPushButton(tr("Scan device"))
         self._catalog_refresh_btn = QPushButton(tr("Refresh"))
         self._select_btn = QPushButton(tr("Set tracking target"))
         self._geo_btn = QPushButton(tr("Return to GEO"))
+        self._view_tle_btn = QPushButton(tr("View TLE"))
+        self._delete_btn = QPushButton(tr("Delete selected"))
+        self._view_tle_btn.clicked.connect(self._view_device_tle)
+        self._delete_btn.clicked.connect(self._delete_selected)
         self._geo_btn.setVisible(self._geo_supported is not None and self._geo_supported())
         self._geo_btn.clicked.connect(self._select_geo)
         self._upload_btn.clicked.connect(self._choose_upload)
@@ -198,22 +247,59 @@ class OrbitWidget(QWidget):
         self._catalog_refresh_btn.clicked.connect(self.request_catalog)
         self._select_btn.clicked.connect(self._select_target)
         for button in (
-            self._upload_btn, self._scan_btn, self._catalog_refresh_btn, self._select_btn, self._geo_btn
+            self._upload_btn, self._scan_btn, self._catalog_refresh_btn, self._view_tle_btn,
+            self._delete_btn, self._select_btn, self._geo_btn,
         ):
             tools.addWidget(button)
         tools.addStretch(1)
         layout.addLayout(tools)
         self._catalog_summary = QLabel("—")
         layout.addWidget(self._catalog_summary)
+        self._active_target = QLabel()
+        self._active_target.setWordWrap(True)
+        layout.addWidget(self._active_target)
         self._catalog_table = QTableWidget(0, 5)
         self._catalog_table.setHorizontalHeaderLabels(
             [tr("NORAD"), tr("Satellite"), tr("TLE epoch"), tr("Age / status"), tr("Source")]
         )
         self._catalog_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self._catalog_table.setSelectionMode(QTableWidget.ExtendedSelection)
         self._catalog_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self._catalog_table.horizontalHeader().setStretchLastSection(True)
+        self._catalog_table.itemSelectionChanged.connect(self._update_controls)
         layout.addWidget(self._catalog_table, 1)
         self._tabs.addTab(self._catalog_tab, tr("Catalog"))
+
+    def _setup_local_tab(self) -> None:
+        self._local_tab = QWidget()
+        layout = QVBoxLayout(self._local_tab)
+        row = QHBoxLayout()
+        self._paste_btn = QPushButton(tr("Paste TLE"))
+        self._import_btn = QPushButton(tr("Import TLE file"))
+        self._account_btn = QPushButton(tr("Space-Track account…"))
+        self._send_local_btn = QPushButton(tr("Send selected to device"))
+        self._view_local_tle_btn = QPushButton(tr("View TLE"))
+        self._view_local_tle_btn.clicked.connect(self._view_local_tle)
+        self._paste_btn.clicked.connect(self._paste_tle)
+        self._import_btn.clicked.connect(self._import_tle)
+        self._account_btn.clicked.connect(self._configure_account)
+        self._send_local_btn.clicked.connect(self._send_local_entries)
+        for button in (self._paste_btn, self._import_btn, self._view_local_tle_btn, self._account_btn, self._send_local_btn):
+            row.addWidget(button)
+        row.addStretch(1)
+        layout.addLayout(row)
+        self._query_status = QLabel()
+        self._query_status.setWordWrap(True)
+        layout.addWidget(self._query_status)
+        self._local_table = QTableWidget(0, 4)
+        self._local_table.setHorizontalHeaderLabels([tr("NORAD"), tr("Satellite"), tr("TLE epoch"), tr("Source")])
+        self._local_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self._local_table.setSelectionMode(QTableWidget.ExtendedSelection)
+        self._local_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self._local_table.horizontalHeader().setStretchLastSection(True)
+        self._local_table.itemSelectionChanged.connect(self._update_controls)
+        layout.addWidget(self._local_table, 1)
+        self._tabs.addTab(self._local_tab, tr("Local library"))
 
     def _setup_current_tab(self) -> None:
         self._current_tab = QWidget()
@@ -319,13 +405,223 @@ class OrbitWidget(QWidget):
         request_id = self._next_request_id()
         return self._send_frame(builder(request_id, *args))
 
+    @staticmethod
+    def _selected_ids(table: QTableWidget) -> tuple[int, ...]:
+        return tuple(int(index.data()) for index in table.selectionModel().selectedRows() if index.data() is not None)
+
+    @Slot()
+    def _update_controls(self) -> None:
+        ready = self._is_connected() and self._store.available
+        enhanced = self._store.catalog_sync_supported
+        writable = bool(enhanced and self._catalog_write_available and self._catalog_write_available())
+        selected = self._selected_ids(self._catalog_table)
+        self._upload_btn.setText(tr("Replace device catalog…") if enhanced else tr("Upload tle.txt"))
+        self._upload_btn.setEnabled(writable if enhanced else ready and self._upload_data is None)
+        self._scan_btn.setEnabled(writable if enhanced else ready)
+        self._catalog_refresh_btn.setEnabled(ready)
+        self._select_btn.setEnabled(len(selected) == 1 and (writable if enhanced else ready))
+        self._geo_btn.setEnabled(writable if enhanced else ready)
+        self._view_tle_btn.setVisible(enhanced)
+        self._view_tle_btn.setEnabled(ready and len(selected) == 1)
+        self._delete_btn.setVisible(enhanced)
+        self._delete_btn.setEnabled(writable and bool(selected))
+        self._active_target.setVisible(enhanced)
+        self._current_refresh_btn.setEnabled(ready)
+        self._predict_btn.setEnabled(self._is_connected() and self._target_combo.count() > 0)
+        if self._library is not None:
+            local_selected = self._selected_ids(self._local_table)
+            self._send_local_btn.setEnabled(writable and bool(local_selected))
+            self._view_local_tle_btn.setEnabled(len(local_selected) == 1)
+
+    @Slot()
+    def _render_local_catalog(self) -> None:
+        selected = set(self._selected_ids(self._local_table))
+        entries = self._library.entries()
+        self._local_table.setRowCount(len(entries))
+        for row, entry in enumerate(entries):
+            name = _satellite_display_name(entry.norad_id, entry.name)
+            values = (str(entry.norad_id), name, _epoch_text(entry.epoch_us), tr(entry.source))
+            for column, value in enumerate(values):
+                self._local_table.setItem(row, column, QTableWidgetItem(value))
+                self._local_table.item(row, column).setSelected(entry.norad_id in selected)
+        self._update_controls()
+
+    @Slot(str)
+    def _on_query_status_changed(self, status: str) -> None:
+        self._query_status.setText(tr(status))
+
+    @Slot()
+    def _paste_tle(self) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle(tr("Paste TLE"))
+        layout = QVBoxLayout(dialog)
+        editor = QPlainTextEdit()
+        editor.setPlaceholderText(tr("Paste two TLE lines with an optional satellite name."))
+        layout.addWidget(editor)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.resize(690, 250)
+        if dialog.exec() == QDialog.Accepted:
+            self._accept_local_text(editor.toPlainText(), single=True)
+
+    @Slot()
+    def _import_tle(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, tr("Import TLE file"), "", tr("TLE files (*.tle *.txt);;All files (*)"))
+        if path:
+            try:
+                self._accept_local_text(Path(path).read_text(encoding="utf-8-sig"))
+            except (OSError, UnicodeError) as exc:
+                QMessageBox.warning(self, tr("Import TLE file"), str(exc))
+
+    def _accept_local_text(self, contents: str, *, single: bool = False) -> None:
+        try:
+            count = self._library.import_text(contents, single=single)
+        except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
+            QMessageBox.warning(self, tr("Import TLE file"), tr(str(exc)))
+        else:
+            self._set_status(tr_source("Local TLE entries updated: {count}"), count=count)
+
+    @Slot()
+    def _configure_account(self) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle(tr("Space-Track account…"))
+        layout = QFormLayout(dialog)
+        username = QLineEdit(self._library.account_username())
+        password = QLineEdit()
+        password.setEchoMode(QLineEdit.Password)
+        layout.addRow(tr("Username"), username)
+        layout.addRow(tr("Password"), password)
+        layout.addRow(QLabel(tr("Leave both fields blank to remove the saved account.")))
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addRow(buttons)
+        if dialog.exec() == QDialog.Accepted:
+            try:
+                self._library.configure_account(username.text(), password.text())
+            except RuntimeError as exc:
+                QMessageBox.warning(self, tr("Space-Track account…"), tr(str(exc)))
+
+    @Slot()
+    def _send_local_entries(self) -> None:
+        selected = set(self._selected_ids(self._local_table))
+        entries = tuple(entry for entry in self._library.entries() if entry.norad_id in selected)
+        snapshot = self._store.catalog_snapshot()
+        capacity = self._store.capabilities.max_catalog_entries if self._store.capabilities else 0
+        present = {entry.norad_id for entry in snapshot.entries}
+        needed = len(selected - present)
+        free = max(0, capacity - len(present))
+        if needed > free:
+            QMessageBox.warning(self, tr("Send selected to device"), tr(
+                "Selected TLE entries need {needed} new slots. The device has {free} free slots.",
+                needed=needed, free=free,
+            ))
+            return
+        self._write_entries(entries, OrbitUploadMode.UPSERT)
+
+    def _write_entries(self, entries: tuple[TLEEntry, ...], mode: OrbitUploadMode) -> None:
+        if self._write_library_entries is not None and self._write_library_entries(entries, mode):
+            self._set_status(tr_source("Waiting for the device catalog readback…"))
+        else:
+            self._set_status(tr_source("Orbit command could not be sent"))
+        self._update_controls()
+
+    @Slot()
+    def _delete_selected(self) -> None:
+        selected = self._selected_ids(self._catalog_table)
+        if not selected or self._delete_catalog_entries is None or self._device_context is None:
+            return
+        context = self._device_context()
+        snapshot = self._store.catalog_snapshot()
+        labels = ", ".join(
+            f"{_satellite_display_name(entry.norad_id, entry.name)} ({entry.norad_id})"
+            for entry in snapshot.entries if entry.norad_id in selected
+        )
+        if QMessageBox.question(
+            self, tr("Delete selected"),
+            tr("Delete these TLE entries from {device}? The active tracking target is kept.\n{satellites}",
+               device=context[1], satellites=labels),
+        ) != QMessageBox.Yes:
+            return
+        if context == self._device_context() and self._delete_catalog_entries(snapshot.generation, selected):
+            self._set_status(tr_source("Waiting for the device catalog readback…"))
+        else:
+            self._set_status(tr_source("Orbit command could not be sent"))
+        self._update_controls()
+
+    @Slot()
+    def _view_device_tle(self) -> None:
+        selected = self._selected_ids(self._catalog_table)
+        if len(selected) != 1:
+            return
+        for entry in self._store.catalog_snapshot().entries:
+            if entry.norad_id == selected[0] and entry.line1 and entry.line2:
+                break
+        else:
+            return
+        self._view_tle(entry.name, entry.norad_id, entry.epoch_unix_us, entry.line1, entry.line2)
+
+    @Slot()
+    def _view_local_tle(self) -> None:
+        selected = self._selected_ids(self._local_table)
+        if len(selected) == 1:
+            entry = next((item for item in self._library.entries() if item.norad_id == selected[0]), None)
+            if entry is not None:
+                self._view_tle(entry.name, entry.norad_id, entry.epoch_us, entry.line1, entry.line2)
+
+    def _view_tle(self, name: str, norad: int, epoch_us: int, line1: str, line2: str) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle(tr("View TLE"))
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(f"{_satellite_display_name(norad, name)} · {norad} · {_epoch_text(epoch_us)}"))
+        contents = f"{line1}\n{line2}"
+        editor = QPlainTextEdit(contents)
+        editor.setLineWrapMode(QPlainTextEdit.NoWrap)
+        editor.setReadOnly(True)
+        layout.addWidget(editor)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        copy = buttons.addButton(tr("Copy TLE"), QDialogButtonBox.ActionRole)
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(contents))
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.resize(690, 210)
+        dialog.exec()
+
+    def _render_active_target(self) -> None:
+        target = self._store.active_target
+        if target is None or not target.target_id:
+            text = tr("Active target unavailable")
+        elif not target.is_tle:
+            text = tr("Active target: GEO")
+        else:
+            source = tr("Active via desktop") if target.source == 1 else tr("Active via modem")
+            view = tr("Current view unavailable")
+            if target.view_valid:
+                view = tr("Az {az}° · El {el}° · {distance} km at {utc}", az=_number(target.azimuth_deg),
+                          el=_number(target.elevation_deg), distance=_number(target.range_m / 1000.0, 1),
+                          utc=_utc_text(target.view_utc_ms))
+            text = tr("Active TLE: NORAD {norad} · {epoch} · {source} · {view}",
+                      norad=target.norad_id, epoch=_epoch_text(target.epoch_unix_us), source=source, view=view)
+        self._active_target.setText(text)
+
+    @Slot(bool)
+    def on_catalog_write_finished(self, confirmed: bool) -> None:
+        source = tr_source("Orbit write confirmed by device") if confirmed else tr_source("Orbit write could not be confirmed")
+        self._set_status(source)
+        self._update_controls()
+
     @Slot()
     def request_capabilities(self) -> None:
         self._request(build_orbit_capabilities)
 
     @Slot()
     def request_catalog(self) -> None:
-        self._request(build_orbit_catalog, 0)
+        if self._store.catalog_sync_supported and self._refresh_catalog_sync is not None:
+            self._refresh_catalog_sync()
+        else:
+            self._request(build_orbit_catalog, 0)
 
     @Slot()
     def request_current(self) -> None:
@@ -373,37 +669,44 @@ class OrbitWidget(QWidget):
 
     @Slot()
     def _select_target(self) -> None:
-        row = self._catalog_table.currentRow()
-        if row < 0:
+        selected = self._selected_ids(self._catalog_table)
+        if len(selected) != 1:
             QMessageBox.information(self, tr("Tracking target"), tr("Select a catalog row first."))
             return
-        norad_id = int(self._catalog_table.item(row, 0).text())
-        name = self._catalog_table.item(row, 1).text()
+        norad_id = selected[0]
+        entry = next(entry for entry in self._store.catalog_snapshot().entries if entry.norad_id == norad_id)
+        name = _satellite_display_name(norad_id, entry.name)
+        context = self._device_context() if self._device_context else None
         answer = QMessageBox.question(
             self,
             tr("Tracking target"),
-            tr("Set {name} (NORAD {norad}) as the tracking target? This does not enable TX.", name=name, norad=norad_id),
+            tr("Set {name} (NORAD {norad}) as the tracking target?", name=name, norad=norad_id),
         )
-        if answer == QMessageBox.Yes:
+        if answer == QMessageBox.Yes and (not self._device_context or context == self._device_context()):
             self._request_target(norad_id)
 
     @Slot()
     def _select_geo(self) -> None:
+        context = self._device_context() if self._device_context else None
         answer = QMessageBox.question(
             self, tr("Tracking target"),
             tr("Resume GEO tracking using the current modem configuration?"),
         )
-        if answer == QMessageBox.Yes:
+        if answer == QMessageBox.Yes and (not self._device_context or context == self._device_context()):
             self._request_target(0)
 
     def _request_target(self, norad_id: int) -> None:
         if self._select_target_request is None or not self._select_target_request(norad_id):
             self._set_status(tr_source("Orbit command could not be sent"))
+        elif self._store.catalog_sync_supported:
+            self._set_status(tr_source("Waiting for active target readback…"))
+        self._update_controls()
 
     @Slot()
     def _choose_upload(self) -> None:
         if self._upload_data is not None or self._send_mutation is None:
             return
+        context = self._device_context() if self._device_context is not None else None
         path, _ = QFileDialog.getOpenFileName(self, tr("Select tle.txt"), "", tr("TLE text (*.txt);;All files (*)"))
         if not path:
             return
@@ -416,6 +719,21 @@ class OrbitWidget(QWidget):
         limit = 65536 if capabilities is None else capabilities.max_file_size
         if not data or len(data) > limit:
             QMessageBox.warning(self, tr("TLE upload"), tr("The selected file is empty or exceeds {limit} bytes.", limit=limit))
+            return
+        if self._store.catalog_sync_supported:
+            try:
+                entries = parse_tle(data.decode("utf-8-sig"))
+            except (UnicodeError, ValueError) as exc:
+                QMessageBox.warning(self, tr("TLE upload"), tr(str(exc)))
+                return
+            if QMessageBox.question(
+                self, tr("Replace device catalog…"),
+                tr("Replace the device catalog with {count} entries?", count=len(entries)),
+            ) == QMessageBox.Yes:
+                if self._device_context is not None and context == self._device_context():
+                    self._write_entries(entries, OrbitUploadMode.REPLACE)
+                else:
+                    self._set_status(tr_source("Orbit command could not be sent"))
             return
         self._start_upload(data)
 
@@ -479,11 +797,14 @@ class OrbitWidget(QWidget):
             )
             self.request_catalog()
             self.request_current()
+            self._render_active_target()
         elif isinstance(report, OrbitCatalogReport):
             self._render_catalog()
             snapshot = self._store.catalog_snapshot()
-            if len(snapshot.entries) < report.total_entries and report.entries:
+            if report.operation == OrbitOperation.CATALOG and len(snapshot.entries) < report.total_entries and report.entries:
                 self._request(build_orbit_catalog, report.page + 1)
+        elif isinstance(report, OrbitActiveTargetReport):
+            self._render_active_target()
         elif isinstance(report, OrbitCurrentReport):
             self._render_current()
             if len(self._store.current_samples()) < report.total_entries and report.samples:
@@ -519,7 +840,10 @@ class OrbitWidget(QWidget):
             self._set_status(tr_source("Uploading tle.txt: {percent}%"), percent=percent)
             self._send_upload_chunk(offset)
         elif isinstance(report, OrbitStatusReport):
+            if self._store.catalog_sync_supported and report.operation in (OrbitOperation.ACTIVE_TARGET, OrbitOperation.CATALOG_SYNC):
+                return
             self._handle_status(report)
+        self._update_controls()
 
     def _handle_status(self, report: OrbitStatusReport) -> None:
         if report.status != OrbitStatus.OK:
@@ -555,6 +879,8 @@ class OrbitWidget(QWidget):
         self._sky_plot.set_samples(())
         self._prediction_plot.clear()
         self._reset_upload()
+        self._render_active_target()
+        self._update_controls()
 
     def _render_catalog(self) -> None:
         snapshot = self._store.catalog_snapshot()
@@ -564,7 +890,13 @@ class OrbitWidget(QWidget):
                invalid=snapshot.invalid_records, duplicate=snapshot.duplicate_records,
                capacity=snapshot.capacity_rejections)
         )
+        capabilities = self._store.capabilities
+        if capabilities is not None and self._store.catalog_sync_supported:
+            self._catalog_summary.setText(self._catalog_summary.text() + " · " + tr(
+                "Device slots: {used} / {capacity}", used=snapshot.total_entries, capacity=capabilities.max_catalog_entries,
+            ))
         selected = self._target_combo.currentData()
+        selected_rows = set(self._selected_ids(self._catalog_table))
         self._catalog_table.setRowCount(len(snapshot.entries))
         self._target_combo.blockSignals(True)
         self._target_combo.clear()
@@ -573,25 +905,28 @@ class OrbitWidget(QWidget):
         now_s = time.time()
         stale_days = 7.0 if self._store.capabilities is None else self._store.capabilities.stale_days
         for row, entry in enumerate(snapshot.entries):
-            age_days = abs(now_s - entry.epoch_unix_s) / 86400.0
+            name = _satellite_display_name(entry.norad_id, entry.name)
+            epoch_s = entry.epoch_unix_us / 1000000.0 if entry.epoch_unix_us else entry.epoch_unix_s
+            age_days = abs(now_s - epoch_s) / 86400.0
             stale = age_days > stale_days
             values = (
                 str(entry.norad_id),
-                entry.name,
-                _utc_text(entry.epoch_unix_s * 1000),
+                name,
+                _epoch_text(entry.epoch_unix_us) if entry.epoch_unix_us else _utc_text(entry.epoch_unix_s * 1000),
                 tr("{age:.1f} d · stale", age=age_days) if stale else tr("{age:.1f} d · valid", age=age_days),
-                entry.source,
+                tr(entry.source),
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 if stale:
                     item.setForeground(QColor(S.palette(self._theme)["warn"]))
                 self._catalog_table.setItem(row, column, item)
-            self._target_combo.addItem(f"{entry.name} · {entry.norad_id}", entry.norad_id)
+                item.setSelected(entry.norad_id in selected_rows)
+            self._target_combo.addItem(f"{name} · {entry.norad_id}", entry.norad_id)
         index = self._target_combo.findData(selected)
         self._target_combo.setCurrentIndex(max(0, index))
         self._target_combo.blockSignals(False)
-        self._predict_btn.setEnabled(self._target_combo.count() > 0)
+        self._update_controls()
 
     @Slot()
     def _render_current(self) -> None:
@@ -707,11 +1042,22 @@ class OrbitWidget(QWidget):
             self._prediction_source,
             **self._prediction_values,
         )
-        self._upload_btn.setText(tr("Upload tle.txt"))
         self._scan_btn.setText(tr("Scan device"))
         self._catalog_refresh_btn.setText(tr("Refresh"))
         self._select_btn.setText(tr("Set tracking target"))
         self._geo_btn.setText(tr("Return to GEO"))
+        self._view_tle_btn.setText(tr("View TLE"))
+        self._delete_btn.setText(tr("Delete selected"))
+        if self._library is not None:
+            self._tabs.setTabText(self._tabs.indexOf(self._local_tab), tr("Local library"))
+            self._local_table.setHorizontalHeaderLabels([tr("NORAD"), tr("Satellite"), tr("TLE epoch"), tr("Source")])
+            self._paste_btn.setText(tr("Paste TLE"))
+            self._import_btn.setText(tr("Import TLE file"))
+            self._account_btn.setText(tr("Space-Track account…"))
+            self._send_local_btn.setText(tr("Send selected to device"))
+            self._view_local_tle_btn.setText(tr("View TLE"))
+            self._render_local_catalog()
+            self._on_query_status_changed(self._library.query_status)
         self._current_refresh_btn.setText(tr("Refresh current positions"))
         self._current_min_el_label.setText(tr("Minimum elevation"))
         self._predict_btn.setText(tr("Predict"))
@@ -759,9 +1105,13 @@ class OrbitWidget(QWidget):
             self._render_current()
         if self._store.prediction_job is not None:
             self._render_prediction()
+        self._render_active_target()
+        self._update_controls()
 
     @Slot()
     def _on_refresh_tick(self) -> None:
+        self._update_controls()
+        self._render_active_target()
         if not self.isVisible() or not self._store.available:
             return
         self._refresh_ticks += 1
@@ -788,8 +1138,9 @@ class OrbitWidget(QWidget):
             self._render_catalog()
             self.request_catalog()
             self.request_current()
-        else:
+        elif self._is_connected():
             self.request_capabilities()
+        self._update_controls()
 
     def hideEvent(self, event) -> None:  # noqa: N802 - Qt override
         self._refresh_timer.stop()

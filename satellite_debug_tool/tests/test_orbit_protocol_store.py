@@ -587,3 +587,251 @@ def test_ufd45_predict_uses_first_catalog_satellite_and_rejects_empty_catalog(qa
     widget._predict()
     assert sent == [build_orbit_predict(1, 25544, 3600, 30, 0.0)]
     widget.deleteLater()
+
+
+def _rich_catalog(request_id, generation, total, page, entries):
+    rows = b"".join(
+        struct.pack("<IQB", entry.norad_id, entry.epoch_us, len(entry.name))
+        + entry.name.encode("ascii") + entry.line1.encode("ascii") + entry.line2.encode("ascii")
+        for entry in entries
+    )
+    return decode_orbit_report(
+        _header(OrbitOperation.CATALOG_SYNC, request_id)
+        + struct.pack("<IHHBBBBIII", generation, total, page, len(entries), 0, 0, 1, 0, 0, 0)
+        + rows
+    )
+
+
+def _active_target(request_id, entry, *, source=1):
+    return decode_orbit_report(
+        _header(OrbitOperation.ACTIVE_TARGET, request_id)
+        + struct.pack("<IIQQBBfff", 10, entry.norad_id, entry.epoch_us, 1780000000000,
+                      source, 3, 280.0, 12.4, 490000.0)
+    )
+
+
+@pytest.fixture
+def seeded_orbits(tmp_path, qapplication_session):
+    from types import SimpleNamespace
+
+    from satellite_debug_tool.core.orbit_catalog import OrbitLibrary
+
+    library = OrbitLibrary(path=tmp_path / "orbit.sqlite3", credential_store=SimpleNamespace(load=lambda: None))
+    return library
+
+
+def test_enhanced_orbit_wire_is_bounded_and_preserves_raw_tle(seeded_orbits):
+    from satellite_debug_tool.core.protocol import (
+        OrbitUploadMode, build_orbit_active_target, build_orbit_catalog_sync, build_orbit_delete,
+    )
+
+    def payload(frame):
+        return frame[6:6 + int.from_bytes(frame[4:6], "little")]
+
+    entry = seeded_orbits.entries()[0]
+    assert payload(build_orbit_catalog_sync(0x10203040, 3)) == bytes.fromhex("010d403020100300")
+    assert payload(build_orbit_active_target(0x10203040)) == bytes.fromhex("010e40302010")
+    assert payload(build_orbit_delete(0x10203040, 42, (45863, 52224))) == (
+        bytes.fromhex("010f40302010") + struct.pack("<IBII", 42, 2, 45863, 52224)
+    )
+    assert build_orbit_upload_begin(7, 123, 456, OrbitUploadMode.REPLACE) == build_orbit_upload_begin(7, 123, 456)
+    for mode in (OrbitUploadMode.UPSERT, OrbitUploadMode.EXISTING_ONLY):
+        assert payload(build_orbit_upload_begin(7, 123, 456, mode)) == (
+            bytes.fromhex("010807000000") + struct.pack("<IIB", 123, 456, mode)
+        )
+    with pytest.raises(CodecError):
+        build_orbit_delete(7, 42, (45863, 45863))
+    with pytest.raises(CodecError, match="invalid page size"):
+        _rich_catalog(7, 42, 4, 0, (entry,))
+
+    assert _rich_catalog(7, 42, 1, 0, (entry,)).entries[0].line1 == entry.line1
+    assert _rich_catalog(7, 42, 1, 0, (entry,)).entries[0].epoch_unix_us == entry.epoch_us
+    active = _active_target(8, entry, source=2)
+    assert active.is_tle and active.view_valid and active.norad_id == entry.norad_id and active.source == 2
+    stale = decode_orbit_report(_header(OrbitOperation.DELETE, 9, OrbitStatus.STALE_GENERATION))
+    assert stale.status == OrbitStatus.STALE_GENERATION
+
+
+def test_enhanced_catalog_publishes_only_complete_requested_generation(seeded_orbits):
+    entries = seeded_orbits.entries()[:4]
+    store = OrbitStore()
+    store.expect_catalog_page(10, 0)
+    store.feed(_rich_catalog(9, 4294967295, 1, 0, entries[:1]))
+    assert not store.catalog_snapshot().complete
+    store.feed(_rich_catalog(10, 1, 4, 0, entries[:3]))
+    assert store.catalog_snapshot().entries == ()
+    store.expect_catalog_page(10, 1)
+    store.feed(_rich_catalog(10, 2, 4, 1, entries[3:]))
+    assert store.catalog_snapshot().entries == ()
+    store.expect_catalog_page(11, 0)
+    store.feed(_rich_catalog(11, 2, 4, 0, entries[:3]))
+    store.expect_catalog_page(11, 1)
+    store.feed(_rich_catalog(11, 2, 4, 1, entries[3:]))
+    assert store.catalog_snapshot().complete and store.catalog_snapshot().request_id == 11
+    assert len(store.catalog_snapshot().entries) == 4
+
+    store.expect_active_target(13)
+    store.feed(_active_target(12, entries[0]))
+    assert store.active_target is None
+    current = _active_target(13, entries[1], source=2)
+    store.feed(current)
+    store.expect_catalog_page(14, 0)
+    store.feed(_rich_catalog(14, 3, 0, 0, ()))
+    assert store.active_target is current
+    store.clear()
+    store.feed(current)
+    assert store.active_target is None
+
+
+def test_enhanced_upload_lost_ack_rechecks_catalog_and_select_uses_fresh_active_target(
+    monkeypatch, seeded_orbits,
+):
+    from types import SimpleNamespace
+
+    from satellite_debug_tool.core.orbit_catalog import encode_tle
+    from satellite_debug_tool.core.protocol import OrbitUploadMode
+    from satellite_debug_tool.core.session import SessionOperationClass
+
+    sent = []
+    read = []
+    complete = []
+    entry = seeded_orbits.entries()[0]
+    scoped_device = SimpleNamespace(endpoint=("192.168.0.2", 4004), immutable_identity_facts=(("uid", "UFD45"),))
+    scope = scoped_device, object()
+    locked = []
+
+    def acquire(owner, *, purpose):
+        if locked:
+            return False
+        locked.append(owner)
+        return True
+
+    def release(owner):
+        assert locked.pop() is owner
+
+    def send(frame, *, operation):
+        assert locked and operation is SessionOperationClass.MUTATING
+        sent.append(frame)
+        return True
+
+    gateway = SimpleNamespace(
+        try_acquire_operation=acquire, release_operation=release, send=send,
+        update_operation_context=lambda *args, **kwargs: True,
+    )
+    view = LiveView(Settings(), defer_presentation=True)
+    view._orbit_library = seeded_orbits
+    view._is_connected = True
+    monkeypatch.setattr(view, "_orbit_scope", lambda: scope)
+    monkeypatch.setattr(view, "new_operation_gateway", lambda: gateway)
+    monkeypatch.setattr(view, "_send_orbit_query", lambda frame: read.append(frame) or True)
+    view.orbit_catalog_write_finished.connect(complete.append)
+    store = view.orbit_store()
+    store.feed(OrbitCapabilitiesReport(1, OrbitOperation.CAPABILITIES, OrbitStatus.OK, 1, 23, 32, 8192, 86400, 5, 4096, 7.0))
+
+    def request_id(frame):
+        return int.from_bytes(frame[8:12], "little")
+
+    try:
+        store.feed(_rich_catalog(request_id(read[-1]), 1, 0, 0, ()))
+        assert view.orbit_catalog_write_available()
+        assert view.write_orbit_library_entries((entry,), OrbitUploadMode.UPSERT)
+        assert sent[-1][7] == OrbitOperation.UPLOAD_BEGIN
+        assert sent[-1][20] == OrbitUploadMode.UPSERT
+        transaction = request_id(sent[-1])
+        size = len(encode_tle((entry,)))
+        store.feed(OrbitUploadProgress(1, OrbitOperation.UPLOAD_BEGIN, OrbitStatus.OK, transaction, size))
+        assert sent[-1][7] == OrbitOperation.UPLOAD_CHUNK
+        store.feed(OrbitUploadProgress(1, OrbitOperation.UPLOAD_CHUNK, OrbitStatus.OK, transaction, size))
+        assert sent[-1][7] == OrbitOperation.UPLOAD_END
+        assert not view.delete_orbit_catalog_entries(1, (entry.norad_id,))
+
+        # The lost END acknowledgement triggers a read before the firmware commit.
+        view._on_orbit_mutation_timeout()
+        first = request_id(read[-1])
+        store.feed(_rich_catalog(first, 1, 0, 0, ()))
+        assert locked and not complete
+        view._orbit_catalog_tick()
+        second = request_id(read[-1])
+        assert second != first
+        store.feed(_rich_catalog(second, 2, 1, 0, (entry,)))
+        assert not locked and complete == [True]
+
+        assert view._request_orbit_active_target()
+        previous = request_id(read[-1])
+        assert view.select_orbit_tracking_target(entry.norad_id)
+        select = request_id(sent[-1])
+        store.feed(_active_target(previous, entry))
+        assert locked and store.active_target is None
+        store.feed(OrbitStatusReport(1, OrbitOperation.SELECT, OrbitStatus.OK, select))
+        matching = request_id(read[-1])
+        store.feed(_active_target(matching, entry, source=2))
+        assert locked and store.active_target.source == 2
+        view._orbit_catalog_tick()
+        store.feed(_active_target(request_id(read[-1]), entry))
+        assert complete == [True, True] and not locked
+
+        assert view.delete_orbit_catalog_entries(2, (entry.norad_id,))
+        delete = request_id(sent[-1])
+        store.feed(OrbitStatusReport(1, OrbitOperation.DELETE, OrbitStatus.OK, delete))
+        fresh = request_id(read[-1])
+        store.feed(_rich_catalog(second, 3, 0, 0, ()))
+        assert locked
+        store.feed(_rich_catalog(fresh, 3, 0, 0, ()))
+        assert not locked and complete == [True, True, True]
+        assert store.active_target.norad_id == entry.norad_id
+
+        assert view.write_orbit_library_entries((entry,), OrbitUploadMode.UPSERT)
+        store.clear()
+        assert not locked and view._orbit_device_key is None
+        store.feed(_rich_catalog(fresh, 99, 0, 0, ()))
+        assert not store.catalog_snapshot().complete
+    finally:
+        view.shutdown()
+        view.close()
+
+
+def test_orbit_local_paste_and_view_are_available_offline(seeded_orbits, qapplication_session):
+    from satellite_debug_tool.core.orbit_catalog import encode_tle
+
+    entries = seeded_orbits.entries()
+    sent = []
+    widget = OrbitWidget(OrbitStore(), sent.append, lambda: 1, lambda: False, library=seeded_orbits)
+    widget.show()
+    qapplication_session.processEvents()
+    try:
+        assert widget._tabs.currentWidget() is widget._local_tab
+        assert widget._paste_btn.isEnabled() and widget._import_btn.isEnabled()
+        widget._local_table.selectRow(0)
+        assert widget._view_local_tle_btn.isEnabled()
+        assert not widget._send_local_btn.isEnabled()
+        widget._accept_local_text(encode_tle(entries[:1]).decode("ascii"), single=True)
+        assert widget._local_table.rowCount() == len(entries)
+        assert sent == []
+    finally:
+        widget.close()
+
+
+def test_orbit_chinasat_26_display_resolves_catalog_aliases(seeded_orbits, tmp_path):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from satellite_debug_tool.core.orbit_catalog import OrbitLibrary, encode_tle
+
+    entry = next(entry for entry in seeded_orbits.entries() if entry.norad_id == 55686)
+    cached = replace(entry, name="ZHONGXING26")
+    seed_path = tmp_path / "older_seed.tle"
+    seed_path.write_bytes(encode_tle((cached,)))
+    library = OrbitLibrary(path=tmp_path / "older_cache.sqlite3", seed_path=seed_path,
+                           credential_store=SimpleNamespace(load=lambda: None))
+    store = OrbitStore()
+    widget = OrbitWidget(store, lambda _frame: True, lambda: 1, lambda: True, library=library)
+    try:
+        store.expect_catalog_page(7, 0)
+        store.feed(_rich_catalog(7, 1, 1, 0, (replace(entry, name="ZHONGXING-26"),)))
+        assert widget._local_table.item(0, 1).text() == "CHINASAT-26"
+        assert widget._catalog_table.item(0, 1).text() == "CHINASAT-26"
+        index = widget._target_combo.findData(55686)
+        assert widget._target_combo.itemText(index) == "CHINASAT-26 · 55686"
+        assert store.catalog_snapshot().entries[0].line1 == entry.line1
+    finally:
+        widget.close()

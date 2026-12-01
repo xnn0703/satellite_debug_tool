@@ -131,6 +131,10 @@ app_datas = [
         str(ROOT / "satellite_debug_tool" / "resources" / "firmware_encryption_keys.json"),
         "satellite_debug_tool/resources",
     ),
+    (
+        str(ROOT / "satellite_debug_tool" / "resources" / "orbit_seed.tle"),
+        "satellite_debug_tool/resources",
+    ),
 ]
 if USER:
     app_datas = [entry for entry in app_datas if entry[1] != "satellite_debug_tool/ui/assets"]

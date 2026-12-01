@@ -32,3 +32,33 @@ def test_reference_plane_is_adaptive_to_model_radius(qapplication_session) -> No
     finally:
         widget.close()
         widget.deleteLater()
+
+
+def test_local_tilt_preview_keeps_transform_across_mesh_rebuild(qapplication_session) -> None:
+    widget = AttitudeWidget()
+    try:
+        widget.update_attitude(15.0, -20.0, None, "roll", "pitch", "yaw", show_tilt_preview=True)
+        preview_transform = widget._body.transform()
+        widget._have_ant = True
+        widget.update_pointing(None, None, 30.0, 42.0)
+        assert len(widget._ant_line.pos) == 0
+
+        # 加载自定义机体，切换主题触发重建，再回到通用面板。
+        assert widget.try_load_device_model("AFD01D")
+        assert widget._body.visible()
+        assert widget._body.transform() == preview_transform
+        widget.set_theme("light")
+        assert widget._body.visible()
+        assert widget._body.transform() == preview_transform
+        widget.clear_device_model()
+        assert widget._body.visible()
+        assert widget._body.transform() == preview_transform
+        assert widget._body_rot is None
+        assert not widget._nose_arrow.visible()
+
+        # 未开启预览的使用方保留完整姿态渲染条件。
+        widget.update_attitude(15.0, -20.0, None, "roll", "pitch", "yaw")
+        assert not widget._body.visible()
+    finally:
+        widget.close()
+        widget.deleteLater()

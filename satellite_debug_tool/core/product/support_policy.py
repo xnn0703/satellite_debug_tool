@@ -8,6 +8,11 @@ from typing import Optional
 
 from satellite_debug_tool.core.protocol import (
     SERVICE_CAPABILITY_MANUAL_GEO,
+    SERVICE_CAPABILITY_RF_CONTROLS,
+    SERVICE_CAPABILITY_MANUAL_RX_BEAM,
+    SERVICE_CAPABILITY_MANUAL_TX_BEAM,
+    SERVICE_CAPABILITY_RX_ARRAY_SWITCH,
+    SERVICE_CAPABILITY_TX_ARRAY_SWITCH,
     SERVICE_FEATURE_DEVICE_MOUNT,
     SERVICE_FEATURE_MANUAL_GEO,
     ServiceCapabilities,
@@ -35,6 +40,12 @@ class CustomerServiceState:
     rf_control_ready: bool = False
     mount_configuration_ready: bool = False
     manual_geo_control_ready: bool = False
+    manual_geo_direct_apply_ready: bool = False
+    rf_controls_ready: bool = False
+    manual_rx_beam_ready: bool = False
+    manual_tx_beam_ready: bool = False
+    rx_array_switch_ready: bool = False
+    tx_array_switch_ready: bool = False
 
 
 _CUSTOMER_PRODUCT_POLICIES = {
@@ -78,7 +89,7 @@ _CUSTOMER_PRODUCT_POLICIES = {
         production_recipe_product="afd01d",
     ),
     "ufd45": CustomerProductPolicy(
-        "ufd45", "UFD45", frozenset({9}), customer_ota_product="UFD45"
+        "ufd45", "UFD45", frozenset({9, 10, 11}), customer_ota_product="UFD45"
     ),
     # ESA01 is introduced with the complete v6 Product Service contract.
     "esa01": CustomerProductPolicy("esa01", "ESA01", frozenset({6})),
@@ -177,6 +188,21 @@ def customer_service_state(
         and int(service_protocol) in policy.supported_service_protocols
     )
     service_ready = bool(service_supported and connected and telemetry_ready)
+    manual_geo_ready = (
+        service_ready
+        and normalized_type == "ufd45"
+        and capabilities is not None
+        and bool(capabilities.valid_mask & SERVICE_CAPABILITY_MANUAL_GEO)
+        and bool(capabilities.feature_flags & SERVICE_FEATURE_MANUAL_GEO)
+    )
+    rf_control_mask = (
+        capabilities.valid_mask
+        if service_ready
+        and capabilities is not None
+        and (normalized_type.startswith("afd01") or (normalized_type == "ufd45" and service_protocol == 11))
+        else 0
+    )
+    actual_mode = bool(rf_control_mask & SERVICE_CAPABILITY_RF_CONTROLS)
     return CustomerServiceState(
         hardware_type=normalized_type,
         customer_service_supported=service_supported,
@@ -188,13 +214,13 @@ def customer_service_state(
             and capabilities is not None
             and bool(capabilities.feature_flags & SERVICE_FEATURE_DEVICE_MOUNT)
         ),
-        manual_geo_control_ready=(
-            service_ready
-            and normalized_type == "ufd45"
-            and capabilities is not None
-            and bool(capabilities.valid_mask & SERVICE_CAPABILITY_MANUAL_GEO)
-            and bool(capabilities.feature_flags & SERVICE_FEATURE_MANUAL_GEO)
-        ),
+        manual_geo_control_ready=manual_geo_ready,
+        manual_geo_direct_apply_ready=manual_geo_ready and service_protocol in (10, 11),
+        rf_controls_ready=actual_mode,
+        manual_rx_beam_ready=actual_mode and bool(rf_control_mask & SERVICE_CAPABILITY_MANUAL_RX_BEAM),
+        manual_tx_beam_ready=actual_mode and bool(rf_control_mask & SERVICE_CAPABILITY_MANUAL_TX_BEAM),
+        rx_array_switch_ready=actual_mode and bool(rf_control_mask & SERVICE_CAPABILITY_RX_ARRAY_SWITCH),
+        tx_array_switch_ready=actual_mode and bool(rf_control_mask & SERVICE_CAPABILITY_TX_ARRAY_SWITCH),
     )
 
 

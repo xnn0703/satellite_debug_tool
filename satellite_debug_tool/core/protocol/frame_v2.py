@@ -61,6 +61,11 @@ MOUNT_STATUS_VALID_RESTART_REQUIRED = 1 << 6
 
 # UFD45 v9 manual GEO requires a valid capability bit and its feature flag.
 SERVICE_FEATURE_MANUAL_GEO = 1 << 3
+SERVICE_CAPABILITY_RF_CONTROLS = 1 << 9
+SERVICE_CAPABILITY_MANUAL_RX_BEAM = 1 << 10
+SERVICE_CAPABILITY_MANUAL_TX_BEAM = 1 << 11
+SERVICE_CAPABILITY_RX_ARRAY_SWITCH = 1 << 12
+SERVICE_CAPABILITY_TX_ARRAY_SWITCH = 1 << 13
 SERVICE_CAPABILITY_MANUAL_GEO = 1 << 8
 
 
@@ -102,6 +107,7 @@ class CmdType(IntEnum):
     SERVICE_MOUNT_STATUS = 0x2C
     SERVICE_RECEIVER_SIGNAL = 0x2D
     SERVICE_MANUAL_GEO_STATUS = 0x2E
+    SERVICE_RF_ACTUATION = 0x2F
     # XESA01 Orbit/TLE service. It uses the Debug v2 envelope but remains
     # independent from continuous engineering telemetry and product service.
     ORBIT_REQUEST = 0x30
@@ -193,6 +199,8 @@ class ServiceControlOp(IntEnum):
     SET_CAPTURE_PROFILE = 4
     SET_DEVICE_MOUNT = 5
     APPLY_MANUAL_GEO = 6
+    SET_MANUAL_BEAM = 7
+    SET_ARRAY_ENABLED = 8
 
 
 class ServiceResultCode(IntEnum):
@@ -220,6 +228,9 @@ class OrbitOperation(IntEnum):
     UPLOAD_END = 10
     UPLOAD_ABORT = 11
     SKY_SNAPSHOT = 12
+    CATALOG_SYNC = 13
+    ACTIVE_TARGET = 14
+    DELETE = 15
 
 
 class OrbitStatus(IntEnum):
@@ -231,6 +242,13 @@ class OrbitStatus(IntEnum):
     BUSY = 3
     INTERNAL_ERROR = 4
     CRC_ERROR = 5
+    STALE_GENERATION = 6
+
+
+class OrbitUploadMode(IntEnum):
+    REPLACE = 0
+    UPSERT = 1
+    EXISTING_ONLY = 2
 
 
 # 参数 flags
@@ -487,6 +505,30 @@ class OrbitCatalogEntry:
     epoch_unix_s: int
     name: str
     source: str
+    epoch_unix_us: int = 0
+    line1: str = ""
+    line2: str = ""
+
+
+@dataclass(frozen=True)
+class OrbitActiveTargetReport(OrbitReportHeader):
+    target_id: int
+    norad_id: int
+    epoch_unix_us: int
+    view_utc_ms: int
+    source: int
+    flags: int
+    azimuth_deg: float
+    elevation_deg: float
+    range_m: float
+
+    @property
+    def is_tle(self) -> bool:
+        return bool(self.flags & 1)
+
+    @property
+    def view_valid(self) -> bool:
+        return bool(self.flags & 2)
 
 
 @dataclass(frozen=True)
@@ -802,6 +844,16 @@ class ServiceReceiverSignal:
 
 
 @dataclass(frozen=True)
+class ServiceRfActuation:
+    timestamp: int
+    array_valid_mask: int
+    array_enabled_mask: int
+    request_id: int
+    operation: int
+    result_code: int
+
+
+@dataclass(frozen=True)
 class ServiceManualGeoStatus:
     """Connection-scoped, device-reported evidence for the active manual GEO."""
 
@@ -1097,6 +1149,7 @@ FrameV2Record = Union[
     ServiceFastState,
     ServiceReceiverSignal,
     ServiceManualGeoStatus,
+    ServiceRfActuation,
     ServiceSlowState,
     ServiceLinkDetail,
     ServiceRfLockStatus,
@@ -1135,6 +1188,9 @@ __all__ = [
     "DATA_REPORT_MAX_CHANNELS", "EVENT_PAYLOAD_MAX",
     "SERVICE_FEATURE_DEVICE_MOUNT", "SERVICE_PERSISTED_DEVICE_MOUNT",
     "SERVICE_FEATURE_MANUAL_GEO", "SERVICE_CAPABILITY_MANUAL_GEO",
+    "SERVICE_CAPABILITY_RF_CONTROLS", "SERVICE_CAPABILITY_MANUAL_RX_BEAM",
+    "SERVICE_CAPABILITY_MANUAL_TX_BEAM", "SERVICE_CAPABILITY_RX_ARRAY_SWITCH",
+    "SERVICE_CAPABILITY_TX_ARRAY_SWITCH",
     "MOUNT_CONTRACT_FRD1",
     "MOUNT_STATUS_VALID_CONTRACT", "MOUNT_STATUS_VALID_ANGLES",
     "MOUNT_STATUS_VALID_EXPECTED_RBV", "MOUNT_STATUS_VALID_READBACK_RBV",
@@ -1145,7 +1201,7 @@ __all__ = [
     "PARA_FLAG_REQUIRES_REBOOT", "PARA_FLAG_READ_ONLY",
     # enums
     "CmdType", "SubCmd", "RespCode", "DataType", "StateType", "Level", "ParaType",
-    "ServiceControlOp", "ServiceResultCode", "OrbitOperation", "OrbitStatus",
+    "ServiceControlOp", "ServiceResultCode", "OrbitOperation", "OrbitStatus", "OrbitUploadMode",
     # dataclasses
     "MetaInfo",
     "ChannelDefEntry", "ChannelDefineTable",
@@ -1165,11 +1221,11 @@ __all__ = [
     "ServiceNavigationSourceInfo", "ServiceExternalInsDiagnostics",
     "ServiceFastState", "ServiceSlowState", "ServiceLinkDetail",
     "ServiceReceiverSignal", "ReceiverSignalMetric", "ReceiverSignalQuality",
-    "ServiceManualGeoStatus", "ManualGeoConfig", "ManualGeoMode",
+    "ServiceManualGeoStatus", "ManualGeoConfig", "ManualGeoMode", "ServiceRfActuation",
     "ServiceRfLockStatus",
     "ServiceComponentValue", "ServiceComponentHealth",
     "ServiceCapabilities", "ServiceMountStatus", "ServiceControlResponse",
-    "OrbitReportHeader", "OrbitStatusReport", "OrbitCapabilitiesReport",
+    "OrbitReportHeader", "OrbitStatusReport", "OrbitCapabilitiesReport", "OrbitActiveTargetReport",
     "OrbitCatalogEntry", "OrbitCatalogReport",
     "OrbitCurrentSample", "OrbitCurrentReport", "OrbitSkySample", "OrbitSkyReport",
     "OrbitPredictionAccepted", "OrbitPredictionSample", "OrbitPredictionPage",

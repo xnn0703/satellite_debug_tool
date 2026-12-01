@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from enum import Enum
 import queue
 import threading
+import time
 from typing import Callable, Optional
 import uuid
 
@@ -13,6 +14,7 @@ from PySide6.QtCore import QThread, Signal, Slot
 
 from satellite_debug_tool.core.motion_platform import (
     DirectMotionPlatformController,
+    MotionActionResult,
     MotionCommandEvent,
     MotionPlatformError,
     MotionPlatformState,
@@ -22,6 +24,7 @@ from satellite_debug_tool.core.motion_platform import (
     SoftCenterPhase,
     TrajectoryPreflightResult,
 )
+from satellite_debug_tool.core.motion_platform.lingjing_protocol import RUNNING_SYSTEM_STATE
 from .fixture_profile import WorkstationFixtureProfile
 from .fixture_session import FixtureSessionRecorder
 
@@ -35,6 +38,13 @@ class FixtureControlRequestType(str, Enum):
 
 
 @dataclass(frozen=True)
+class GeoMotionAuthorization:
+    start: MotionActionResult
+    execute_before_ns: int
+    cancelled: threading.Event
+
+
+@dataclass(frozen=True)
 class FixtureControlRequest:
     request_id: str
     request_type: FixtureControlRequestType
@@ -42,6 +52,7 @@ class FixtureControlRequest:
     trajectory: Optional[SineTrajectory] = None
     trajectory_preflight: Optional[TrajectoryPreflightResult] = None
     target_pose: Optional[PlatformPose] = None
+    geo_authorization: GeoMotionAuthorization | None = None
 
 
 ControllerFactory = Callable[[WorkstationFixtureProfile], DirectMotionPlatformController]
@@ -125,13 +136,36 @@ class FixtureControlWorker(QThread):
             trajectory_preflight=checked,
         ))
 
-    def submit_pose(self, pose: PlatformPose, *, total_duration_ms: int) -> str:
+    def submit_pose(
+        self, pose: PlatformPose, *, total_duration_ms: int,
+        geo_authorization: GeoMotionAuthorization | None = None,
+    ) -> str:
         return self._submit(FixtureControlRequest(
             uuid.uuid4().hex,
             FixtureControlRequestType.ABSOLUTE_POSE,
             duration_ms=int(total_duration_ms),
             target_pose=pose,
+            geo_authorization=geo_authorization,
         ))
+
+    def require_confirmed_start(self, result: MotionActionResult) -> None:
+        snapshot = self._controller.snapshot
+        config = self._controller.config
+        guard = (
+            config.target_guard_mm * config.geometry.pulses_per_extension_mm
+            * config.geometry.electronic_gear_ratio
+        )
+        if not (
+            result.successful and result.target_pose is not None
+            and snapshot.ready and snapshot.generation == result.generation
+            and snapshot.system_state == RUNNING_SYSTEM_STATE
+            and len(snapshot.servo_error_codes) == 6 and all(code == 0 for code in snapshot.servo_error_codes)
+            and snapshot.feedback_age_ms is not None
+            and 0 <= snapshot.feedback_age_ms <= config.feedback_fresh_ms
+            and len(snapshot.actual_pulses) == len(result.target_pulses) == 6
+            and all(abs(a - b) <= guard for a, b in zip(snapshot.actual_pulses, result.target_pulses))
+        ):
+            raise MotionPlatformError("GEO motion requires fresh feedback at the confirmed start pose")
 
     def submit_center(self, *, duration_ms: int) -> str:
         return self._submit(FixtureControlRequest(
@@ -236,10 +270,20 @@ class FixtureControlWorker(QThread):
         if request.request_type == FixtureControlRequestType.ABSOLUTE_POSE:
             if request.target_pose is None:
                 raise MotionPlatformError("absolute pose request has no target")
+            authorization = request.geo_authorization
+            if authorization is None:
+                return self._controller.move_to(
+                    request.target_pose, duration_ms=request.duration_ms, action="absolute_pose",
+                )
+
+            def guard() -> None:
+                self.require_confirmed_start(authorization.start)
+                if authorization.cancelled.is_set() or time.monotonic_ns() > authorization.execute_before_ns:
+                    raise MotionPlatformError("GEO motion authorization has expired")
+
             return self._controller.move_to(
-                request.target_pose,
-                duration_ms=request.duration_ms,
-                action="absolute_pose",
+                request.target_pose, duration_ms=request.duration_ms, action="geo_alignment",
+                start_guard=guard,
             )
         if request.request_type == FixtureControlRequestType.CENTER:
             return self._controller.recover_to_center(duration_ms=request.duration_ms)

@@ -7,6 +7,7 @@ from satellite_debug_tool.edition import Edition, edition_of
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -144,6 +145,7 @@ class CustomerWorkspace(QWidget):
         self._fixture_dialog: Optional[CustomerFixtureDialog] = None
         self._tcp_shell_session_directory = tcp_shell_session_directory
         self._tcp_shell_dialog: Optional[CustomerTcpShellDialog] = None
+        self._offline_orbit_dialog: Optional[QDialog] = None
         self._multi_device_enabled = device_directory is not None
         self._theme = "dark"
         self._scale = "small"
@@ -476,6 +478,9 @@ class CustomerWorkspace(QWidget):
             self._page_ids.append(page_id)
             self._stack.addWidget(page)
         side.addStretch(1)
+        self._offline_orbit_button = QPushButton("Orbit/TLE")
+        self._offline_orbit_button.clicked.connect(self._show_offline_orbit)
+        side.addWidget(self._offline_orbit_button)
         self._add_fixture_button(side)
         self._add_tcp_shell_button(side)
 
@@ -489,6 +494,27 @@ class CustomerWorkspace(QWidget):
         self._connect_directory_signal("device_changed", self._refresh_directory)
         self._refresh_directory()
         self.set_page(0)
+
+    def _show_offline_orbit(self) -> None:
+        from satellite_debug_tool.core.data import OrbitStore
+        from satellite_debug_tool.core.orbit_catalog import get_orbit_library
+        from satellite_debug_tool.ui.orbit_widget import OrbitWidget
+
+        dialog = self._offline_orbit_dialog
+        if dialog is None:
+            dialog = QDialog(self)
+            dialog.setWindowTitle("Orbit/TLE")
+            widget = OrbitWidget(
+                OrbitStore(dialog), lambda _frame: False, lambda: 0, lambda: False, parent=dialog,
+                library=get_orbit_library(edition_of(self._settings)),
+            )
+            widget.set_theme(self._theme, self._scale)
+            QVBoxLayout(dialog).addWidget(widget)
+            dialog.resize(1180, 760)
+            self._offline_orbit_dialog = dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
 
     def _add_fixture_button(self, layout: QVBoxLayout) -> None:
         if not self._operations:
@@ -628,6 +654,7 @@ class CustomerWorkspace(QWidget):
 
     def _apply_active_endpoint(self, endpoint: Optional[Endpoint]) -> None:
         self._active_endpoint = endpoint
+        self._offline_orbit_button.setVisible(endpoint is None)
         self._device_list.set_devices(self._snapshots, endpoint)
         for page_stack in (
             self._overview_pages,

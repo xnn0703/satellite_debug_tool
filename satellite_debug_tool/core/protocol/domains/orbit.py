@@ -5,6 +5,11 @@ from __future__ import annotations
 from types import MappingProxyType
 
 from ..codec_v2 import (
+    ORBIT_FEATURE_CATALOG_SYNC,
+    ORBIT_CATALOG_SYNC_PAGE_SIZE,
+    build_orbit_active_target,
+    build_orbit_catalog_sync,
+    build_orbit_delete,
     build_orbit_capabilities,
     build_orbit_catalog,
     build_orbit_current,
@@ -21,6 +26,7 @@ from ..codec_v2 import (
 )
 from ..frame_v2 import (
     CmdType,
+    OrbitActiveTargetReport,
     OrbitCapabilitiesReport,
     OrbitCatalogReport,
     OrbitCurrentReport,
@@ -29,6 +35,7 @@ from ..frame_v2 import (
     OrbitPredictionPage,
     OrbitSkyReport,
     OrbitStatusReport,
+    OrbitUploadMode,
     OrbitUploadProgress,
 )
 
@@ -40,6 +47,7 @@ DECODERS = MappingProxyType({
 
 __all__ = [
     "DECODERS",
+    "OrbitActiveTargetReport", "OrbitUploadMode",
     "OrbitCapabilitiesReport",
     "OrbitCatalogReport",
     "OrbitCurrentReport",
@@ -49,6 +57,8 @@ __all__ = [
     "OrbitSkyReport",
     "OrbitStatusReport",
     "OrbitUploadProgress",
+    "ORBIT_FEATURE_CATALOG_SYNC", "ORBIT_CATALOG_SYNC_PAGE_SIZE",
+    "build_orbit_active_target", "build_orbit_catalog_sync", "build_orbit_delete",
     "build_orbit_capabilities",
     "build_orbit_catalog",
     "build_orbit_current",

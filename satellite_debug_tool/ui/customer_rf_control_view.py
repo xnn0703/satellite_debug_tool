@@ -17,16 +17,15 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
-from satellite_debug_tool.core.product import Availability, ControlMode, ProductSnapshot
+from satellite_debug_tool.core.product import Availability, ControlMode, CustomerServiceState, ProductSnapshot, ProductValue
 from satellite_debug_tool.core.product.service_store import PRODUCT_FAST_STATE_STALE_SECONDS
-from satellite_debug_tool.core.protocol import ManualGeoConfig, ManualGeoMode
+from satellite_debug_tool.core.protocol import ManualGeoConfig, ManualGeoMode, ServiceControlOp
 from satellite_debug_tool.core.session import (
     ProductControlController,
     ProductControlStatus,
@@ -87,10 +86,10 @@ class CustomerRfControlView(QWidget):
         self._manual_geo_dirty = False
         self._view_active = False
         self._last_snapshot = ProductSnapshot()
-        self._mode_expiry = QTimer(self)
-        self._mode_expiry.setSingleShot(True)
-        self._mode_expiry.setTimerType(Qt.TimerType.PreciseTimer)
-        self._mode_expiry.timeout.connect(self.refresh)
+        self._readback_expiry = QTimer(self)
+        self._readback_expiry.setSingleShot(True)
+        self._readback_expiry.setTimerType(Qt.TimerType.PreciseTimer)
+        self._readback_expiry.timeout.connect(self.refresh)
         self._build_ui()
         self._store.updated.connect(self._on_store_updated)
         self._controller.pending_changed.connect(lambda _pending: self.refresh())
@@ -104,7 +103,7 @@ class CustomerRfControlView(QWidget):
         )
         if phase_signal is not None:
             phase_signal.connect(lambda _phase: self.refresh())
-        self.refresh()
+        self.retranslate_ui()
         register_translatable(self)
 
     @property
@@ -117,62 +116,57 @@ class CustomerRfControlView(QWidget):
         root.setSpacing(14)
 
         header = QHBoxLayout()
-        title_col = QVBoxLayout()
-        title_col.setSpacing(2)
         self._title = QLabel(tr("RF control"))
         self._title.setObjectName("customerPageTitle")
-        self._subtitle = QLabel()
-        self._subtitle.setObjectName("customerPageSubtitle")
-        self._subtitle.setWordWrap(True)
-        title_col.addWidget(self._title)
-        title_col.addWidget(self._subtitle)
-        header.addLayout(title_col, 1)
+        header.addWidget(self._title, 1)
         self._service_state = QLabel(tr("Waiting for product service"))
         self._service_state.setObjectName("customerServiceState")
         header.addWidget(self._service_state)
         root.addLayout(header)
 
-        mode_band = QFrame()
-        mode_band.setObjectName("customerControlBand")
-        mode_layout = QHBoxLayout(mode_band)
-        mode_layout.setContentsMargins(14, 12, 14, 12)
-        mode_layout.setSpacing(10)
-        mode_text = QVBoxLayout()
-        mode_text.setSpacing(2)
-        self._mode_title = QLabel(tr("Tracking mode"))
-        self._mode_title.setObjectName("customerControlTitle")
-        self._mode_readback = QLabel("—")
-        self._mode_readback.setObjectName("customerReadback")
-        mode_text.addWidget(self._mode_title)
-        mode_text.addWidget(self._mode_readback)
-        mode_layout.addLayout(mode_text, 1)
-        self._auto_btn = QPushButton(tr("Automatic"))
-        self._manual_btn = QPushButton(tr("Manual"))
-        self._mode_group = QButtonGroup(self)
-        self._mode_group.setExclusive(True)
-        for mode, button in ((ControlMode.AUTO, self._auto_btn), (ControlMode.MANUAL, self._manual_btn)):
-            button.setObjectName("customerSegment")
-            button.setCheckable(True)
-            button.setMinimumSize(118, 34)
-            self._mode_group.addButton(button)
-            button.clicked.connect(lambda _checked, target=mode: self._request_mode(target))
-            mode_layout.addWidget(button)
-        root.addWidget(mode_band)
+        self._array_band = self._build_array_band()
+        self._parameter_band, parameters = self._control_band()
+        self._parameter_title = self._section_title()
+        parameters.addWidget(self._parameter_title)
+        self._legacy_rf_form = self._build_legacy_rf_form()
+        self._manual_geo_band = self._build_manual_geo_band()
+        parameters.addWidget(self._legacy_rf_form)
+        parameters.addWidget(self._manual_geo_band)
+        root.addWidget(self._parameter_band)
+        root.addWidget(self._array_band)
+        self._mode_band = self._build_beam_band()
+        root.addWidget(self._mode_band)
 
-        rf_band = QFrame()
-        rf_band.setObjectName("customerControlBand")
-        rf_layout = QVBoxLayout(rf_band)
-        rf_layout.setContentsMargins(14, 12, 14, 14)
+        self._transaction_state = QLabel(tr("No pending operation"))
+        self._transaction_state.setObjectName("customerTransactionState")
+        self._transaction_state.setWordWrap(True)
+        root.addWidget(self._transaction_state)
+        root.addStretch(1)
+
+    @staticmethod
+    def _control_band() -> tuple[QFrame, QVBoxLayout]:
+        band = QFrame()
+        band.setObjectName("customerControlBand")
+        layout = QVBoxLayout(band)
+        layout.setContentsMargins(14, 12, 14, 14)
+        layout.setSpacing(10)
+        return band, layout
+
+    @staticmethod
+    def _section_title() -> QLabel:
+        title = QLabel()
+        title.setObjectName("customerControlTitle")
+        return title
+
+    def _build_legacy_rf_form(self) -> QWidget:
+        form = QWidget()
+        form.setObjectName("customerRfSettings")
+        rf_layout = QVBoxLayout(form)
+        rf_layout.setContentsMargins(0, 0, 0, 0)
         rf_layout.setSpacing(10)
-        rf_head = QHBoxLayout()
-        self._rf_title = QLabel(tr("Frequency and polarization"))
-        self._rf_title.setObjectName("customerControlTitle")
-        rf_head.addWidget(self._rf_title)
-        rf_head.addStretch(1)
         self._rf_readback = QLabel("—")
         self._rf_readback.setObjectName("customerReadback")
-        rf_head.addWidget(self._rf_readback)
-        rf_layout.addLayout(rf_head)
+        rf_layout.addWidget(self._rf_readback)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
@@ -206,46 +200,87 @@ class CustomerRfControlView(QWidget):
         self._apply_rf_btn.clicked.connect(self._request_rf)
         action_row.addWidget(self._apply_rf_btn)
         rf_layout.addLayout(action_row)
-        root.addWidget(rf_band)
+        return form
 
-        tx_band = QFrame()
-        tx_band.setObjectName("customerControlBand")
-        tx_layout = QHBoxLayout(tx_band)
-        tx_layout.setContentsMargins(14, 12, 14, 12)
-        tx_text = QVBoxLayout()
-        tx_text.setSpacing(2)
-        self._tx_title = QLabel(tr("Transmit output"))
-        self._tx_title.setObjectName("customerControlTitle")
-        self._tx_readback = QLabel("—")
-        self._tx_readback.setObjectName("customerReadback")
-        tx_text.addWidget(self._tx_title)
-        tx_text.addWidget(self._tx_readback)
-        tx_layout.addLayout(tx_text, 1)
-        self._tx_enable = QCheckBox(tr("Transmit enabled"))
-        self._tx_enable.setMinimumHeight(34)
-        self._tx_enable.clicked.connect(self._request_tx)
-        tx_layout.addWidget(self._tx_enable)
-        root.addWidget(tx_band)
-        self._mode_band = mode_band
-        self._legacy_rf_bands = (rf_band, tx_band)
-        self._manual_geo_band = self._build_manual_geo_band()
-        root.addWidget(self._manual_geo_band)
+    def _build_array_band(self) -> QFrame:
+        band, layout = self._control_band()
+        self._array_title = self._section_title()
+        layout.addWidget(self._array_title)
+        self._array_roles = (QLabel(), QLabel())
+        self._array_switches = (QPushButton(), QPushButton())
+        arrays = QGridLayout()
+        arrays.setColumnStretch(0, 1)
+        arrays.setHorizontalSpacing(10)
+        arrays.setVerticalSpacing(5)
+        for role, (label, switch) in enumerate(zip(self._array_roles, self._array_switches)):
+            arrays.addWidget(label, role, 0)
+            switch.setObjectName("customerArraySwitch")
+            switch.setCheckable(True)
+            switch.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect, True)
+            switch.setFixedSize(50, 28)
+            switch.clicked.connect(lambda checked, array=role: self._request_array_switch(array, checked))
+            arrays.addWidget(switch, role, 1)
+        layout.addLayout(arrays)
+        return band
 
-        self._transaction_state = QLabel(tr("No pending operation"))
-        self._transaction_state.setObjectName("customerTransactionState")
-        self._transaction_state.setWordWrap(True)
-        root.addWidget(self._transaction_state)
-        root.addStretch(1)
+    def _build_beam_band(self) -> QFrame:
+        band, layout = self._control_band()
+        self._mode_title = self._section_title()
+        layout.addWidget(self._mode_title)
+        modes = QHBoxLayout()
+        self._mode_readback = QLabel("—")
+        self._mode_readback.setObjectName("customerReadback")
+        modes.addWidget(self._mode_readback, 1)
+        self._auto_btn = QPushButton()
+        self._manual_btn = QPushButton()
+        self._mode_group = QButtonGroup(self)
+        self._mode_group.setExclusive(True)
+        for mode, button in ((ControlMode.AUTO, self._auto_btn), (ControlMode.MANUAL, self._manual_btn)):
+            button.setObjectName("customerSegment")
+            button.setCheckable(True)
+            button.setMinimumSize(118, 34)
+            self._mode_group.addButton(button)
+            button.clicked.connect(lambda _checked, target=mode: self._request_mode(target))
+            modes.addWidget(button)
+        layout.addLayout(modes)
+        controls = QGridLayout()
+        self._beam_array_label = QLabel()
+        self._theta_label = QLabel()
+        self._phi_label = QLabel()
+        self._beam_role = QComboBox()
+        self._beam_role.addItem("", 0)
+        self._beam_role.addItem("", 1)
+        self._beam_role.currentIndexChanged.connect(self._on_beam_role_changed)
+        self._beam_theta = QDoubleSpinBox()
+        self._beam_theta.setRange(0.0, 70.0)
+        self._beam_phi = QDoubleSpinBox()
+        self._beam_phi.setRange(0.0, 360.0)
+        self._beam_apply = QPushButton()
+        self._beam_apply.setMinimumHeight(34)
+        self._beam_apply.clicked.connect(self._request_beam)
+        for column, (label, widget) in enumerate((
+            (self._beam_array_label, self._beam_role),
+            (self._theta_label, self._beam_theta),
+            (self._phi_label, self._beam_phi),
+        )):
+            label.setBuddy(widget)
+            controls.addWidget(label, 0, column)
+            controls.addWidget(widget, 1, column)
+            controls.setColumnStretch(column, 1)
+        for angle in (self._beam_theta, self._beam_phi):
+            angle.setDecimals(2)
+            angle.setSuffix("°")
+            angle.setKeyboardTracking(False)
+        controls.addWidget(self._beam_apply, 1, 3)
+        layout.addLayout(controls)
+        return band
 
-    def _build_manual_geo_band(self) -> QFrame:
-        band = QFrame()
-        band.setObjectName("customerControlBand")
+    def _build_manual_geo_band(self) -> QWidget:
+        band = QWidget()
+        band.setObjectName("customerRfSettings")
         layout = QVBoxLayout(band)
-        layout.setContentsMargins(14, 12, 14, 14)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
-        self._geo_title = QLabel()
-        self._geo_title.setObjectName("customerControlTitle")
-        layout.addWidget(self._geo_title)
 
         self._geo_lon = QDoubleSpinBox()
         self._geo_lon.setRange(-180.0, 180.0)
@@ -354,30 +389,12 @@ class CustomerRfControlView(QWidget):
         self._geo_evidence.setObjectName("customerReadback")
         layout.addWidget(self._geo_evidence)
 
-        self._geo_tx_output = QWidget()
-        output_row = QHBoxLayout(self._geo_tx_output)
-        output_row.setContentsMargins(0, 0, 0, 0)
-        self._geo_tx_state = QLabel()
-        self._geo_tx_state.setWordWrap(True)
-        self._geo_tx_state.setObjectName("customerReadback")
-        output_row.addWidget(self._geo_tx_state, 1)
-        self._geo_tx_enable = QPushButton()
-        self._geo_tx_enable.clicked.connect(lambda: self._request_manual_geo_tx(True))
-        self._geo_tx_disable = QPushButton()
-        self._geo_tx_disable.clicked.connect(lambda: self._request_manual_geo_tx(False))
-        output_row.addWidget(self._geo_tx_enable)
-        output_row.addWidget(self._geo_tx_disable)
-        layout.addWidget(self._geo_tx_output)
-
         self._retranslate_manual_geo()
         return band
 
     def _retranslate_manual_geo(self) -> None:
-        self._geo_title.setText(tr("Manual GEO reception"))
         self._geo_apply.setText(tr("Apply GEO target"))
         self._geo_tx_option.setText(tr("Configure transmit parameters"))
-        self._geo_tx_enable.setText(tr("Enable transmit output"))
-        self._geo_tx_disable.setText(tr("Disable transmit output"))
         for widget, label in (
             (self._geo_lon, tr("Satellite longitude")),
             (self._geo_rf, tr("Downlink frequency")),
@@ -463,17 +480,6 @@ class CustomerRfControlView(QWidget):
             )
         )
 
-    def _request_manual_geo_tx(self, enabled: bool) -> None:
-        record = self._store.manual_geo_status_record
-        if record is None or record.config is None:
-            return
-        scope = self._live.session_core().device_scope()
-        if enabled and (not record.tx_enable_ready or not self._confirm_tx_enable()):
-            return
-        self._controller.request_manual_geo_tx(
-            enabled, confirmed_scope=scope, target_request_id=record.request_id
-        )
-
     def _load_manual_geo_inputs(self, config: ManualGeoConfig) -> None:
         with ExitStack() as stack:
             for widget in self._geo_fields:
@@ -497,17 +503,14 @@ class CustomerRfControlView(QWidget):
             if config.roll_percent:
                 self._geo_roll.setValue(config.roll_percent)
 
-    def _refresh_manual_geo(self, available: bool, manual_confirmed: bool) -> None:
+    def _refresh_manual_geo(self, available: bool, apply_allowed: bool) -> None:
         pending = self._controller.pending is not None
-        editable = available and manual_confirmed and self._controller.transaction_available and not pending
+        operation_ready = available and self._controller.transaction_available and not pending
+        editable = operation_ready and apply_allowed
         for widget in self._geo_fields:
             widget.setEnabled(editable)
         self._geo_apply.setEnabled(editable)
         record = self._store.manual_geo_status_record if available else None
-        active = record is not None and record.config is not None
-        self._geo_tx_output.setVisible(active)
-        self._geo_tx_enable.setEnabled(editable and record is not None and record.tx_enable_ready)
-        self._geo_tx_disable.setEnabled(editable and active)
         self._geo_evidence.clear()
         if record is None:
             self._geo_readback.setText(
@@ -561,19 +564,8 @@ class CustomerRfControlView(QWidget):
                 else tr("Waiting for BUC readback")
             )
         self._geo_evidence.setText(" · ".join(stages))
-        permission = tr("TX enable requested") if record.tx_requested else tr("TX permission inactive")
-        output = (
-            self._manual_geo_output_text(record.tx_enabled)
-            if record.tx_state_valid
-            else tr("BUC TX readback unavailable")
-        )
-        self._geo_tx_state.setText(f"{permission} · {output}")
         if not self._manual_geo_dirty and not pending:
             self._load_manual_geo_inputs(config)
-
-    @staticmethod
-    def _manual_geo_output_text(enabled: bool) -> str:
-        return tr("BUC reports TX enabled") if enabled else tr("BUC reports TX disabled")
 
     def _frequency_input(self) -> QDoubleSpinBox:
         field = QDoubleSpinBox()
@@ -614,55 +606,110 @@ class CustomerRfControlView(QWidget):
         )
         set_semantic_property(self._service_state, "online", service_ready)
 
-        manual_geo_device = (
-            service_state.hardware_type == "ufd45" and service_state.customer_service_supported
-        )
-        self._subtitle.setText(tr("Manual controls become available after device readback confirms manual mode."))
+        service_supported = service_state.customer_service_supported
+        manual_geo_device = service_state.hardware_type == "ufd45" and service_supported
         self._manual_geo_band.setVisible(manual_geo_device)
-        for band in self._legacy_rf_bands:
-            band.setVisible(not manual_geo_device)
-            band.setEnabled(not manual_geo_device)
+        self._legacy_rf_form.setVisible(not manual_geo_device)
 
-        op = snapshot.operation
-        mode_valid = op.control_mode.availability == Availability.VALID and op.control_mode.value is not None
-        actual_mode = op.control_mode.value if mode_valid else ControlMode.UNKNOWN
+        reported_mode = snapshot.operation.control_mode
+        operation_ready = service_ready and self._controller.pending is None and self._controller.transaction_available
+        reported_manual = reported_mode.availability == Availability.VALID and reported_mode.value == ControlMode.MANUAL
+        self._readback_expiry.stop()
+        self._refresh_array_controls(service_state, operation_ready)
+        self._refresh_beam_controls(snapshot, service_state, operation_ready)
+
+        if manual_geo_device:
+            if not service_state.rf_controls_ready:
+                self._watch_mode_expiry(reported_mode)
+            manual_source = reported_manual and not service_state.rf_controls_ready
+            self._refresh_manual_geo(
+                service_state.manual_geo_control_ready,
+                apply_allowed=manual_source or service_state.manual_geo_direct_apply_ready,
+            )
+        else:
+            self._refresh_legacy_rf(
+                snapshot, operation_ready and service_state.rf_control_ready, reported_manual, service_state.rf_controls_ready,
+            )
+
+    def _watch_mode_expiry(self, value: ProductValue) -> None:
+        received = value.received_monotonic_s
+        if value.availability == Availability.VALID and received is not None:
+            self._watch_readback_expiry(received + PRODUCT_FAST_STATE_STALE_SECONDS)
+
+    def _watch_readback_expiry(self, deadline: Optional[float]) -> None:
+        if not self._view_active or deadline is None:
+            return
+        remaining = ceil((deadline - time.monotonic()) * 1000)
+        scheduled = self._readback_expiry.remainingTime()
+        if remaining > 0 and (scheduled < 0 or remaining < scheduled):
+            self._readback_expiry.start(remaining)
+
+    def _refresh_array_controls(self, service: CustomerServiceState, operation_ready: bool) -> None:
+        record = self._store.rf_actuation_record
+        if record is not None:
+            self._watch_readback_expiry(self._store.rf_actuation_expiry_monotonic_s)
+        for role, (switch, ready) in enumerate(zip(
+            self._array_switches, (service.rx_array_switch_ready, service.tx_array_switch_ready),
+        )):
+            bit = 1 << role
+            known = ready and record is not None and bool(record.array_valid_mask & bit)
+            enabled = known and bool(record.array_enabled_mask & bit)
+            description = ""
+            if not known:
+                description = (
+                    tr("Not supported") if service.customer_service_ready and not ready
+                    else tr("Device readback unavailable")
+                )
+            switch.setChecked(enabled)
+            switch.setText("●" if known else "")
+            switch.setAccessibleDescription(description)
+            switch.setEnabled(operation_ready and known)
+
+    def _request_array_switch(self, role: int, enabled: bool) -> None:
+        # Repaint from the device before dispatch, including freshness and lease checks.
+        self.refresh()
+        switch = self._array_switches[role]
+        if switch.isEnabled() and switch.isChecked() != enabled:
+            self._controller.request_array_enabled(role, enabled)
+
+    def _refresh_beam_controls(
+        self, snapshot: ProductSnapshot, service: CustomerServiceState, operation_ready: bool,
+    ) -> None:
+        reported_mode = snapshot.operation.control_mode
+        ufd45 = service.hardware_type == "ufd45"
+        self._beam_theta.setMinimum(-70.0 if ufd45 else 0.0)
+        self._beam_phi.setMinimum(-360.0 if ufd45 else 0.0)
+        mode_supported = service.rf_controls_ready or not ufd45
+        actual_mode = reported_mode.value if reported_mode.availability == Availability.VALID and mode_supported else None
         mode_known = actual_mode in (ControlMode.AUTO, ControlMode.MANUAL)
-        clear_mode_selection = manual_geo_device and not mode_known
-        if clear_mode_selection:
-            self._mode_group.setExclusive(False)
+        self._mode_group.setExclusive(False)
         with QSignalBlocker(self._auto_btn), QSignalBlocker(self._manual_btn):
             self._auto_btn.setChecked(actual_mode == ControlMode.AUTO)
             self._manual_btn.setChecked(actual_mode == ControlMode.MANUAL)
-        if clear_mode_selection:
-            self._mode_group.setExclusive(True)
-        mode_text = {
+        self._mode_group.setExclusive(True)
+        self._mode_readback.setText({
             ControlMode.AUTO: tr("Device readback: automatic"),
             ControlMode.MANUAL: tr("Device readback: manual"),
-        }.get(actual_mode, tr("Device readback unavailable"))
-        self._mode_readback.setText(mode_text)
+        }.get(actual_mode, tr("Device readback unavailable")))
+        self._auto_btn.setEnabled(operation_ready and mode_known and actual_mode != ControlMode.AUTO)
+        self._manual_btn.setEnabled(operation_ready and mode_known and actual_mode != ControlMode.MANUAL)
+        if mode_supported:
+            self._watch_mode_expiry(reported_mode)
+        roles = (service.manual_rx_beam_ready, service.manual_tx_beam_ready)
+        for role, available in enumerate(roles):
+            self._beam_role.model().item(role).setEnabled(available)
+        index = self._beam_role.currentIndex()
+        if index >= 0 and not roles[index] and any(roles):
+            with QSignalBlocker(self._beam_role):
+                self._beam_role.setCurrentIndex(0 if roles[0] else 1)
+            index = self._beam_role.currentIndex()
+        editable = operation_ready and actual_mode == ControlMode.MANUAL and index >= 0 and roles[index]
+        for widget in (self._beam_role, self._beam_theta, self._beam_phi, self._beam_apply):
+            widget.setEnabled(editable)
 
-        pending = self._controller.pending is not None
-        transaction_available = self._controller.transaction_available
-        mode_controls = (
-            service_ready and mode_valid and not pending and transaction_available
-        )
-        manual_confirmed = mode_valid and actual_mode == ControlMode.MANUAL
-
-        self._mode_expiry.stop()
-        if manual_geo_device:
-            available = service_state.manual_geo_control_ready
-            mode_controls = mode_controls and available and mode_known
-            self._auto_btn.setEnabled(mode_controls and actual_mode != ControlMode.AUTO)
-            self._manual_btn.setEnabled(mode_controls and actual_mode != ControlMode.MANUAL)
-            received = op.control_mode.received_monotonic_s
-            if available and mode_known and self._view_active and received is not None:
-                remaining_s = received + PRODUCT_FAST_STATE_STALE_SECONDS - time.monotonic()
-                self._mode_expiry.start(max(1, ceil(remaining_s * 1000)))
-            self._refresh_manual_geo(available, manual_confirmed)
-            return
-
-        self._auto_btn.setEnabled(mode_controls)
-        self._manual_btn.setEnabled(mode_controls)
+    def _refresh_legacy_rf(
+        self, snapshot: ProductSnapshot, operation_ready: bool, manual_confirmed: bool, direct_apply: bool,
+    ) -> None:
         caps = snapshot.rf_capabilities
         cap_values_valid = all(
             value.availability == Availability.VALID and value.value is not None
@@ -684,36 +731,12 @@ class CustomerRfControlView(QWidget):
             self._set_polarization_mask(int(caps.polarization_mask.value))
         if not independent_polarization_supported:
             self._range_hint.setText(self._rf_control_unavailable_reason(caps))
-        can_edit_rf = (
-            service_state.rf_control_ready
-            and manual_confirmed
-            and cap_values_valid
-            and not pending
-            and transaction_available
-        )
+        can_edit_rf = operation_ready and (manual_confirmed or direct_apply) and cap_values_valid
         for widget in (self._rx_freq, self._tx_freq, self._rx_polar, self._tx_polar, self._apply_rf_btn):
             widget.setEnabled(can_edit_rf)
 
-        can_tx = (
-            service_state.rf_control_ready
-            and manual_confirmed
-            and caps.tx_control.availability == Availability.VALID
-            and bool(caps.tx_control.value)
-            and not pending
-            and transaction_available
-        )
-        self._tx_enable.setEnabled(can_tx)
-        if op.tx_enabled.value is not None:
-            with QSignalBlocker(self._tx_enable):
-                self._tx_enable.setChecked(bool(op.tx_enabled.value))
-            self._tx_readback.setText(
-                tr("Device readback: enabled") if op.tx_enabled.value else tr("Device readback: disabled")
-            )
-        else:
-            self._tx_readback.setText(tr("Device readback unavailable"))
-
         self._refresh_rf_readback(snapshot)
-        if not self._rf_dirty and not pending:
+        if not self._rf_dirty and self._controller.pending is None:
             self._load_rf_inputs(snapshot)
 
     def activate_view(self) -> None:
@@ -728,7 +751,7 @@ class CustomerRfControlView(QWidget):
         """Stop high-frequency Store-driven presentation while hidden."""
 
         self._view_active = False
-        self._mode_expiry.stop()
+        self._readback_expiry.stop()
 
     @staticmethod
     def _rf_control_unavailable_reason(caps) -> str:
@@ -828,6 +851,17 @@ class CustomerRfControlView(QWidget):
             return
         self._controller.request_control_mode(target)
 
+    @Slot(int)
+    def _on_beam_role_changed(self, _index: int) -> None:
+        self.refresh()
+
+    @Slot()
+    def _request_beam(self) -> None:
+        if self._beam_apply.isEnabled():
+            self._controller.request_manual_beam(
+                int(self._beam_role.currentData()), self._beam_theta.value(), self._beam_phi.value(),
+            )
+
     def _request_rf(self) -> None:
         if self._controller.pending is not None:
             return
@@ -837,34 +871,6 @@ class CustomerRfControlView(QWidget):
             int(self._rx_polar.currentData()),
             int(self._tx_polar.currentData()),
         )
-
-    def _request_tx(self, checked: bool) -> None:
-        actual = bool(self._last_snapshot.operation.tx_enabled.value)
-        if checked == actual:
-            return
-        confirmed_scope = self._live.session_core().device_scope()
-        if checked and not self._confirm_tx_enable():
-            with QSignalBlocker(self._tx_enable):
-                self._tx_enable.setChecked(actual)
-            return
-        accepted = self._controller.request_tx_enable(
-            checked,
-            confirmed_scope=confirmed_scope,
-        )
-        if not accepted:
-            current = self._store.snapshot().operation.tx_enabled.value
-            with QSignalBlocker(self._tx_enable):
-                self._tx_enable.setChecked(bool(current))
-            self.refresh()
-
-    def _confirm_tx_enable(self) -> bool:
-        return QMessageBox.warning(
-            self,
-            tr("Enable transmit output"),
-            tr("Confirm that the RF path and test environment are ready before enabling transmit output."),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        ) == QMessageBox.StandardButton.Yes
 
     def _on_control_status(
         self,
@@ -888,15 +894,16 @@ class CustomerRfControlView(QWidget):
             ProductControlStatus.SESSION_CHANGED: tr_source("Operation cancelled because the device session changed"),
         }
         source = messages[status]
-        manual_tx_applied = status == ProductControlStatus.APPLIED and "tx_enabled" in values
-        detail = (
-            self._manual_geo_output_text(values["tx_enabled"])
-            if manual_tx_applied else tr(source, **values)
-        )
+        if status == ProductControlStatus.APPLIED and values.get("command_sent"):
+            detail = tr("Command written to array")
+        else:
+            detail = tr(source, **values)
         self._transaction_state.setText(detail)
-        if status == ProductControlStatus.APPLIED and not manual_tx_applied:
-            self._rf_dirty = False
-            self._manual_geo_dirty = False
+        if status == ProductControlStatus.APPLIED:
+            if values.get("operation") == ServiceControlOp.APPLY_RF:
+                self._rf_dirty = False
+            elif values.get("operation") == ServiceControlOp.APPLY_MANUAL_GEO:
+                self._manual_geo_dirty = False
         ok = status == ProductControlStatus.APPLIED
         pending = status in {
             ProductControlStatus.WAITING_RESPONSE,
@@ -916,8 +923,9 @@ class CustomerRfControlView(QWidget):
         pal = S.palette(theme)
         self.setStyleSheet(
             f"CustomerRfControlView {{ background: {pal['bg']}; color: {pal['text']}; }}"
+            "#customerRfSettings { background: transparent; }"
             f"#customerPageTitle {{ color: {pal['text']}; font-size: 20px; font-weight: 650; }}"
-            f"#customerPageSubtitle, #customerRangeHint {{ color: {pal['text_2']}; }}"
+            f"#customerRangeHint {{ color: {pal['text_2']}; }}"
             f"#customerControlBand {{ background: {pal['panel']}; border-top: 1px solid {pal['border']}; "
             f"border-bottom: 1px solid {pal['border']}; }}"
             f"#customerControlTitle {{ color: {pal['text']}; font-weight: 600; }}"
@@ -926,6 +934,15 @@ class CustomerRfControlView(QWidget):
             f"#customerServiceState[online='true'] {{ color: {pal['ok']}; }}"
             f"#customerSegment:checked {{ color: {pal['selected_text']}; border-color: {pal['selected_border']}; "
             f"background: {pal['selected_bg']}; }}"
+            f"#customerArraySwitch {{ background-color: {pal['card_2']}; color: {pal['text_2']}; "
+            f"border: 1px solid {pal['border_2']}; border-radius: 14px; "
+            "text-align: left; padding: 0 5px; font-size: 16px; }"
+            f"#customerArraySwitch:checked {{ background-color: {pal['accent']}; color: {pal['accent_ink']}; "
+            f"border-color: {pal['accent']}; text-align: right; }}"
+            f"#customerArraySwitch:disabled {{ border-color: {pal['border']}; }}"
+            f"#customerArraySwitch:checked:disabled {{ background-color: {pal['selected_bg']}; "
+            f"color: {pal['selected_text']}; }}"
+            f"#customerArraySwitch:focus {{ border: 2px solid {pal['focus']}; }}"
             f"#customerTransactionState {{ color: {pal['text_2']}; padding: 7px 0; }}"
             f"#customerTransactionState[result='ok'] {{ color: {pal['ok']}; }}"
             f"#customerTransactionState[result='error'] {{ color: {pal['err']}; }}"
@@ -933,17 +950,26 @@ class CustomerRfControlView(QWidget):
 
     def retranslate_ui(self) -> None:
         self._title.setText(tr("RF control"))
-        self._mode_title.setText(tr("Tracking mode"))
-        self._auto_btn.setText(tr("Automatic"))
-        self._manual_btn.setText(tr("Manual"))
-        self._rf_title.setText(tr("Frequency and polarization"))
+        self._parameter_title.setText(tr("Pointing parameters"))
+        self._array_title.setText(tr("Array switches"))
+        self._mode_title.setText(tr("Beam pointing"))
+        self._auto_btn.setText(tr("Automatic mode"))
+        self._manual_btn.setText(tr("Manual mode"))
+        self._array_roles[0].setText(tr("RX array"))
+        self._array_roles[1].setText(tr("TX array"))
+        for switch, label in zip(self._array_switches, self._array_roles):
+            switch.setAccessibleName(label.text())
+        self._beam_array_label.setText(tr("Array"))
+        self._theta_label.setText(tr("Off-axis angle"))
+        self._phi_label.setText(tr("Azimuth"))
+        self._beam_role.setItemText(0, tr("RX array"))
+        self._beam_role.setItemText(1, tr("TX array"))
+        self._beam_apply.setText(tr("Apply beam pointing"))
         self._rx_freq_label.setText(tr("RX frequency"))
         self._tx_freq_label.setText(tr("TX frequency"))
         self._rx_pol_label.setText(tr("RX polarization"))
         self._tx_pol_label.setText(tr("TX polarization"))
         self._apply_rf_btn.setText(tr("Apply RF settings"))
-        self._tx_title.setText(tr("Transmit output"))
-        self._tx_enable.setText(tr("Transmit enabled"))
         for combo in (self._rx_polar, self._tx_polar):
             current = combo.currentData()
             for index, source in enumerate(("Vertical", "Horizontal", "Left circular", "Right circular")):

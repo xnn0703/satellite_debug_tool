@@ -168,6 +168,7 @@ class DirectMotionPlatformController:
         duration_ms: int,
         action: str = "move",
         timeout_ms: Optional[int] = None,
+        start_guard: Callable[[], None] | None = None,
     ) -> MotionActionResult:
         if duration_ms < self._config.minimum_duration_ms:
             raise MotionPlatformError("motion duration is shorter than the configured minimum")
@@ -180,6 +181,7 @@ class DirectMotionPlatformController:
             target_pulses=targets.pulses,
             duration_ms=int(duration_ms),
             timeout_ms=int(timeout_ms or max(self._config.action_timeout_ms, duration_ms + 3000)),
+            start_guard=start_guard,
         )
 
     def recover_to_center(self, *, duration_ms: int = 3000) -> MotionActionResult:
@@ -384,10 +386,13 @@ class DirectMotionPlatformController:
         target_pulses: tuple[int, ...],
         duration_ms: int,
         timeout_ms: int,
+        start_guard: Callable[[], None] | None,
     ) -> MotionActionResult:
-        started = self._clock_ns()
         with self._condition:
             self._require_ready_locked()
+            if start_guard is not None:
+                start_guard()
+            started = self._clock_ns()
             generation = self._snapshot.generation
             self._action_generation = generation
             self._snapshot = replace(
@@ -396,15 +401,17 @@ class DirectMotionPlatformController:
                 target_pulses=target_pulses,
                 details=f"{action} command sent",
             )
-        self._send_frame(MotionCommandEvent(
-            action=action,
-            raw_command=frame,
-            target_pose=target_pose,
-            target_pulses=target_pulses,
-            duration_ms=duration_ms,
-            monotonic_ns=started,
-            generation=generation,
-        ))
+            event = MotionCommandEvent(
+                action=action,
+                raw_command=frame,
+                target_pose=target_pose,
+                target_pulses=target_pulses,
+                duration_ms=duration_ms,
+                monotonic_ns=started,
+                generation=generation,
+            )
+            self._send_datagram(self._socket, event)
+        self._publish_sent_event(event)
         return self._wait_for_settlement(action, started, generation, target_pose, target_pulses, timeout_ms)
 
     def _wait_for_settlement(
@@ -549,6 +556,10 @@ class DirectMotionPlatformController:
     def _send_frame(self, event: MotionCommandEvent) -> None:
         with self._condition:
             transport = self._socket
+        self._send_datagram(transport, event)
+        self._publish_sent_event(event)
+
+    def _send_datagram(self, transport: DatagramTransport | None, event: MotionCommandEvent) -> None:
         if transport is None:
             raise MotionPlatformError("motion platform is offline")
         try:
@@ -559,7 +570,6 @@ class DirectMotionPlatformController:
             raise MotionPlatformError(f"command send failed: {exc}") from exc
         if size != len(event.raw_command):
             raise MotionPlatformError("controller datagram was not sent completely")
-        self._publish_sent_event(event)
 
     def _publish_sent_event(self, event: MotionCommandEvent) -> None:
         if self._recorder is not None:

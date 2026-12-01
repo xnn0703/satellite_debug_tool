@@ -748,9 +748,10 @@ def test_ufd45_receiver_signal_wire_history_and_playback_quality(qapplication_se
         decode_service_receiver_signal(struct.pack("<BIIBBHf", 1, 100, 1, metric.DEMOD_POWER, quality.VALID, 0xFFFF, 1.0))
 
 
-def test_ufd45_link_reports_a_modem_target_independently_of_catalog(qapplication_session):
+@pytest.mark.parametrize("service_protocol", (9, 10, 11))
+def test_ufd45_link_reports_a_modem_target_independently_of_catalog(qapplication_session, service_protocol):
     store = ProductServiceStore()
-    store.feed(ServiceIdentity(1, 10, 0x11, "UFD45", "", "", "", 9), received_monotonic=1)
+    store.feed(ServiceIdentity(1, 10, 0x11, "UFD45", "", "", "", service_protocol), received_monotonic=1)
     link = ServiceLinkDetail(1, 30, (1 << 17) | 0x28, False, 0, 0, 2, 0, 46275, "")
     assert store.feed(link, received_monotonic=1)
     assert store.snapshot(now_monotonic=1).operation.satellite_id.value == 46275
@@ -758,3 +759,48 @@ def test_ufd45_link_reports_a_modem_target_independently_of_catalog(qapplication
     assert store.snapshot(now_monotonic=5).operation.satellite_target_source.availability is Availability.STALE
     assert store.feed(ServiceLinkDetail(1, 31, 0x18, False, 0, 0, 1, 11, 0, ""), received_monotonic=5)
     assert store.snapshot(now_monotonic=5).operation.satellite_target_source.value is None
+
+
+def test_ufd45_beam_command_trail_rolls_over_device_ticks_and_clears_when_stale(qapplication_session, monkeypatch):
+    from satellite_debug_tool.core.product import service_store
+
+    store = ProductServiceStore()
+    now = 100.0
+    monkeypatch.setattr(service_store.time, "monotonic", lambda: now)
+    store.feed(ServiceIdentity(1, 100, 0x17, "UFD45", "", "", "", 9))
+
+    def report(timestamp, az):
+        return store.feed(ServiceFastState(
+            1, timestamp, 0x600, 0, 0, False, 0, 0, False,
+            0.0, 0.0, 0.0, az, 25.0, 0.0,
+        ))
+
+    start_ms = 0xFFFFFF00
+    for i in range(12):
+        now += 0.5
+        assert report((start_ms + i * 500) & 0xFFFFFFFF, float(i))
+    # The first point is older than the 5 s trail window.
+    assert store.beam_trail() == tuple((float(i), 25.0) for i in range(1, 12))
+    now += 1.1
+    assert not store.beam_trail()
+    # Resume with a fresh pair and no line crossing the host receive gap.
+    assert report((start_ms + 12 * 500) & 0xFFFFFFFF, 12.0)
+    assert store.beam_trail() == ((12.0, 25.0),)
+
+
+def test_rf_actuation_wire_and_stale_owner_completion() -> None:
+    payload = bytes.fromhex("01 e8030000 03 01 44332211 08 00")
+    report = _decode(CmdType.SERVICE_RF_ACTUATION, payload)
+    assert report == protocol.ServiceRfActuation(1000, 3, 1, 0x11223344, 8, 0)
+
+    store = ProductServiceStore(enforce_stale=False)
+    assert store.feed(report)
+    assert not store.feed(protocol.ServiceRfActuation(999, 3, 3, 2, 7, 0))
+    assert store.rf_actuation_record == report
+    store.begin_telemetry_epoch()
+    assert store.rf_actuation_record is None
+
+    with pytest.raises(CodecError):
+        protocol.decode_service_rf_actuation(bytes.fromhex("01 e8030000 01 02 44332211 08 00"))
+    with pytest.raises(CodecError):
+        protocol.decode_service_rf_actuation(bytes.fromhex("01 e8030000 03 01 00000000 08 00"))

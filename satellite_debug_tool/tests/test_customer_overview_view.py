@@ -396,13 +396,10 @@ def test_product_identity_loads_model_without_profile_ready(app) -> None:
         def try_load_device_model(self, hw_type: str) -> None:
             self.loaded.append(hw_type)
 
-        def update_attitude(self, *_args) -> None:
+        def update_attitude(self, *_args, **_kwargs) -> None:
             pass
 
         def update_pointing(self, *_args) -> None:
-            pass
-
-        def set_attitude_unavailable(self) -> None:
             pass
 
     live = _LiveDouble()
@@ -611,8 +608,11 @@ def test_unknown_attitude_uses_unavailable_state(app) -> None:
         def __init__(self) -> None:
             self.unavailable = False
 
-        def set_attitude_unavailable(self) -> None:
-            self.unavailable = True
+        def update_attitude(self, roll, pitch, yaw, *_channels, **_kwargs) -> None:
+            self.unavailable = roll is None and pitch is None and yaw is None
+
+        def update_pointing(self, *_args) -> None:
+            pass
 
         def try_load_device_model(self, _hw_type: str) -> None:
             pass
@@ -625,6 +625,60 @@ def test_unknown_attitude_uses_unavailable_state(app) -> None:
     view.refresh()
 
     assert attitude.unavailable
+
+
+def test_ufd45_overview_keeps_roll_pitch_and_position_without_yaw(app) -> None:
+    live = _LiveDouble()
+    live.products.feed(ServiceIdentity(1, 100, 0x17, "UFD45", "UFD45-0001", "0.0.20", "", 9))
+    live.products.feed(
+        ServiceFastState(1, 100, 0xD8, 1, 0, False, 2, 2, False, 0.2, -1.2, 0.0, 0.0, 0.0, 0.0)
+    )
+    live.products.feed(
+        ServiceSlowState(1, 100, 0x07, 31.864481, 118.820418, 8.96, 0.0, 0.0, 0, 0, False)
+    )
+    view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=True)
+    assert view._attitude is not None
+
+    view.refresh()
+
+    assert view._attitude._roll_val_lbl.text() == "0.2°"
+    assert view._attitude._pitch_val_lbl.text() == "-1.2°"
+    assert view._attitude._yaw_val_lbl.text() == "—"
+    assert view._attitude._body.visible()
+    assert not view._attitude._nose_arrow.visible()
+    assert not view._attitude._axes["x"].visible()
+    assert not view._attitude._axes["y"].visible()
+    assert view._attitude._body_rot is None
+    assert not view._attitude._tilt_preview_lbl.isHidden()
+    assert "118.820418 °" in view._data_values["longitude"].text()
+    assert "31.864481 °" in view._data_values["latitude"].text()
+    assert "8.96 m" in view._data_values["altitude"].text()
+
+    live.products.feed(
+        ServiceFastState(1, 200, 0x1D8, 1, 0, False, 3, 2, False, 0.2, -1.2, 144.2, 0.0, 0.0, 0.0)
+    )
+    live.products.feed(
+        ServiceSlowState(1, 200, 0x00, 31.864481, 118.820418, 8.96, 0.0, 0.0, 0, 0, False)
+    )
+    view.refresh()
+
+    assert view._attitude._yaw_val_lbl.text() == "144.2°"
+    assert view._attitude._body.visible()
+    assert view._attitude._axes["x"].visible()
+    assert view._attitude._axes["y"].visible()
+    assert view._attitude._body_rot is not None
+    assert view._attitude._tilt_preview_lbl.isHidden()
+    assert "118.820418" not in view._data_values["longitude"].text()
+
+    live.products.feed(
+        ServiceFastState(1, 300, 0x18, 1, 0, False, 2, 2, False, 0.2, -1.2, 0.0, 0.0, 0.0, 0.0)
+    )
+    view.refresh()
+
+    assert not view._attitude._body.visible()
+    assert view._attitude._roll_val_lbl.text() == "—"
+    assert view._attitude._pitch_val_lbl.text() == "—"
+    assert view._attitude._tilt_preview_lbl.isHidden()
 
 
 def test_customer_overview_renders_link_detail_and_satellite_modes(app) -> None:
@@ -815,5 +869,105 @@ def test_ufd45_signal_switches_quantity_and_invalid_states_clear_value(app):
             assert view._snr_readout.quality.text() == label
             assert "-71.50" not in view._snr_readout.value.text()
             assert "0.00 dBm" not in view._snr_readout.value.text()
+    finally:
+        view.deleteLater()
+
+
+@pytest.mark.parametrize("service_protocol", (10, 11))
+def test_ufd45_overview_accumulates_3d_commands_and_displays_mode(app, service_protocol):
+    live = _LiveDouble()
+    live.products.feed(ServiceIdentity(1, 100, 0x17, "UFD45", "", "0.0.24", "", service_protocol))
+    view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=True)
+    attitude = view._attitude
+    assert attitude is not None
+
+    def report(timestamp, az, off_axis, *, mask=0x6C1, manual=False):
+        return live.products.feed(ServiceFastState(
+            1, timestamp, mask, int(manual), 0, False, 2, 0, False,
+            0.0, 0.0, 0.0, az, off_axis, 0.0,
+        ))
+
+    try:
+        assert report(100, 180.0, 30.0)
+        assert report(200, 180.0, 30.0)
+        assert report(300, -90.0, -30.0)
+        assert not report(250, 94.0, 50.0)
+        view.refresh()
+        assert len(attitude._trail_line.pos) == 2
+        assert attitude._body_rot is None
+        # KuDP φ=180° 指向面板前方，φ=-90° 配合负离轴角指向右方。模型坐标 +Y 指向左方。
+        front, right = attitude._trail_line.pos / 4.0
+        assert front == pytest.approx((0.5, 0.0, 0.8660254), abs=1e-6)
+        assert right == pytest.approx((0.0, -0.5, 0.8660254), abs=1e-6)
+        assert attitude._ant_line.pos[-1] == pytest.approx(attitude._trail_line.pos[-1])
+        assert not attitude._command_trail_lbl.isHidden()
+        assert view._beam_polar.has_beam()
+        assert view._beam_legend.isHidden()
+        assert view._beam_polar._azimuth_deg == 90.0
+        assert view._beam_polar._off_axis_deg == 30.0
+        assert view._beam_values["beam_el"].value.text().startswith("-30.00")
+        mode_label = "Tracking mode" if service_protocol == 11 else "GEO parameter source"
+        auto_label = "Automatic" if service_protocol == 11 else "Baseband"
+        assert tr(mode_label) in view._status_values["mode"].text()
+        assert tr(auto_label) in view._status_values["mode"].text()
+        trail = attitude._trail_line.pos.copy()
+        view.refresh()
+        assert attitude._trail_line.pos == pytest.approx(trail)
+
+        assert report(400, 1.0, 30.0, mask=0x0C1, manual=True)
+        view.refresh()
+        assert not view._beam_polar.has_beam()
+        assert len(attitude._trail_line.pos) == 0
+        assert len(attitude._ant_line.pos) == 0
+        assert attitude._command_trail_lbl.isHidden()
+        manual_label = "Manual" if service_protocol == 11 else "Manual parameters"
+        assert tr(manual_label) in view._status_values["mode"].text()
+
+        assert report(500, 90.0, 22.0, manual=True)
+        view.refresh()
+        assert view._beam_polar.has_beam()
+        assert len(attitude._trail_line.pos) == 0
+        assert len(attitude._ant_line.pos) == 2
+        assert report(1800, 200.0, 30.0)
+        view.refresh()
+        assert len(attitude._trail_line.pos) == 0
+        live.products.begin_telemetry_epoch()
+        view.refresh()
+        assert not view._beam_polar.has_beam()
+        assert len(attitude._ant_line.pos) == 0
+    finally:
+        view.deleteLater()
+
+
+def test_ufd45_unlocked_dvb_advances_report_time_without_plotting_sentinel(app):
+    import math
+
+    from satellite_debug_tool.core.protocol import ReceiverSignalMetric, ReceiverSignalQuality, ServiceReceiverSignal
+
+    live = _LiveDouble()
+    live.products.feed(ServiceIdentity(1, 100, 0x17, "UFD45", "", "0.0.22", "", 9))
+    view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=False)
+    quality = ReceiverSignalQuality
+
+    def report(timestamp, state, raw, age):
+        live.products.feed(ServiceReceiverSignal(1, timestamp, 1, ReceiverSignalMetric.DVB_CNR, state, age, raw))
+        view.refresh()
+
+    try:
+        report(25000, quality.UNLOCKED, -10.0, 0xffff)
+        assert view._snr_readout.value.text() == "—"
+        assert view._snr_readout.quality.text() == tr("Signal unlocked")
+        assert view._snr_plot.viewRange()[0] == pytest.approx((0.0, 25.0))
+        assert view._snr_curve.yData is None or not view._snr_curve.yData.size
+
+        report(26000, quality.VALID, 12.0, 100)
+        report(27000, quality.UNLOCKED, -10.0, 0xffff)
+        report(28000, quality.UNLOCKED, -10.0, 0xffff)
+        assert view._snr_plot.viewRange()[0] == pytest.approx((0.0, 28.0))
+        assert math.isnan(view._snr_curve.yData[-1])
+
+        report(329000, quality.UNLOCKED, -10.0, 0xffff)
+        assert view._snr_plot.viewRange()[0] == pytest.approx((29.0, 329.0))
+        assert view._snr_curve.yData is None or not view._snr_curve.yData.size
     finally:
         view.deleteLater()

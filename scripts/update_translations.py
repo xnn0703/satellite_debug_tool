@@ -25,6 +25,8 @@ QM_PATH = TS_PATH.with_suffix(".qm")
 SOURCE_PATHS = [
     ROOT / "satellite_debug_tool" / "main.py",
     ROOT / "satellite_debug_tool" / "ui",
+    ROOT / "satellite_debug_tool" / "core" / "orbit_catalog.py",
+    ROOT / "satellite_debug_tool" / "core" / "orbit_credentials.py",
 ]
 PLACEHOLDER_RE = re.compile(r"\{[^{}]+\}|%n|%\d+")
 CJK_RE = re.compile(r"[\u3400-\u9fff]")

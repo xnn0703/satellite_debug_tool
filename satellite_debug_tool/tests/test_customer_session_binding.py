@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import struct
+import time
+
+import pytest
+
 from satellite_debug_tool.core.comm import EndpointDatagram, UdpEndpointBroker
 from satellite_debug_tool.core.config import Settings
 from satellite_debug_tool.core.customer.device_directory import CustomerDeviceDirectory
@@ -10,7 +15,7 @@ from satellite_debug_tool.core.customer.session_binding import (
 )
 from satellite_debug_tool.core.external_power_monitor import ExternalPowerSample
 from satellite_debug_tool.core.production.power_supply import PowerIdentity
-from satellite_debug_tool.core.protocol import CmdType, build_frame
+from satellite_debug_tool.core.protocol import CmdType, DataReport, OrbitOperation, build_frame
 from satellite_debug_tool.core.session import (
     EndpointSessionDirectory,
     SessionOperationClass,
@@ -18,14 +23,16 @@ from satellite_debug_tool.core.session import (
 from satellite_debug_tool.ui.customer_session_bundle import (
     CustomerEndpointSessionBundleFactory,
 )
+from satellite_debug_tool.ui.customer_overview_view import CustomerOverviewView
+from satellite_debug_tool.ui.live_view import LiveView
 
 
 ENDPOINT = ("192.168.1.13", 4004)
 
 
-def _meta(serial_number: str) -> bytes:
+def _meta(serial_number: str, *, model: str = "afd01c", firmware: str = "0.0.130") -> bytes:
     payload = bytes([2])
-    for value in ("0.0.130", "afd01c", serial_number):
+    for value in (firmware, model, serial_number):
         encoded = value.encode("utf-8")
         payload += bytes([len(encoded)]) + encoded
     return build_frame(CmdType.META_INFO, payload)
@@ -119,6 +126,73 @@ def test_customer_detach_keeps_production_transport_but_binding_is_disconnected(
     assert production_transport.release()
     devices.shutdown()
     broker.stop_broker()
+
+
+@pytest.mark.parametrize("already_online", [False, True])
+def test_orbit_discovery_survives_online_attachment_and_device_restart(
+    tmp_path, monkeypatch, qapplication_session, already_online
+) -> None:
+    broker, sessions, devices, binding, sent = _make(tmp_path, monkeypatch)
+    runtime = sessions.runtime(ENDPOINT)
+    shared_transport = runtime.acquire_transport("other-consumer")
+    settings = Settings()
+    live = LiveView(settings, customer_binding=binding, defer_presentation=True)
+    overview = CustomerOverviewView(live, settings, enable_3d=False)
+    started = time.monotonic()
+
+    def feed(frame: bytes, elapsed: float) -> None:
+        runtime.feed_datagram(
+            EndpointDatagram(
+                endpoint=ENDPOINT,
+                data=frame,
+                wall_time_ns=0,
+                monotonic_ns=int((started + elapsed) * 1_000_000_000),
+            )
+        )
+
+    def orbit_requests() -> list[int]:
+        return [
+            struct.unpack_from("<I", frame, 8)[0]
+            for _endpoint, frame in sent
+            if frame[3] == CmdType.ORBIT_REQUEST and frame[7] == OrbitOperation.CAPABILITIES
+        ]
+
+    def reply(request: int, elapsed: float) -> None:
+        payload = struct.pack(
+            "<BBBIIHIIHHf",
+            1, OrbitOperation.CAPABILITIES, 0, request,
+            7, 32, 8192, 86400, 5, 4096, 7.0,
+        )
+        feed(build_frame(CmdType.ORBIT_REPORT, payload), elapsed)
+
+    try:
+        if not already_online:
+            assert binding.attach()
+        feed(_meta("SN-ORBIT", model="ufd45", firmware="0.0.17_beta"), 0)
+        if already_online:
+            assert binding.attach()
+        qapplication_session.processEvents()
+        assert binding.device_online and overview._orbit_btn.isEnabled()
+        assert not live.orbit_store().available
+        (first_request,) = orbit_requests()
+        reply(first_request, 0.1)
+        assert live.orbit_store().available
+
+        for i, uptime in enumerate((600000, 1000, 1100, 1200)):
+            runtime.core.apply_records((DataReport(uptime, []),), received_monotonic=started + 0.2 + i * 0.1)
+        qapplication_session.processEvents()
+        assert binding.device_online and overview._orbit_btn.isEnabled()
+        assert not live.orbit_store().available
+        _, second_request = orbit_requests()
+        assert second_request != first_request
+        reply(second_request, 0.7)
+        assert live.orbit_store().available
+    finally:
+        overview.close()
+        live.deleteLater()
+        devices.shutdown()
+        shared_transport.release()
+        broker.stop_broker()
 
 
 def test_delete_then_readd_same_endpoint_replaces_bundle_runtime_and_core(

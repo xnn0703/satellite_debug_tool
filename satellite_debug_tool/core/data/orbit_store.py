@@ -1,4 +1,4 @@
-"""XESA01 Orbit/TLE protocol reports shared by the live popup and tests."""
+"""Orbit/TLE snapshots owned by the device session."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ from typing import Dict, Optional, Tuple
 from PySide6.QtCore import QObject, Signal
 
 from satellite_debug_tool.core.protocol import (
+    ORBIT_FEATURE_CATALOG_SYNC,
+    OrbitActiveTargetReport,
     OrbitCapabilitiesReport,
     OrbitCatalogEntry,
     OrbitCatalogReport,
@@ -15,6 +17,7 @@ from satellite_debug_tool.core.protocol import (
     OrbitCurrentSample,
     OrbitSkyReport,
     OrbitSkySample,
+    OrbitOperation,
     OrbitPassPage,
     OrbitPassSummary,
     OrbitPredictionAccepted,
@@ -37,6 +40,8 @@ class OrbitCatalogSnapshot:
     duplicate_records: int
     capacity_rejections: int
     entries: Tuple[OrbitCatalogEntry, ...]
+    complete: bool = False
+    request_id: int = 0
 
 
 @dataclass(frozen=True)
@@ -76,10 +81,16 @@ class OrbitStore(QObject):
         super().__init__(parent)
         self.capabilities: Optional[OrbitCapabilitiesReport] = None
         self.last_report: Optional[OrbitReportHeader] = None
+        self.active_target: Optional[OrbitActiveTargetReport] = None
         self._catalog_generation = 0
         self._catalog_total = 0
         self._catalog_pages: Dict[int, Tuple[OrbitCatalogEntry, ...]] = {}
         self._catalog_status: Optional[OrbitCatalogReport] = None
+        self._catalog_next: Optional[tuple[int, int]] = None
+        self._catalog_sync_generation = 0
+        self._catalog_sync_total = 0
+        self._catalog_sync_entries: list[OrbitCatalogEntry] = []
+        self._active_request = 0
         self._current_generation = 0
         self._current_total = 0
         self._current_pages: Dict[int, Tuple[OrbitCurrentSample, ...]] = {}
@@ -98,11 +109,67 @@ class OrbitStore(QObject):
     def available(self) -> bool:
         return self.capabilities is not None and self.capabilities.status == OrbitStatus.OK
 
+    @property
+    def catalog_sync_supported(self) -> bool:
+        return bool(self.available and self.capabilities and
+                    self.capabilities.feature_flags & ORBIT_FEATURE_CATALOG_SYNC)
+
     @staticmethod
     def _generation_is_newer(candidate: int, current: int) -> bool:
         """Compare wrapping uint32 generations using the half-range rule."""
         delta = (candidate - current) & 0xFFFFFFFF
         return delta != 0 and delta < 0x80000000
+
+    def expect_catalog_page(self, request_id: int, page: int) -> None:
+        if page == 0:
+            self._catalog_sync_entries.clear()
+        self._catalog_next = request_id, page
+
+    def expect_active_target(self, request_id: int) -> None:
+        self._active_request = request_id
+
+    def cancel_catalog_queries(self) -> None:
+        self._catalog_next = None
+        self._catalog_sync_entries.clear()
+        self._active_request = 0
+        self.active_target = None
+
+    def _store_catalog_page(self, report: OrbitCatalogReport, page: int,
+                            entries: Tuple[OrbitCatalogEntry, ...]) -> bool:
+        if report.generation != self._catalog_generation:
+            if self._catalog_status is not None and not self._generation_is_newer(
+                report.generation, self._catalog_generation
+            ):
+                return False
+            self._catalog_generation = report.generation
+            self._catalog_pages.clear()
+            self._invalidate_prediction()
+            self._current_pages.clear()
+            self._invalidate_sky()
+        if report.operation == OrbitOperation.CATALOG_SYNC:
+            self._catalog_pages.clear()
+        self._catalog_total = report.total_entries
+        self._catalog_status = report
+        self._catalog_pages[page] = entries
+        return True
+
+    def _stage_catalog_sync(self, report: OrbitCatalogReport) -> bool:
+        if self._catalog_next != (report.request_id, report.page):
+            return False
+        self._catalog_next = None
+        if report.page == 0:
+            self._catalog_sync_generation = report.generation
+            self._catalog_sync_total = report.total_entries
+        elif (report.generation, report.total_entries) != (self._catalog_sync_generation, self._catalog_sync_total):
+            self._catalog_sync_entries.clear()
+            return True
+        self._catalog_sync_entries.extend(report.entries)
+        if len(self._catalog_sync_entries) == report.total_entries:
+            entries = tuple(self._catalog_sync_entries)
+            if len({entry.norad_id for entry in entries}) == len(entries):
+                self._store_catalog_page(report, 0, entries)
+            self._catalog_sync_entries.clear()
+        return True
 
     def feed(self, report: object) -> bool:
         if not isinstance(report, OrbitReportHeader):
@@ -113,21 +180,17 @@ class OrbitStore(QObject):
             self.capabilities = report
             if self.available != was_available:
                 self.capability_changed.emit(self.available)
+        elif isinstance(report, OrbitActiveTargetReport):
+            if self._active_request != report.request_id or not self._active_request:
+                return True
+            self._active_request = 0
+            self.active_target = report
         elif isinstance(report, OrbitCatalogReport):
-            if report.generation != self._catalog_generation:
-                if (
-                    self._catalog_status is not None
-                    and not self._generation_is_newer(report.generation, self._catalog_generation)
-                ):
+            if report.operation == OrbitOperation.CATALOG_SYNC:
+                if not self._stage_catalog_sync(report):
                     return True
-                self._catalog_generation = report.generation
-                self._catalog_pages.clear()
-                self._invalidate_prediction()
-                self._current_pages.clear()
-                self._invalidate_sky()
-            self._catalog_total = report.total_entries
-            self._catalog_status = report
-            self._catalog_pages[report.page] = report.entries
+            elif self.catalog_sync_supported or not self._store_catalog_page(report, report.page, report.entries):
+                return True
         elif isinstance(report, OrbitCurrentReport):
             if self._catalog_status is not None and report.generation != self._catalog_generation:
                 return True
@@ -194,6 +257,9 @@ class OrbitStore(QObject):
             duplicate_records=0 if status is None else status.duplicate_records,
             capacity_rejections=0 if status is None else status.capacity_rejections,
             entries=entries,
+            complete=status is not None and len(entries) == self._catalog_total and
+                     len({entry.norad_id for entry in entries}) == len(entries),
+            request_id=0 if status is None else status.request_id,
         )
 
     def current_samples(self) -> Tuple[OrbitCurrentSample, ...]:
@@ -353,9 +419,11 @@ class OrbitStore(QObject):
         self._sky_trails.clear()
 
     def clear(self) -> None:
+        self.cancel_catalog_queries()
         was_available = self.available
         self.capabilities = None
         self.last_report = None
+        self.active_target = None
         self._catalog_generation = 0
         self._catalog_total = 0
         self._catalog_pages.clear()

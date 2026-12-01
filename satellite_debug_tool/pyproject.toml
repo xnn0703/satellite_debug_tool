@@ -18,6 +18,7 @@ dependencies = [
     "tuf==7.0.1",
     "securesystemslib==1.6.0",
     "urllib3==2.8.0",
+    "keyring>=25.7,<26; sys_platform == 'darwin' or sys_platform == 'win32'",
 ]
 
 [tool.setuptools]
@@ -39,7 +40,7 @@ packages = [
 satellite_debug_tool = "."
 
 [tool.setuptools.package-data]
-"satellite_debug_tool" = ["build_identity.json"]
+"satellite_debug_tool" = ["build_identity.json", "resources/orbit_seed.tle"]
 "satellite_debug_tool.ui" = [
     "assets/map.html",
     "assets/leaflet/*",

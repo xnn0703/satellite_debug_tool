@@ -226,9 +226,11 @@ class _MetricValue(QWidget):
         self._unit = unit
         self.retranslate_ui()
 
-    def set_product_value(self, value: ProductValue, decimals: int = 2) -> None:
+    def set_product_value(
+        self, value: ProductValue, decimals: int = 2, *, missing_text: Optional[str] = None
+    ) -> None:
         if value.value is None:
-            text = _availability_placeholder(value)
+            text = _availability_placeholder(value) if missing_text is None else missing_text
         elif isinstance(value.value, bool):
             text = tr("On") if value.value else tr("Off")
         elif isinstance(value.value, float):
@@ -326,9 +328,6 @@ class CustomerOverviewView(QWidget):
         )
         if recording_state_signal is not None:
             recording_state_signal.connect(self._on_customer_recording_state_changed)
-        orbit_signal = getattr(self._live, "orbit_capability_changed", None)
-        if orbit_signal is not None:
-            orbit_signal.connect(self._orbit_btn.setEnabled)
         if self._orbit_store is not None:
             self._orbit_store.sky_changed.connect(self._on_orbit_sky_changed)
             self._orbit_store.cleared.connect(self._on_orbit_cleared)
@@ -377,8 +376,10 @@ class CustomerOverviewView(QWidget):
         self._gnss_data_btn.clicked.connect(self._live.show_gnss_fusion_window)
         self._connection_layout.addWidget(self._gnss_data_btn)
         self._orbit_btn = QPushButton("Orbit/TLE")
-        self._orbit_btn.setEnabled(False)
-        self._orbit_btn.clicked.connect(getattr(self._live, "show_orbit_details", lambda: None))
+        show_orbit = getattr(self._live, "show_orbit_details", None)
+        self._orbit_btn.setEnabled(show_orbit is not None)
+        if show_orbit is not None:
+            self._orbit_btn.clicked.connect(show_orbit)
         self._connection_layout.addWidget(self._orbit_btn)
         self._record_btn = QPushButton(tr("Record"))
         record_action = getattr(self._live, "toggle_customer_recording", None)
@@ -534,8 +535,8 @@ class CustomerOverviewView(QWidget):
         self._beam_legend.setObjectName("customerBeamLegend")
         self._beam_legend.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._beam_legend.setTextFormat(Qt.TextFormat.RichText)
-        self._beam_legend.setVisible(False)
-        self._update_beam_legend(profile_characterized=True)
+        self._beam_legend.setWordWrap(True)
+        self._beam_legend.hide()
         self._beam_layout.addWidget(self._beam_legend)
         self._beam_polar = BeamPolarWidget()
         self._beam_polar.satellite_clicked.connect(self._on_satellite_clicked)
@@ -1000,14 +1001,28 @@ class CustomerOverviewView(QWidget):
             link_value,
             "ok" if phase == DeviceConnectionPhase.ONLINE else "neutral",
         )
-        mode = (
-            _availability_placeholder(op.control_mode)
-            if op.control_mode.value is None
-            else _control_mode_text(op.control_mode.value)
-        )
+        product = snapshot.identity.model.value or self._live.profile_store().current_hw_type() or ""
+        is_ufd45 = product.casefold() == "ufd45"
+        actual_tracking_mode = is_ufd45 and self._service_store is not None and self._service_store.service_protocol == 11
+        legacy_geo_source = is_ufd45 and not actual_tracking_mode
+        if op.control_mode.value is None:
+            mode = _availability_placeholder(op.control_mode)
+        elif legacy_geo_source and op.control_mode.value in (ControlMode.AUTO, ControlMode.MANUAL):
+            mode = tr("Baseband") if op.control_mode.value == ControlMode.AUTO else tr("Manual parameters")
+        else:
+            mode = _control_mode_text(op.control_mode.value)
         if op.control_mode.availability == Availability.STALE:
             mode = tr("{value} (stale)", value=mode)
-        self._set_status("mode", "Control mode", mode)
+        mode_label = "Control mode"
+        if actual_tracking_mode:
+            mode_label = tr_source("Tracking mode")
+        elif legacy_geo_source:
+            mode_label = tr_source("GEO parameter source")
+        self._set_status("mode", mode_label, mode)
+        mode_width = self._status_values["mode"].sizeHint().width() if is_ufd45 else 0
+        mode_column = 1
+        if self._status_grid.columnMinimumWidth(mode_column) != mode_width:
+            self._status_grid.setColumnMinimumWidth(mode_column, mode_width)
         tracking = (
             _availability_placeholder(op.tracking_phase)
             if op.tracking_phase.value is None
@@ -1109,10 +1124,6 @@ class CustomerOverviewView(QWidget):
         )
         self._gnss_btn.setEnabled(self._live.gnss_store().has_data())
         self._gnss_data_btn.setEnabled(self._live.is_device_online())
-        orbit_store_getter = getattr(self._live, "orbit_store", None)
-        self._orbit_btn.setEnabled(
-            bool(orbit_store_getter is not None and orbit_store_getter().available)
-        )
 
     def _refresh_data_and_beam(self, snapshot: ProductSnapshot) -> None:
         op = snapshot.operation
@@ -1151,24 +1162,27 @@ class CustomerOverviewView(QWidget):
         beam_az = None if op.beam_az_deg.value is None else float(op.beam_az_deg.value)
         beam_second = None if op.beam_el_deg.value is None else float(op.beam_el_deg.value)
         sky = None if self._orbit_store is None else self._orbit_store.sky_snapshot()
+
         if sky is not None and beam_az is not None and beam_second is not None:
-            beam_az = (
-                sky.azimuth_direction * (beam_az - sky.azimuth_zero_offset_deg)
-            ) % 360.0
-            beam_second = beam_second if sky.second_angle_type == 0 else 90.0 - beam_second
+            beam_az = sky.azimuth_direction * (beam_az - sky.azimuth_zero_offset_deg) % 360.0
+            if sky.second_angle_type != 0:
+                beam_second = 90.0 - beam_second
+        if beam_az is not None and beam_second is not None and beam_second < 0.0:
+            product = snapshot.identity.model.value or self._live.profile_store().current_hw_type() or ""
+            if product.casefold() == "ufd45":
+                beam_az += 180.0
+                beam_second = -beam_second
         self._beam_polar.set_beam(beam_az, beam_second, stale=beam_stale)
         self._refresh_satellite_layer()
 
     def _refresh_satellite_layer(self) -> None:
-        if self._orbit_store is None:
-            return
-        snapshot = self._orbit_store.sky_snapshot()
+        snapshot = None if self._orbit_store is None else self._orbit_store.sky_snapshot()
+        self._update_beam_legend(
+            profile_characterized=None if snapshot is None else snapshot.profile_characterized,
+        )
         if snapshot is None:
-            self._beam_legend.setVisible(False)
             self._beam_polar.set_satellites((), max_off_axis_deg=90.0)
             return
-        self._update_beam_legend(profile_characterized=snapshot.profile_characterized)
-        self._beam_legend.setVisible(True)
         catalog = {
             entry.norad_id: entry.name
             for entry in self._orbit_store.catalog_snapshot().entries
@@ -1236,20 +1250,22 @@ class CustomerOverviewView(QWidget):
 
     @Slot()
     def _on_orbit_cleared(self) -> None:
-        self._beam_legend.setVisible(False)
-        self._beam_polar.set_satellites((), max_off_axis_deg=90.0)
+        self._refresh_satellite_layer()
 
-    def _update_beam_legend(self, *, profile_characterized: bool) -> None:
+    def _update_beam_legend(self, *, profile_characterized: Optional[bool]) -> None:
         pal = S.palette(self._theme)
-        entries = [
-            f'<span style="color:{pal["ok"]}">●</span> {tr("Current target")}',
-            f'<span style="color:{pal["warn"]}">●</span> {tr("Geometric candidate")}',
-            f'<span style="color:{pal["info"]}">●</span> {tr("Other satellite")}',
-            f'<span style="color:{pal["text_muted"]}">●</span> {tr("Stale")}',
-        ]
-        if not profile_characterized:
-            entries.append(f'<span style="color:{pal["warn"]}">⚠</span> {tr("Profile fallback")}')
+        entries = []
+        if profile_characterized is not None:
+            entries.extend([
+                f'<span style="color:{pal["ok"]}">●</span> {tr("Current target")}',
+                f'<span style="color:{pal["warn"]}">●</span> {tr("Geometric candidate")}',
+                f'<span style="color:{pal["info"]}">●</span> {tr("Other satellite")}',
+                f'<span style="color:{pal["text_muted"]}">●</span> {tr("Stale")}',
+            ])
+            if not profile_characterized:
+                entries.append(f'<span style="color:{pal["warn"]}">⚠</span> {tr("Profile fallback")}')
         self._beam_legend.setText(" · ".join(entries))
+        self._beam_legend.setVisible(bool(entries))
 
     @Slot(int)
     def _on_satellite_clicked(self, norad_id: int) -> None:
@@ -1393,20 +1409,28 @@ class CustomerOverviewView(QWidget):
         if self._attitude is None:
             return
         op = snapshot.operation
-        attitude = (op.roll_deg, op.pitch_deg, op.yaw_deg)
-        if any(
-            value.availability is not Availability.VALID or value.value is None
-            for value in attitude
-        ):
-            self._attitude.set_attitude_unavailable()
-            return
-        roll = float(op.roll_deg.value)
-        pitch = float(op.pitch_deg.value)
-        yaw = float(op.yaw_deg.value)
+        roll, pitch, yaw = (
+            value.value if value.availability is Availability.VALID else None
+            for value in (op.roll_deg, op.pitch_deg, op.yaw_deg)
+        )
+        product = snapshot.identity.model.value or self._live.profile_store().current_hw_type() or ""
+        is_ufd45 = product.casefold() == "ufd45"
         self._attitude.update_attitude(
             roll, pitch, yaw,
             "customer_roll", "customer_pitch", "customer_yaw",
+            show_tilt_preview=is_ufd45,
         )
+        if is_ufd45:
+            az, off_axis = op.beam_az_deg, op.beam_el_deg
+            current = None
+            if (
+                az.availability is Availability.VALID and az.value is not None
+                and off_axis.availability is Availability.VALID and off_axis.value is not None
+            ):
+                current = (float(az.value), float(off_axis.value))
+            trail = () if self._service_store is None else self._service_store.beam_trail()
+            self._attitude.update_kudp_pointing(current, trail)
+            return
         self._attitude.update_pointing(
             None, None,
             None if op.beam_az_deg.value is None else float(op.beam_az_deg.value),
@@ -1414,6 +1438,7 @@ class CustomerOverviewView(QWidget):
         )
 
     def _refresh_snr(self, snapshot: ProductSnapshot) -> None:
+        report_time = None
         product = snapshot.identity.model.value or self._live.profile_store().current_hw_type() or ""
         if product.casefold() == "ufd45" and self._service_store is not None:
             metric, quality, value = self._service_store.receiver_signal()
@@ -1425,7 +1450,7 @@ class CustomerOverviewView(QWidget):
             title, unit = labels.get(metric, (tr_source("Signal strength"), ""))
             self._snr_readout.set_quantity(title, unit)
             self._snr_plot.setLabel("left", tr(title), units=unit)
-            self._snr_readout.set_product_value(value, 2)
+            self._snr_readout.set_product_value(value, 2, missing_text="—")
             quality_text = {
                 ReceiverSignalQuality.WAITING: tr("Waiting for signal"),
                 ReceiverSignalQuality.UNLOCKED: tr("Signal unlocked"),
@@ -1435,6 +1460,7 @@ class CustomerOverviewView(QWidget):
             self._snr_readout.quality.setText(quality_text)
             self._snr_readout.quality.setVisible(bool(quality_text))
             times, values = self._service_store.receiver_signal_history()
+            report_time = self._service_store.receiver_signal_report_time_s
         else:
             self._snr_readout.set_quantity(tr_source("SNR"), "dB")
             self._snr_plot.setLabel("left", tr("SNR"), units="dB")
@@ -1462,13 +1488,11 @@ class CustomerOverviewView(QWidget):
             self._snr_plot.setYRange(minimum, maximum, padding=0.0)
         else:
             self._snr_plot.setYRange(-1.0, 1.0, padding=0.0)
-        if times.size:
-            data_end = float(times[-1])
-            end = max(300.0, data_end)
-            start = max(0.0, end - 300.0)
-            self._snr_plot.setXRange(start, end, padding=0.0)
+        if report_time is not None:
+            end = max(1.0, report_time)
         else:
-            self._snr_plot.setXRange(0.0, 300.0, padding=0.0)
+            end = max(300.0, float(times[-1])) if times.size else 300.0
+        self._snr_plot.setXRange(max(0.0, end - 300.0), end, padding=0.0)
 
     def _refresh_components(self, snapshot: ProductSnapshot) -> None:
         rows = (
@@ -1622,7 +1646,7 @@ class CustomerOverviewView(QWidget):
             f"#customerComponentItem[density='dense'] #customerComponentDetail {{ font-size: 10px; }}"
         )
         sky = None if self._orbit_store is None else self._orbit_store.sky_snapshot()
-        self._update_beam_legend(profile_characterized=bool(sky is None or sky.profile_characterized))
+        self._update_beam_legend(profile_characterized=None if sky is None else sky.profile_characterized)
         self._snr_plot.setBackground(pal["panel"])
         self._snr_curve.setPen(pg.mkPen(pal["accent_2"], width=2))
         for axis in ("left", "bottom"):

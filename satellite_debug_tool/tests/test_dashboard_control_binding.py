@@ -116,6 +116,40 @@ def test_liveview_fps_counts_data_reports_only(qapp):
     assert view._frame_count_label.text() == "FRM 1"
 
 
+def test_ufd45_engineering_attitude_expires_yaw_independently(qapp, monkeypatch):
+    from satellite_debug_tool.core.config import Settings
+    from satellite_debug_tool.core.protocol import ChannelDefEntry, ChannelSample, DataReport, MetaInfo
+    from satellite_debug_tool.ui.live_view import LiveView
+
+    view = LiveView(settings=Settings())
+    profile = view.profile_store()
+    profile.apply_meta(MetaInfo(2, "0.0.20", "ufd45", ""))
+    profile.apply_channel_define("ufd45", 1, [
+        ChannelDefEntry(cid, 1, 0, 0, name, "°", -360.0, 360.0)
+        for cid, name in enumerate(("roll", "pitch", "yaw"))
+    ])
+    clock_s = 100.0
+    monkeypatch.setattr(time, "monotonic", lambda: clock_s)
+    view.data_store().update(DataReport(1000, [
+        ChannelSample(0, 0.2), ChannelSample(1, -1.2), ChannelSample(2, 144.2),
+    ]))
+    view._update_display()
+    assert view._attitude._yaw_val_lbl.text() == "144.2°"
+    assert view._attitude._body.visible()
+
+    clock_s += 4.0
+    view.data_store().update(DataReport(5000, [ChannelSample(0, 0.3), ChannelSample(1, -1.3)]))
+    view._update_display()
+
+    assert view._attitude._roll_val_lbl.text() == "0.3°"
+    assert view._attitude._pitch_val_lbl.text() == "-1.3°"
+    assert view._attitude._yaw_val_lbl.text() == "—"
+    assert view._attitude._body.visible()
+    assert view._attitude._body_rot is None
+    assert not view._attitude._nose_arrow.visible()
+    assert not view._attitude._tilt_preview_lbl.isHidden()
+
+
 def test_liveview_clear_display_data_is_local_and_retains_session(
     qapp,
     monkeypatch,

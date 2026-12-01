@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import struct
+import threading
 import time
+
+import pytest
+from PySide6.QtCore import Qt
 
 from satellite_debug_tool.core.production import (
     FixtureAxisLimits,
@@ -14,10 +19,15 @@ from satellite_debug_tool.core.production import (
 )
 from satellite_debug_tool.core.motion_platform import (
     CONTINUOUS_TRAJECTORY_PERIOD_MS,
+    DirectMotionPlatformController,
     SineAxis,
     SineTrajectory,
+    build_position_frame,
+    solve_actuator_targets,
 )
+from satellite_debug_tool.core.production.fixture_control import GeoMotionAuthorization
 from satellite_debug_tool.tests.motion_fakes import ConfirmedMotionController
+from satellite_debug_tool.tests.test_motion_platform_component import _FakeSocket, _feedback_frame
 
 
 def _profile() -> WorkstationFixtureProfile:
@@ -115,6 +125,98 @@ def test_unreachable_combined_pose_reports_actuator_limit_without_sending(
         assert commands == []
     finally:
         worker.shutdown()
+        assert worker.wait(2000)
+
+
+@pytest.mark.parametrize(
+    "proof_state", ["valid", "expired", "cancelled", "generation", "position", "stale_feedback", "changed_during_encoding"],
+)
+def test_geo_motion_checks_confirmed_start_before_udp(qapplication_session, proof_state: str, monkeypatch) -> None:
+    qapp = qapplication_session
+    profile = fixture_model_preset("lingjing-a6-200mm").create_profile()
+    config = replace(profile.to_motion_config(), stationary_window_ms=20, feedback_fresh_ms=2000)
+    transport = _FakeSocket()
+    clock_offset_ns = 0
+    controller = DirectMotionPlatformController(
+        config, socket_factory=lambda: transport, clock_ns=lambda: time.monotonic_ns() + clock_offset_ns,
+    )
+    worker = FixtureControlWorker(profile, controller_factory=lambda _profile: controller)
+    results = {}
+    failures = {}
+    worker.request_finished.connect(lambda request_id, result: results.update({request_id: result}))
+    worker.request_failed.connect(lambda request_id, error: failures.update({request_id: error}))
+
+    def feedback(pulses: tuple[int, ...], sequence: int) -> None:
+        previous_ns = controller.snapshot.feedback_monotonic_ns
+        transport.feedback(_feedback_frame(pulses, sequence=sequence, controller_time=sequence))
+        assert _wait_until(qapp, lambda: controller.snapshot.feedback_monotonic_ns > previous_ns)
+
+    def settle(pulses: tuple[int, ...], sequence: int) -> None:
+        feedback(pulses, sequence)
+        time.sleep(config.stationary_window_ms / 1000.0)
+        feedback(pulses, sequence + 1)
+
+    center_pulses = solve_actuator_targets(config, config.center_pose).pulses
+    target_pose = replace(config.center_pose, pitch_deg=1.0)
+    target_pulses = solve_actuator_targets(config, target_pose).pulses
+    transport.feedback(_feedback_frame(center_pulses))
+    worker.confirm_preflight()
+    worker.start()
+    try:
+        assert _wait_until(qapp, lambda: controller.snapshot.ready)
+        center_id = worker.submit_center(duration_ms=100)
+        assert _wait_until(qapp, lambda: len(transport.sent) == 1)
+        settle(center_pulses, sequence=2)
+        assert _wait_until(qapp, lambda: center_id in results)
+        start = results[center_id]
+        assert start.successful and start.target_pose == config.center_pose
+        assert start.generation == controller.snapshot.generation
+
+        cancelled = threading.Event()
+
+        def change_at_dispatch(_request_id: str, _request_type: str) -> None:
+            nonlocal clock_offset_ns
+            if proof_state == "cancelled":
+                cancelled.set()
+            if proof_state == "stale_feedback":
+                clock_offset_ns = (config.feedback_fresh_ms + 1) * 1_000_000
+
+        worker.request_started.connect(change_at_dispatch, Qt.ConnectionType.DirectConnection)
+        if proof_state == "generation":
+            start = replace(start, generation=start.generation + 1)
+        if proof_state == "position":
+            feedback(target_pulses, sequence=4)
+            assert controller.snapshot.actual_pulses == target_pulses
+        if proof_state == "changed_during_encoding":
+            from satellite_debug_tool.core.motion_platform import controller as controller_module
+
+            def encode_with_new_feedback(duration_ms, pulses):
+                controller.process_feedback(controller_module.parse_feedback_frame(
+                    _feedback_frame(target_pulses, sequence=4, controller_time=4),
+                ))
+                return build_position_frame(duration_ms, pulses)
+
+            monkeypatch.setattr(controller_module, "build_position_frame", encode_with_new_feedback)
+        deadline_ns = time.monotonic_ns() + (-1 if proof_state == "expired" else 10_000_000_000)
+        authorization = GeoMotionAuthorization(start, deadline_ns, cancelled)
+        request_id = worker.submit_pose(
+            target_pose, total_duration_ms=100, geo_authorization=authorization,
+        )
+
+        if proof_state == "valid":
+            assert _wait_until(qapp, lambda: len(transport.sent) == 2)
+            settle(target_pulses, sequence=4)
+            assert _wait_until(qapp, lambda: request_id in results)
+            assert results[request_id].successful and results[request_id].action == "geo_alignment"
+            expected_frame = build_position_frame(100, target_pulses)
+            assert transport.sent[1:] == [(expected_frame, ("192.168.15.201", 7408))]
+        else:
+            assert _wait_until(qapp, lambda: request_id in failures)
+            assert len(transport.sent) == 1
+            assert request_id not in results
+    finally:
+        worker.shutdown()
+        controller.close()
         assert worker.wait(2000)
 
 

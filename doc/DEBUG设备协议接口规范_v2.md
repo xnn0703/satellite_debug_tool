@@ -61,7 +61,7 @@
 ```
 
 `*` 命令空间分段分配：通用 Debug/GNSS/Tracking/INS 工程流为 `0x01..0x12`，Product Service（AFD01 / AFD01A / AFD01B2 / AFD01C / AFD01D / ESA01 / UFD45）为
-`0x20..0x2E`，XESA01 和 UFD45 Orbit 为 `0x30..0x31`；中间保留值不因图中范围而成为有效命令。
+`0x20..0x2F`，XESA01 和 UFD45 Orbit 为 `0x30..0x31`；中间保留值不因图中范围而成为有效命令。
 
 CRC16-CCITT（poly=0x1021, init=0xFFFF），计算范围：帧头起至数据末尾（不含 CRC 和帧尾）。
 
@@ -108,6 +108,7 @@ CRC16-CCITT（poly=0x1021, init=0xFFFF），计算范围：帧头起至数据末
 | 0x2C | `SERVICE_MOUNT_STATUS` | D→H | 设备安装姿态、期望/读回 RBV | 接入时 + 1 Hz |
 | 0x2D | `SERVICE_RECEIVER_SIGNAL` | D→H | UFD45 接收量、质量与采样龄期 | 订阅期间 |
 | 0x2E | `SERVICE_MANUAL_GEO_STATUS` | D→H | UFD45 手动 GEO 目标、调谐与发射证据 | 订阅期间 |
+| 0x2F | `SERVICE_RF_ACTUATION` | D→H | 阵面开关写出证据和执行结果 | 订阅期间 |
 | 0x30 | `ORBIT_REQUEST` | H→D | TLE 目录、预测、选星和上传请求 | 按需 |
 | 0x31 | `ORBIT_REPORT` | D→H | 带 request_id 的 Orbit 分页响应/确认 | 按需 |
 
@@ -495,13 +496,14 @@ signal[N]:
   `LOCK` 与 `USED` 是两个独立维度，未参与解算的锁定信号仍应显示 C/N0。
 - 旧上位机把 0x0F/0x10 当 RawFrame 忽略；新上位机继续兼容 0x0D/0x0E 和旧 SDB。
 
-### 5.16 产品服务扩展 (0x20~0x2E)
+### 5.16 产品服务扩展 (0x20~0x2F)
 
 **用途**：为客户工作台提供稳定的产品语义。该扩展复用 v2 帧包络，但不依赖动态
 `CHANNEL_DEFINE/STATE_DEFINE` 名称；工程 Debug 与产品服务可以同时存在。上位机当前登记
 AFD01、AFD01A、AFD01B2、AFD01C 与 ESA01：旧 AFD01 兼容 service protocol 2~8；
 AFD01A、AFD01B2、AFD01C、AFD01D 使用 protocol 8。ESA01 使用完整的 protocol 6。
-UFD45 使用 protocol 9，产品身份为 `ufd45` / `UFD45`。
+UFD45 使用 protocol 9、10 或 11，产品身份为 `ufd45` / `UFD45`。v10 起支持直接提交 GEO 参数。
+v11 以实际波束执行模式报告 `control_mode`，并增加阵面操作。
 AFD01A 是后续出货的原 AFD01 型号，仍使用独立 `afd01a` / `AFD01A` 设备身份；
 AFD01B2 使用 `afd01b2` / `AFD01B2`。四种 AFD01 产品的 OTA 包和试产 recipe 精确匹配各自身份。
 其他 `hw_type` 不支持客户 Product Service，收到 0x25 必须明确返回不支持，不能靠同名 Debug
@@ -550,7 +552,7 @@ beam_az, beam_el, snr                  float32 x3, deg/deg/dB
 `tx_enabled` 表示最终 TX gate GPIO 的 MCU 引脚读回；只有 gate 写入并读回一致时才置 bit5。该字段不表示
 阵面或 PA 已应用，也不构成物理 RF 输出证据。
 
-- `control_mode`: `0=AUTO, 1=MANUAL`，其他值为 UNKNOWN。
+- `control_mode`: `0=AUTO, 1=MANUAL`，其他值为 UNKNOWN。UFD45 v9/v10 的该字段报告 GEO 参数来源，见 §5.16.14。
 - `tracking_phase`: `0=STANDBY, 1=ACQUIRING, 2=FINE_TRACKING, 3=LOCKED, 4=REACQUIRING, 5=FAULT`。
 - `navigation_state`: `0=UNAVAILABLE, 1=INITIALIZING, 2=ALIGNING, 3=READY, 4=DEGRADED, 5=FAULT`。
 - `gnss_fix`: 与 §5.11 `gps_fix` role 一致：`0=NO_FIX, 1=2D, 2=3D, 3=RTK_FIXED,
@@ -603,7 +605,9 @@ polarization_mask, feature_flags, capture_profile_mask u8, u8, u8
 ESA01/503 当前声明的 RX 范围为 17700~21200 MHz，TX 范围为 27500~31000 MHz。
 `feature_flags.bit0` 表示
 收发极化可独立设置，bit1 表示支持发射控制，bit2 表示支持设备安装姿态原子配置与 0x2C 读回。
-UFD45 Product Service v9 的 `valid_mask.bit8=1` 且 `feature_flags.bit3=1` 声明 §5.16.14 的手动 GEO 能力。
+UFD45 的 `valid_mask.bit8=1` 且 `feature_flags.bit3=1` 声明 §5.16.14 的手动 GEO 能力。
+`valid_mask` bit9 声明对星参数可在任一波束执行模式提交，且 op 1 对应实际执行模式。
+bit10/11 声明手动 RX/TX 波束，bit12/13 声明 RX/TX 阵面开关。
 `capture_profile_mask.bit0=customer_live`，
 bit1=`support_full`。
 客户 RF 控制只有在 bit0..5 均有效且 `feature_flags.bit0=1` 时才可启用；bit5 缺失或 bit0 为
@@ -629,6 +633,8 @@ payload       bytes
 | 4 | `SET_CAPTURE_PROFILE` | `profile u8`，0=customer_live / 1=support_full |
 | 5 | `SET_DEVICE_MOUNT` | `mount_yaw f32 + mount_pitch f32 + mount_roll f32`，单位度；总 DATA 长度固定18 B |
 | 6 | `APPLY_MANUAL_GEO` | UFD45 手动 GEO 收发配置，详见 §5.16.14 |
+| 7 | `SET_MANUAL_BEAM` | `role u8 + theta f32 + phi f32`，阵面原生离轴角、方位角，单位度 |
+| 8 | `SET_ARRAY_ENABLED` | `role u8 + enabled u8`，0=关闭 / 1=开启 |
 
 `SUBSCRIBE` 是上位机的 Product Service 发现与保活请求：连接后立即发送一次，确认后每 1000 ms
 使用新的 `request_id` 幂等重发，断开后停止。未收到保活时是否执行发射 fail-close 属于具体产品和
@@ -636,8 +642,8 @@ payload       bytes
 上位机才能显示对应状态。停止发送 `SUBSCRIBE` 本身不能作为发射已关闭的证据。发现阶段的快速/
 慢速重试仅用于尚未确认的设备，不替代已确认会话的 1 s 保活。
 
-产品射频和发射控制只允许在已确认的 MANUAL 模式执行；安装姿态配置不要求 MANUAL，但必须与
-OTA、参数写入等设备事务互斥。三个安装角一次性校验和持久化，不允许逐轴部分成功：yaw/roll范围
+声明 bit9 的设备允许在当前模式提交对星参数，并保留该模式。旧版 AFD01 的 RF 配置和发射输出使用
+MANUAL 门禁。手动波束由实际 MANUAL 回读准入。阵列操作见 §5.16.15。各控制操作与 OTA、参数写入共用设备事务租约。三个安装角一次性校验和持久化，不允许逐轴部分成功：yaw/roll范围
 `[-180,180]`，pitch范围`[-90,90]`，所有值必须有限。切换到
 `support_full` 会打开动态 Debug 数据用于全量 SDB；恢复 `customer_live` 会关闭动态 Debug。
 上位机必须记住录制前 Debug 状态，并在 customer_live 响应成功后通过严格 Debug ACK 流程恢复。
@@ -816,7 +822,7 @@ operation 5成功后，设备发布带新角度且`restart_required=1`的新0x2C
 
 #### 5.16.13 `SERVICE_RECEIVER_SIGNAL` (0x2D)
 
-UFD45 Product Service v9 使用固定小端格式 `<BIIBBHf`，DATA 长度 17 B。
+UFD45 Product Service v9/v10 使用固定小端格式 `<BIIBBHf`，DATA 长度 17 B。
 
 | 字段 | 类型 | 含义 |
 |---|---|---|
@@ -831,16 +837,17 @@ UFD45 Product Service v9 使用固定小端格式 `<BIIBBHf`，DATA 长度 17 B�
 接收端依据 `timestamp_ms - sample_age_ms` 去除重复采样。总览在模式代际变化时重开该量的五分钟曲线。
 回放按量纲写入独立曲线，并为质量丢失与模式变化保留断点。
 
-`SERVICE_LINK_DETAIL` 保持原布局。UFD45 v9 用 valid_mask bit16 指明当前 LEO 目标来自上位机，
+`SERVICE_LINK_DETAIL` 保持原布局。UFD45 用 valid_mask bit16 指明当前 LEO 目标来自上位机，
 bit17 指明来自基带。来源位和 bit5 表示同一份当前 NORAD 回读，可表示尚未出现在上位机目录中的目标。
 没有来源位时，目标来源未知。
 
 #### 5.16.14 UFD45 手动 GEO (0x21/0x25/0x26/0x2E)
 
-上位机依据设备身份和 0x24 能力开放手动 GEO。使用 `SET_CONTROL_MODE` 切换 AUTO（0）或 MANUAL（1），
-以 ACK 后新收到的 0x21 `valid_mask.bit0=1` 和对应 `control_mode` 确认切换。MANUAL 将选星控制
-交给上位机，指向和捕获由终端跟踪引擎处理。进入 MANUAL 后，基带激活请求由固件按控制模式拒绝。
-切回 AUTO 清退手动目标和发射许可，并允许基带恢复控制。LEO 继续只收。
+上位机依据设备身份和 0x24 能力开放手动 GEO。v9/v10 的 `SET_CONTROL_MODE` 线值 0 和 1
+分别表示基带下发与手动参数，来源由 0x21 bit0 的有效值确认。v9 仅在手动参数来源下受理
+`APPLY_MANUAL_GEO`，v10/v11 直接提交。设备受理 GEO 目标后使用填写的参数，保留当前波束执行模式。
+上位机用同请求号的 0x2E 确认配置。本次手动 GEO 持有选星控制，Orbit 返回 GEO 清退该目标和发射许可。
+v11 的 `SET_CONTROL_MODE` 与 0x21 bit0 分别设置、确认实际波束执行模式。
 
 `APPLY_MANUAL_GEO` 的完整 DATA 为 34 B，小端格式 `<BIBfIIIHBBBIHB`。
 请求头为 `schema=1`、非零 `request_id` 和 `operation=6`，其余字段按下表排列。
@@ -889,6 +896,27 @@ UFD45 的 `SET_TX_ENABLE` 完整 DATA 为 11 B。标准六字节头之后是当�
 上位机收到 ACK 后继续等待本次目标和配置匹配的 0x2E。发射操作等待与当前目标匹配的 TX 请求和
 BUC 实际回读。TX 频点随目标提交，用于 TX 波束计算。BUC 回包提供本振、基带选择和使能状态。
 
+#### 5.16.15 阵面操作 (0x25/0x26/0x2F)
+
+`role=0` 为接收阵面，`role=1` 为发射阵面。手动波束需当前实际 MANUAL，阵面任务再次核对执行模式。
+UFD45 接受离轴角 −70 至 70 度、原生方位 −360 至 360 度。AFD01 接受非负离轴角至该型号手动限位，
+原生方位为 0 至 360 度。发射波束操作仍受产品现有发射链路约束。
+
+接收和发射阵列开关分别与 Shell 的 `ant rp on/off`、`ant tp on/off` 共用阵面任务的执行路径。
+发射阵列动作只控制阵面，BUC 的发射请求和联锁沿用原有控制。0x26 的 `applied_mask=0` 表示仅受理。
+0x2F 在订阅期间返回，DATA 13 B，格式 `<BIBBIBB>`。
+
+```text
+schema, timestamp_ms                       u8, u32
+array_valid_mask, array_enabled_mask        u8, u8
+request_id, operation, result_code          u32, u8, u8
+```
+
+阵面掩码 bit0 为 RX、bit1 为 TX。有效位与值记录最近成功写出的阵列开关指令。
+`request_id=0` 时操作和结果均为 0。其他请求 ID 携带阵面 owner 完成的操作代码及结果。
+有效掩码置位且阵面值为 0 表示已写出关闭指令。阵面操作结果为成功时，对应开关指令已写出。
+射频页提供接收与发射阵列开关及写出状态。BUC 状态继续通过设备遥测报告。
+
 ### 5.17 Orbit/TLE 扩展 (0x30~0x31)
 
 Orbit Service 复用 Debug v2 envelope，但不依赖 `DEBUG_ENABLE`，也不会因 capability/查询请求隐式打开连续
@@ -909,7 +937,7 @@ payload         bytes   由 operation 决定
 schema_version  u8      当前 1
 operation       u8      回显请求操作
 status          u8      0=OK, 1=INVALID_REQUEST, 2=UNAVAILABLE, 3=BUSY,
-                        4=INTERNAL_ERROR, 5=CRC_ERROR
+                        4=INTERNAL_ERROR, 5=CRC_ERROR, 6=STALE_GENERATION
 request_id      u32
 payload         bytes   status 非 OK 时为空
 ```
@@ -925,19 +953,35 @@ operation 和请求 payload：
 | 5 | `PREDICT_SUBMIT` | `norad:u32, horizon:u32, step:u16, min_el:f32` | job/generation/参数、起点 UTC、固定站位 LLA、assumption flags |
 | 6 | `PREDICT_PAGE` | `job:u32, page:u16` | 单星每页 16 点；all 每页 8 颗首过境摘要 |
 | 7 | `SELECT` | `norad:u32` | 无 payload。UFD45 使用非零 NORAD 激活 LEO 下行，0 恢复当前 GEO 目标 |
-| 8 | `UPLOAD_BEGIN` | `size:u32, crc32:u32` | 接受的文件总长度 |
+| 8 | `UPLOAD_BEGIN` | `size:u32, crc32:u32[, mode:u8]` | 接受的文件总长度 |
 | 9 | `UPLOAD_CHUNK` | `offset:u32, len:u16, bytes[1..1012]` | 已确认的累计 offset；bytes 上限固定为 1012 B |
 | 10 | `UPLOAD_END` | — | 长度/CRC/parser/原子替换和 rescan 结果 |
 | 11 | `UPLOAD_ABORT` | — | 释放匹配 request ID 的上传会话 |
 | 12 | `SKY_SNAPSHOT` | `snapshot_id:u32, page:u16`；0/0=新快照 | 同一 UTC/导航/姿态/阵面 profile 下的地理与规范阵面位置 |
+| 13 | `CATALOG_SYNC` | `page:u16` | UFD45 目录的精确历元与原始两行 TLE |
+| 14 | `ACTIVE_TARGET` | — | UFD45 Tracking 当前目标和活动视线 |
+| 15 | `DELETE` | `generation:u32, count:u8, norad:u32[count]` | 无 payload，原子删除目录条目 |
 
-`CAPABILITIES.feature_flags` 当前定义为bit0=catalog、bit1=prediction、bit2=TLE upload、
-bit3=array sky snapshot；未声明 bit3 的旧固件继续使用 `CURRENT`，不得将地理 az/el 直接画入阵面极坐标图。
+`CAPABILITIES.feature_flags` 当前定义为 bit0=catalog、bit1=prediction、bit2=TLE upload、
+bit3=array sky snapshot、bit4=UFD45 目录管理。未声明 bit3 的设备继续使用 `CURRENT`，地理 az/el 用于地理视图。
 
 `CATALOG` 每页最多 4 项。每项为
 `norad:u32, epoch_unix_s:u32, name_len:u8, source_len:u8, name:utf8, source:utf8`。`CURRENT` 每项为
 `norad:u32, utc_unix_ms:u64, sat_lat/lon/alt:f32×3, az/el/range:f32×3, tle_age_days:f32, flags:u8`，
 flags bit0=stale、bit1=地平线以上。UFD45 另用 bit2/bit3 表示当前目标由上位机/基带激活。
+
+UFD45 声明 bit4 后，`CATALOG_SYNC` 每页最多 3 项。24 字节页头为 `generation:u32, total:u16, page:u16,
+count:u8, cursor:u16, loaded:u8, invalid:u32, duplicate:u32, capacity_rejected:u32`。cursor 固定 0，
+loaded 表示设备已成功读取或提交目录。每项为 `norad:u32, epoch_unix_us:u64, name_len:u8,
+name:utf8[name_len], line1:ascii[69], line2:ascii[69]`。第 0 页可返回已加载的空目录。上位机收齐同一
+generation 的连续分页后发布目录；代次变化时从第 0 页重读。
+
+`ACTIVE_TARGET` 返回 `target_id:u32, norad:u32, epoch_unix_us:u64, view_utc_ms:u64, source:u8, flags:u8,
+az:f32, el:f32, range:f32`。target_id 为零表示当前无目标。flags bit0 表示选中 TLE，bit1 表示视线有效。
+有效视线的方位、仰角单位为度，斜距单位为米。NORAD 和历元取 Tracking 的活动 TLE，即使目录删除该项仍可读取。
+
+`DELETE` 只接受 1–32 个数值 NORAD。设备在 Orbit owner 内检查目录代次，冲突返回 `STALE_GENERATION`，
+上传占用时返回 `BUSY`。成功提交后以目录读回确认；活动跟踪仍使用原激活副本。
 
 UFD45 的 `PREDICT_SUBMIT` 要求具体的非零 NORAD。
 `PREDICT_PAGE` 首字节 `mode=0` 表示单星采样，`mode=1` 表示 XESA01 的 all-satellite 首过境摘要，之后固定包含
@@ -984,6 +1028,10 @@ snapshot ID、generation 和元数据的连续分页后才能原子替换显示�
 `UPLOAD_CHUNK.bytes` 为 1..1012 B，1012 B 上限独立于 `MAX_DATA_LENGTH=1536`，不得因长帧能力自动增大。
 上位机可显式 `UPLOAD_ABORT`；设备会回收 10 秒无合法分片的会话。乱序、重复、越界、错误 CRC、坏 TLE
 或未知版本均失败关闭，并保留旧 active catalog。
+
+原 8 字节 `UPLOAD_BEGIN` 执行整目录替换。bit4 设备接受第 9 字节 mode：1 更新较新星历并允许追加，
+2 只更新提交时目录中已存在的 NORAD。两个合并模式都保留同历元和较旧条目；无变化时保持文件和代次。
+合并、删除和显式选星分别提交。
 
 ---
 

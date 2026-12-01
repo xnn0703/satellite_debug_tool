@@ -52,7 +52,9 @@ from satellite_debug_tool.core.motion_platform import (
 from satellite_debug_tool.core.production.fixture_control import (
     ControllerFactory,
     FixtureControlRequestType,
+    GeoMotionAuthorization,
 )
+from satellite_debug_tool.core.production.fixture_telemetry import ReferenceConnection
 from satellite_debug_tool.core.production import (
     CALIBRATION_REFERENCE_STABILITY_LIMIT_DEG,
     BoundedAttitudeOuterLoop,
@@ -761,6 +763,10 @@ class FixtureDebugWorkspace(QWidget):
         self._control: Optional[FixtureControlWorker] = None
         self._ms_worker: Optional[Ms6222SerialWorker] = None
         self._ms_connected = False
+        self._geo_reference_owner = object()
+        self._geo_reference_connection: ReferenceConnection | None = None
+        self._geo_dialog = None
+        self._confirmed_motion_pose: MotionActionResult | None = None
         self._ms_last_error = ""
         self._recorder: Optional[FixtureSessionRecorder] = None
         self._finalizer: Optional[_SessionFinalizeThread] = None
@@ -824,6 +830,7 @@ class FixtureDebugWorkspace(QWidget):
             self._serial_refresh,
             self._serial_connect,
             self._ms_status,
+            self._geo_button,
         ):
             widget.hide()
         self._calibration_group.hide()
@@ -868,6 +875,53 @@ class FixtureDebugWorkspace(QWidget):
     def session_active(self) -> bool:
         return self._session_coordinator.active
 
+    @property
+    def _geo_active(self) -> bool:
+        return self._geo_dialog is not None and self._geo_dialog.motion_active
+
+    @Slot()
+    def _open_geo_pointing(self) -> None:
+        from satellite_debug_tool.ui.fixture_geo_dialog import FixtureGeoDialog
+
+        if self._geo_dialog is None:
+            self._geo_dialog = FixtureGeoDialog(self, self._settings.config_directory)
+        self._geo_dialog.open_for_fixture()
+
+    def geo_reference(self):
+        return self._telemetry.geo_reference_snapshot(self._geo_reference_connection)
+
+    def geo_stable_attitude(self, *, after_ns: int):
+        return self._telemetry.geo_stable_attitude(self._geo_reference_connection, after_ns=after_ns)
+
+    def geo_confirmed_start(self) -> MotionActionResult:
+        control = self._require_control(geo=True)
+        if (
+            not self._view_active or self._control_busy or self._finalizer is not None
+            or not all(check.isChecked() for check in self._safety_checks)
+            or self._qualification_start_pending
+            or (self._qualification is not None and self._qualification.active)
+            or self._guided_calibration is not None or self._outer_loop.active
+        ):
+            raise MotionPlatformError("fixture motion is not available for GEO alignment")
+        result = self._confirmed_motion_pose
+        if result is None:
+            raise MotionPlatformError("GEO alignment requires a feedback-confirmed start pose")
+        control.require_confirmed_start(result)
+        return result
+
+    def geo_submit(
+        self, pose: PlatformPose, duration_ms: int, authorization: GeoMotionAuthorization
+    ) -> str:
+        return self._require_control(geo=True).submit_pose(
+            pose, total_duration_ms=duration_ms, geo_authorization=authorization,
+        )
+
+    def geo_activity_changed(self) -> None:
+        self._update_start_gate()
+
+    def geo_record(self, message: str, event_type: str, details: dict) -> None:
+        self._append_event(message, event_type=event_type, details=details)
+
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 6, 8, 6)
@@ -894,6 +948,9 @@ class FixtureDebugWorkspace(QWidget):
         self._serial_connect.clicked.connect(self._toggle_ms_connection)
         self._ms_status = QLabel(tr("Reference disconnected"))
         self._ms_status.setObjectName("fixtureMsStatus")
+        self._geo_button = QPushButton(tr("GEO pointing..."))
+        self._geo_button.setObjectName("fixtureGeoPointing")
+        self._geo_button.clicked.connect(self._open_geo_pointing)
         self._service_label = QLabel(tr("Motion controller"))
         self._service_status = QLabel(tr("Offline"))
         self._service_status.setObjectName("fixtureServiceStatus")
@@ -907,7 +964,8 @@ class FixtureDebugWorkspace(QWidget):
         top_grid.addWidget(self._serial_combo, 2, 1, 1, 2)
         top_grid.addWidget(self._serial_refresh, 2, 3)
         top_grid.addWidget(self._serial_connect, 2, 4)
-        top_grid.addWidget(self._ms_status, 2, 5, 1, 3)
+        top_grid.addWidget(self._ms_status, 2, 5, 1, 2)
+        top_grid.addWidget(self._geo_button, 2, 7)
         top_grid.setColumnStretch(1, 2)
         top_grid.setColumnStretch(5, 3)
         root.addWidget(top)
@@ -1307,6 +1365,8 @@ class FixtureDebugWorkspace(QWidget):
         self._update_start_gate()
         self._update_calibration_status()
         self._update_attitude_status()
+        if self._geo_dialog is not None:
+            self._geo_dialog.fixture_changed()
 
     def _edit_installation_configuration(self) -> None:
         if self.session_active or self._profile is None:
@@ -1409,7 +1469,11 @@ class FixtureDebugWorkspace(QWidget):
         self._ms_connected = connected
         self._latest_valid_ins_ns = 0
         self._stop_outer_loop()
-        self._telemetry.set_reference_connected(connected)
+        self._geo_reference_connection = self._telemetry.set_reference_connected(
+            connected, source=self._geo_reference_owner
+        )
+        if self._geo_dialog is not None:
+            self._geo_dialog.reference_changed()
         self._refresh_reference_readouts()
 
     @Slot(bool, str)
@@ -1509,6 +1573,9 @@ class FixtureDebugWorkspace(QWidget):
                 longitude_deg=record.longitude_deg,
                 altitude_m=record.altitude_m,
                 fix_sign=record.fix_sign,
+                connection=self._geo_reference_connection,
+                yaw_sign=record.yaw_sign,
+                heading_std_deg=record.heading_std_deg if envelope.protocol_version >= 2 else None,
             )
             return
         if not isinstance(record, Ms6222InsRecord):
@@ -1520,6 +1587,9 @@ class FixtureDebugWorkspace(QWidget):
             host_monotonic_ns=envelope.host_monotonic_ns,
             roll_deg=record.roll_deg, pitch_deg=record.pitch_deg,
             yaw_deg=record.yaw_deg, gnss_state=record.gnss_state,
+            connection=self._geo_reference_connection,
+            roll_std_deg=record.roll_std_deg, pitch_std_deg=record.pitch_std_deg,
+            yaw_std_deg=record.yaw_std_deg,
         )
         self._latest_ins_quality = (
             int(record.gnss_state),
@@ -1700,6 +1770,7 @@ class FixtureDebugWorkspace(QWidget):
             raise
         self._recorder = recorder
         self._control = control
+        self._confirmed_motion_pose = None
         self._evidence_ready = True
         self._session_accepting_frames = True
         self._session_origin_ns = time.monotonic_ns()
@@ -1733,6 +1804,7 @@ class FixtureDebugWorkspace(QWidget):
         return context.session_dir
 
     def _set_motion_controls_enabled(self, enabled: bool) -> None:
+        enabled = enabled and not self._geo_active
         qualification_active = bool(
             self._qualification is not None and self._qualification.active
         )
@@ -1747,6 +1819,7 @@ class FixtureDebugWorkspace(QWidget):
         self._update_soft_center_action()
         qualification_ready = (
             not self._motion_only
+            and not self._geo_active
             and self._profile is not None
             and all(check.isChecked() for check in self._safety_checks)
             and self._finalizer is None
@@ -1768,6 +1841,8 @@ class FixtureDebugWorkspace(QWidget):
         )
 
     def _toggle_qualification(self) -> None:
+        if self._geo_active:
+            return
         qualification = self._qualification
         if qualification is not None and qualification.active:
             qualification.stop()
@@ -2190,6 +2265,10 @@ class FixtureDebugWorkspace(QWidget):
                 },
             )
         settlement = _settlement_result(result)
+        if settlement is not None and settlement.successful and settlement.target_pose is not None:
+            self._confirmed_motion_pose = settlement
+        if self._geo_dialog is not None:
+            self._geo_dialog.motion_finished(request_id, settlement)
         motion_stopped = bool(settlement and settlement.motion_stopped)
         target_guard_passed = bool(settlement and settlement.target_guard_passed)
         if settlement is not None and motion_stopped and target_guard_passed:
@@ -2316,6 +2395,8 @@ class FixtureDebugWorkspace(QWidget):
             )
 
     def _on_control_failed(self, request_id: str, details: str) -> None:
+        if self._geo_dialog is not None:
+            self._geo_dialog.motion_failed(request_id, details)
         if self._outer_loop_request_id == request_id:
             self._stop_outer_loop()
         self._append_event(tr("Control request failed: {details}", details=details))
@@ -2330,6 +2411,9 @@ class FixtureDebugWorkspace(QWidget):
             qualification.motion_failed(details)
 
     def _on_control_started(self, request_id: str, request_type: str) -> None:
+        self._confirmed_motion_pose = None
+        if self._geo_dialog is not None:
+            self._geo_dialog.motion_started(request_id)
         if self._outer_loop_request_id != request_id:
             self._stop_outer_loop()
         self._active_control_request_type = str(request_type)
@@ -2357,7 +2441,7 @@ class FixtureDebugWorkspace(QWidget):
         self._control_busy = bool(busy)
         for target in self._absolute_targets.values():
             target.setEnabled(not busy)
-        ready = self.session_active and self._evidence_ready
+        ready = self.session_active and self._evidence_ready and not self._geo_active
         self._set_trajectory_parameters_enabled(not busy)
         qualification_active = bool(
             self._qualification is not None and self._qualification.active
@@ -2511,6 +2595,7 @@ class FixtureDebugWorkspace(QWidget):
     def _control_action_text(action: str) -> str:
         return {
             "absolute_pose": tr("Absolute pose"),
+            "geo_alignment": tr("GEO alignment"),
             "trajectory": tr("Trajectory"),
             "center": tr("Center"),
             "home": tr("Home"),
@@ -2711,6 +2796,8 @@ class FixtureDebugWorkspace(QWidget):
         recorder = self._recorder
         if control is None or recorder is None or self._finalizer is not None:
             return
+        if self._geo_dialog is not None:
+            self._geo_dialog.cancel()
         self._stop_outer_loop()
         self._session_end.setEnabled(False)
         self._set_motion_controls_enabled(False)
@@ -2718,6 +2805,8 @@ class FixtureDebugWorkspace(QWidget):
         def finalize_after_control() -> None:
             if self._finalizer is not None or self._recorder is not recorder:
                 return
+            if self._geo_dialog is not None:
+                self._geo_dialog.control_session_closed()
             if self._targets and not abort_reason:
                 remaining_ns = self._targets[-1].monotonic_ns - time.monotonic_ns()
                 if remaining_ns > 0:
@@ -2817,6 +2906,7 @@ class FixtureDebugWorkspace(QWidget):
     def _release_session_state(self) -> None:
         self._finish_after_control = None
         self._control = None
+        self._confirmed_motion_pose = None
         self._recorder = None
         self._finalizer = None
         self._session_accepting_frames = False
@@ -2864,9 +2954,11 @@ class FixtureDebugWorkspace(QWidget):
         self._targets.append(hold)
         return hold
 
-    def _require_control(self) -> FixtureControlWorker:
+    def _require_control(self, *, geo: bool = False) -> FixtureControlWorker:
         if self._control is None or not self.session_active or not self._evidence_ready:
             raise MotionPlatformError("no active fixture engineering session")
+        if self._geo_active and not geo:
+            raise MotionPlatformError("GEO alignment owns the current motion session")
         return self._control
 
     def _fail_evidence(self, details: str) -> None:
@@ -2963,6 +3055,7 @@ class FixtureDebugWorkspace(QWidget):
         self._service_label.setText(tr("Motion controller"))
         self._serial_label.setText(tr("MS-6222 port"))
         self._serial_refresh.setText(tr("Refresh"))
+        self._geo_button.setText(tr("GEO pointing..."))
         self._serial_connect.setText(
             tr("Disconnect reference") if self._ms_connected else tr("Connect reference")
         )
@@ -3064,9 +3157,15 @@ class FixtureDebugWorkspace(QWidget):
             return
         self._view_active = False
         self._plot_timer.stop()
+        if self._geo_dialog is not None:
+            self._geo_dialog.cancel()
+            self._geo_dialog.hide()
 
     def shutdown(self, *, wait: bool = True) -> None:
         self.deactivate_view()
+        if self._geo_dialog is not None:
+            self._geo_dialog.cancel()
+            self._geo_dialog.hide()
         self._disconnect_ms()
         finalizer = self._finalizer
         if finalizer is not None and wait:
@@ -3081,6 +3180,8 @@ class FixtureDebugWorkspace(QWidget):
             control.shutdown()
             if wait:
                 control.wait(10000)
+        if self._geo_dialog is not None:
+            self._geo_dialog.control_session_closed()
         if recorder is not None and finalizer is None:
             try:
                 self._session_coordinator.abort(

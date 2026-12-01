@@ -71,6 +71,7 @@ from .frame_v2 import (
     ServiceComponentValue,
     ServiceControlOp,
     ServiceControlResponse,
+    ServiceResultCode,
     ServiceFastState,
     ServiceReceiverSignal,
     ReceiverSignalMetric,
@@ -80,10 +81,12 @@ from .frame_v2 import (
     ServiceIdentity,
     ServiceLinkDetail,
     ServiceManualGeoStatus,
+    ServiceRfActuation,
     ServiceMountStatus,
     ServiceNavigationSourceInfo,
     ServiceRfLockStatus,
     ServiceSlowState,
+    OrbitActiveTargetReport,
     OrbitCapabilitiesReport,
     OrbitCatalogEntry,
     OrbitCatalogReport,
@@ -99,6 +102,7 @@ from .frame_v2 import (
     OrbitPredictionSample,
     OrbitStatus,
     OrbitStatusReport,
+    OrbitUploadMode,
     OrbitUploadProgress,
 )
 
@@ -405,6 +409,22 @@ def build_service_set_manual_geo_tx(request_id: int, target_request_id: int, ena
     )
 
 
+def build_service_set_manual_beam(request_id: int, role: int, theta_deg: float, phi_deg: float) -> bytes:
+    """Encode a native array direction in degrees for RX (0) or TX (1)."""
+    if role not in (0, 1) or not (-70.0 <= theta_deg <= 70.0 and -360.0 <= phi_deg <= 360.0):
+        raise CodecError("Manual beam role or angle out of range")
+    return _build_service_control(
+        request_id, ServiceControlOp.SET_MANUAL_BEAM, struct.pack("<Bff", role, theta_deg, phi_deg)
+    )
+
+
+def build_service_set_array_enabled(request_id: int, role: int, enabled: bool) -> bytes:
+    """Encode the on/off request for the RX (0) or TX (1) array."""
+    if role not in (0, 1):
+        raise CodecError("Array role out of range")
+    return _build_service_control(request_id, ServiceControlOp.SET_ARRAY_ENABLED, bytes((role, int(enabled))))
+
+
 def build_service_set_capture_profile(request_id: int, support_full: bool) -> bytes:
     return _build_service_control(
         request_id,
@@ -444,6 +464,8 @@ ORBIT_SCHEMA_VERSION = 1
 # 保持既有 1024B Orbit DATA 合同：请求头 6B + offset/length 6B + chunk 1012B。
 ORBIT_UPLOAD_CHUNK_MAX = 1012
 ORBIT_FEATURE_SKY_SNAPSHOT = 1 << 3
+ORBIT_FEATURE_CATALOG_SYNC = 1 << 4
+ORBIT_CATALOG_SYNC_PAGE_SIZE = 3
 
 
 def _build_orbit_request(request_id: int, operation: OrbitOperation, payload: bytes = b"") -> bytes:
@@ -524,12 +546,43 @@ def build_orbit_select(request_id: int, norad_id: int) -> bytes:
     return _build_orbit_request(request_id, OrbitOperation.SELECT, struct.pack("<I", norad_id))
 
 
-def build_orbit_upload_begin(request_id: int, file_size: int, crc32: int) -> bytes:
+def build_orbit_catalog_sync(request_id: int, page: int = 0) -> bytes:
+    if not 0 <= page <= 0xFFFF:
+        raise CodecError("orbit catalog page out of range")
+    return _build_orbit_request(request_id, OrbitOperation.CATALOG_SYNC, struct.pack("<H", page))
+
+
+def build_orbit_active_target(request_id: int) -> bytes:
+    return _build_orbit_request(request_id, OrbitOperation.ACTIVE_TARGET)
+
+
+def build_orbit_delete(request_id: int, generation: int, norad_ids: tuple[int, ...]) -> bytes:
+    if (
+        not 0 <= generation <= 0xFFFFFFFF
+        or not 1 <= len(norad_ids) <= 32
+        or len(set(norad_ids)) != len(norad_ids)
+        or any(not 1 <= norad <= 339999 for norad in norad_ids)
+    ):
+        raise CodecError("orbit delete generation or NORAD IDs invalid")
+    return _build_orbit_request(
+        request_id, OrbitOperation.DELETE,
+        struct.pack("<IB", generation, len(norad_ids)) + struct.pack(f"<{len(norad_ids)}I", *norad_ids),
+    )
+
+
+def build_orbit_upload_begin(
+    request_id: int, file_size: int, crc32: int, mode: OrbitUploadMode = OrbitUploadMode.REPLACE,
+) -> bytes:
     if not (1 <= file_size <= 0xFFFFFFFF) or not (0 <= crc32 <= 0xFFFFFFFF):
         raise CodecError("orbit upload size/crc out of range")
-    return _build_orbit_request(
-        request_id, OrbitOperation.UPLOAD_BEGIN, struct.pack("<II", file_size, crc32)
-    )
+    try:
+        mode = OrbitUploadMode(mode)
+    except ValueError as exc:
+        raise CodecError("orbit upload mode invalid") from exc
+    payload = struct.pack("<II", file_size, crc32)
+    if mode != OrbitUploadMode.REPLACE:
+        payload += bytes([mode])
+    return _build_orbit_request(request_id, OrbitOperation.UPLOAD_BEGIN, payload)
 
 
 def build_orbit_upload_chunk(request_id: int, offset: int, chunk: bytes) -> bytes:
@@ -724,6 +777,24 @@ def decode_service_receiver_signal(data: bytes) -> ServiceReceiverSignal:
     ):
         raise CodecError("SERVICE_RECEIVER_SIGNAL invalid sample")
     return ServiceReceiverSignal(schema, timestamp, epoch, metric, quality, age_ms, value)
+
+
+def decode_service_rf_actuation(data: bytes) -> ServiceRfActuation:
+    """Decode successful array writes and the most recent correlated owner result."""
+    if len(data) != 13:
+        raise CodecError("SERVICE_RF_ACTUATION invalid length")
+    schema, timestamp, valid, enabled, request_id, operation, result_code = struct.unpack("<BIBBIBB", data)
+    _require_service_schema(schema, "SERVICE_RF_ACTUATION")
+    if valid & ~0x03 or enabled & ~valid:
+        raise CodecError("SERVICE_RF_ACTUATION invalid array mask")
+    if request_id:
+        if operation not in (ServiceControlOp.SET_MANUAL_BEAM, ServiceControlOp.SET_ARRAY_ENABLED):
+            raise CodecError("SERVICE_RF_ACTUATION invalid operation")
+        if result_code > ServiceResultCode.INTERNAL_ERROR:
+            raise CodecError("SERVICE_RF_ACTUATION invalid result")
+    elif operation or result_code:
+        raise CodecError("SERVICE_RF_ACTUATION result has no request")
+    return ServiceRfActuation(timestamp, valid, enabled, request_id, operation, result_code)
 
 
 def decode_service_manual_geo_status(data: bytes) -> ServiceManualGeoStatus:
@@ -948,6 +1019,7 @@ def decode_orbit_report(data: bytes):
         OrbitOperation.SELECT,
         OrbitOperation.UPLOAD_END,
         OrbitOperation.UPLOAD_ABORT,
+        OrbitOperation.DELETE,
     ):
         if len(data) != offset:
             raise CodecError("ORBIT_REPORT unexpected acknowledgement payload")
@@ -959,7 +1031,13 @@ def decode_orbit_report(data: bytes):
             raise CodecError("ORBIT_CAPABILITIES invalid length")
         return OrbitCapabilitiesReport(*header, *struct.unpack_from(fmt, data, offset))
 
-    if operation == OrbitOperation.CATALOG:
+    if operation == OrbitOperation.ACTIVE_TARGET:
+        fmt = "<IIQQBBfff"
+        if len(data) != offset + struct.calcsize(fmt):
+            raise CodecError("ORBIT_ACTIVE_TARGET invalid length")
+        return OrbitActiveTargetReport(*header, *struct.unpack_from(fmt, data, offset))
+
+    if operation in (OrbitOperation.CATALOG, OrbitOperation.CATALOG_SYNC):
         fixed_fmt = "<IHHBBBBIII"
         fixed_size = struct.calcsize(fixed_fmt)
         if len(data) < offset + fixed_size:
@@ -978,7 +1056,31 @@ def decode_orbit_report(data: bytes):
         ) = struct.unpack_from(fixed_fmt, data, offset)
         offset += fixed_size
         entries = []
-        for _ in range(count):
+        if operation == OrbitOperation.CATALOG_SYNC:
+            first = page * ORBIT_CATALOG_SYNC_PAGE_SIZE
+            expected_count = min(ORBIT_CATALOG_SYNC_PAGE_SIZE, max(0, total_entries - first))
+            if count != expected_count or (page > 0 and count == 0):
+                raise CodecError("ORBIT_CATALOG_SYNC invalid page size")
+            for _ in range(count):
+                entry_size = struct.calcsize("<IQB")
+                if offset + entry_size > len(data):
+                    raise CodecError("ORBIT_CATALOG_SYNC entry header overflow")
+                norad_id, epoch_us, name_len = struct.unpack_from("<IQB", data, offset)
+                offset += entry_size
+                end = offset + name_len
+                if not 1 <= norad_id <= 339999 or epoch_us == 0 or not 1 <= name_len <= 48 or end + 138 > len(data):
+                    raise CodecError("ORBIT_CATALOG_SYNC invalid entry")
+                try:
+                    name = data[offset:end].decode("ascii")
+                    line1 = data[end:end + 69].decode("ascii")
+                    line2 = data[end + 69:end + 138].decode("ascii")
+                except UnicodeDecodeError as exc:
+                    raise CodecError("ORBIT_CATALOG_SYNC entry must be ASCII") from exc
+                if not line1.startswith("1 ") or not line2.startswith("2 "):
+                    raise CodecError("ORBIT_CATALOG_SYNC invalid TLE lines")
+                entries.append(OrbitCatalogEntry(norad_id, epoch_us // 1000000, name, "", epoch_us, line1, line2))
+                offset = end + 138
+        for _ in range(count if operation == OrbitOperation.CATALOG else 0):
             if offset + 10 > len(data):
                 raise CodecError("ORBIT_CATALOG entry header overflow")
             norad_id, epoch_unix_s, name_len, source_len = struct.unpack_from("<IIBB", data, offset)
@@ -1612,9 +1714,13 @@ __all__ = [
     "build_service_subscribe", "build_service_set_control_mode",
     "build_service_apply_rf", "build_service_set_tx_enable",
     "build_service_apply_manual_geo",
+    "build_service_set_manual_beam",
+    "build_service_set_array_enabled",
     "build_service_set_manual_geo_tx",
     "build_service_set_capture_profile",
     "ORBIT_SCHEMA_VERSION", "ORBIT_UPLOAD_CHUNK_MAX", "ORBIT_FEATURE_SKY_SNAPSHOT",
+    "ORBIT_FEATURE_CATALOG_SYNC", "ORBIT_CATALOG_SYNC_PAGE_SIZE",
+    "build_orbit_active_target", "build_orbit_catalog_sync", "build_orbit_delete",
     "build_orbit_capabilities", "build_orbit_scan", "build_orbit_catalog",
     "build_orbit_current", "build_orbit_sky_snapshot", "build_orbit_predict", "build_orbit_prediction_page",
     "build_orbit_select", "build_orbit_upload_begin", "build_orbit_upload_chunk",
@@ -1634,6 +1740,7 @@ __all__ = [
     "decode_service_component_health",
     "decode_service_capabilities", "decode_service_control_response",
     "decode_service_manual_geo_status",
+    "decode_service_rf_actuation",
     "decode_orbit_report",
 ]
 

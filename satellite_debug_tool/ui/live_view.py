@@ -8,6 +8,8 @@ constructed by :meth:`ensure_presentation` on first engineering-Live access.
 from __future__ import annotations
 
 import time
+import zlib
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -42,6 +44,7 @@ from satellite_debug_tool.core.config import Settings
 from satellite_debug_tool.core.data import DataStore, EventRecord, StateStore
 from satellite_debug_tool.core.link_trace import trace_message
 from satellite_debug_tool.core.product import (
+    Availability,
     CustomerCaptureStage,
     CustomerRecordingState,
     ProductServiceStore,
@@ -68,16 +71,30 @@ from satellite_debug_tool.core.protocol import (
     GnssSignalReport,
     GnssSkyReport,
     StateReport,
+    ORBIT_CATALOG_SYNC_PAGE_SIZE,
     ORBIT_FEATURE_SKY_SNAPSHOT,
+    OrbitActiveTargetReport,
+    OrbitCatalogEntry,
+    OrbitCatalogReport,
     OrbitCapabilitiesReport,
     OrbitOperation,
+    OrbitPassPage,
+    OrbitPredictionPage,
+    OrbitUploadMode,
+    OrbitUploadProgress,
     OrbitSkyReport,
     OrbitStatus,
     OrbitStatusReport,
+    build_orbit_active_target,
     build_orbit_capabilities,
+    build_orbit_catalog_sync,
+    build_orbit_delete,
     build_orbit_select,
     build_orbit_sky_snapshot,
     build_orbit_upload_abort,
+    build_orbit_upload_begin,
+    build_orbit_upload_chunk,
+    build_orbit_upload_end,
 )
 from satellite_debug_tool.core.session import (
     CaptureProfileController,
@@ -116,7 +133,31 @@ from satellite_debug_tool.ui.grouped_chart_widget import GroupedChartWidget
 
 DEVICE_ACTIVITY_TIMEOUT_S = 3.0
 ORBIT_SKY_REQUEST_TIMEOUT_S = 3.0
+ORBIT_CATALOG_READ_TIMEOUT_S = 3.0
 TRANSPORT_WORKER_STOP_TIMEOUT_MS = 1000
+
+
+@dataclass
+class _OrbitCatalogRead:
+    request_id: int
+    scope: object
+    deadline: float
+    generation: Optional[int] = None
+    next_page: int = 0
+
+
+@dataclass
+class _OrbitCatalogWrite:
+    scope: object
+    expected: dict[int, tuple[int, str, str] | None]
+    data: bytes = b""
+    replace: bool = False
+    background: bool = False
+    offset: int = 0
+    acknowledged: bool = False
+    readback_request: int = 0
+    target_norad: Optional[int] = None
+    recovering: bool = False
 
 
 class LiveView(QWidget):
@@ -138,6 +179,7 @@ class LiveView(QWidget):
     capture_profile_resync_changed = Signal(bool)
     orbit_capability_changed = Signal(bool)
     orbit_mutation_timeout = Signal(object)
+    orbit_catalog_write_finished = Signal(bool)
 
     def __init__(
         self,
@@ -185,6 +227,20 @@ class LiveView(QWidget):
         self._event_log = self._session_core.event_log
         self._gnss_store = self._session_core.gnss_store
         self._orbit_store = self._session_core.orbit_store
+        from satellite_debug_tool.core.orbit_catalog import get_orbit_library
+        from satellite_debug_tool.edition import edition_of
+
+        self._orbit_library = get_orbit_library(edition_of(settings))
+        self._orbit_catalog_timer = QTimer(self)
+        self._orbit_catalog_timer.setInterval(1000)
+        self._orbit_catalog_timer.timeout.connect(self._orbit_catalog_tick)
+        self._orbit_catalog_read: Optional[_OrbitCatalogRead] = None
+        self._orbit_catalog_write: Optional[_OrbitCatalogWrite] = None
+        self._orbit_catalog_scope = None
+        self._orbit_device_key: Optional[str] = None
+        self._orbit_active_request = 0
+        self._orbit_background_retry_at = 0.0
+        self._orbit_library.sync_requested.connect(self._try_orbit_background_update)
         self._orbit_sky_consumers: set[str] = set()
         self._orbit_sky_request_active = False
         self._orbit_sky_request_id = 0
@@ -216,6 +272,10 @@ class LiveView(QWidget):
         self._orbit_store.capability_changed.connect(self._on_orbit_capability_changed)
         self._orbit_store.changed.connect(self._on_orbit_store_changed)
         self._orbit_store.cleared.connect(self._release_orbit_mutation)
+        self._orbit_store.cleared.connect(self._clear_orbit_catalog_session)
+        self._session_core.telemetry_epoch_changed.connect(
+            self._on_orbit_telemetry_epoch_changed
+        )
         self._event_log.event_added.connect(self._on_event_added_for_chart)
         self._profile_store.profile_changed.connect(self._on_profile_changed_sync)
         self._session_core.record_received.connect(self._on_session_record)
@@ -514,18 +574,348 @@ class LiveView(QWidget):
         return self._orbit_store.available and (model or "").casefold() == "ufd45"
 
     def select_orbit_tracking_target(self, norad_id: int) -> bool:
-        """Request one tracking target through the lease shared with catalog mutations."""
+        """Request a tracking target and verify the resulting active selection."""
         norad_id = int(norad_id)
         if not 0 <= norad_id <= 0xFFFFFFFF or (norad_id == 0 and not self.orbit_geo_supported()):
             return False
+        if self._orbit_store.catalog_sync_supported:
+            if not self.orbit_catalog_write_available():
+                return False
+            entries = {entry.norad_id: entry for entry in self._orbit_store.catalog_snapshot().entries}
+            if norad_id != 0 and norad_id not in entries:
+                return False
+            expected = {norad_id: self._orbit_tle_facts(entries[norad_id])} if norad_id else {}
+            self._orbit_active_request = 0
+            self._orbit_store.expect_active_target(0)
+            self._orbit_catalog_write = _OrbitCatalogWrite(self._orbit_scope(), expected, target_norad=norad_id)
         request_id = self.next_product_request_id()
-        return self._send_orbit_mutation(
+        if self._send_orbit_mutation(
             OrbitOperation.SELECT, request_id, build_orbit_select(request_id, norad_id),
             (("norad_id", norad_id),),
-        )
+        ):
+            return True
+        self._orbit_catalog_write = None
+        return False
 
     def _send_orbit_query(self, frame: bytes) -> bool:
         return self._send_control_frame(frame, operation=SessionOperationClass.READ_ONLY_QUERY)
+
+    def _orbit_scope(self):
+        scope = self._session_core.device_scope()
+        authorization = getattr(self._managed_runtime, "identity_authorization_scope", None)
+        if (
+            self.is_device_online()
+            and (self._managed_runtime is None or authorization is not None)
+            and self._orbit_store.catalog_sync_supported
+            and scope.has_immutable_identity
+            and scope.identity_facts_consistent
+            and self._session_core.operation_scope_matches(scope)
+        ):
+            return scope, authorization
+        return None
+
+    def _clear_orbit_catalog_session(self) -> None:
+        if self._orbit_device_key is not None:
+            self._orbit_library.remove_device(self._orbit_device_key)
+            self._orbit_device_key = None
+        self._orbit_catalog_scope = None
+        self._orbit_catalog_read = None
+        self._orbit_active_request = 0
+        self._orbit_store.cancel_catalog_queries()
+
+    def refresh_orbit_catalog(self) -> bool:
+        if not self._is_connected or not self._orbit_store.catalog_sync_supported:
+            return False
+        if self._orbit_catalog_read is not None:
+            if time.monotonic() < self._orbit_catalog_read.deadline:
+                return False
+        self._orbit_catalog_read = _OrbitCatalogRead(
+            self.next_product_request_id(), self._orbit_scope(), time.monotonic() + ORBIT_CATALOG_READ_TIMEOUT_S,
+        )
+        return self._send_orbit_catalog_page()
+
+    def _send_orbit_catalog_page(self) -> bool:
+        read = self._orbit_catalog_read
+        if read is None:
+            return False
+        self._orbit_store.expect_catalog_page(read.request_id, read.next_page)
+        if self._send_orbit_query(build_orbit_catalog_sync(read.request_id, read.next_page)):
+            return True
+        self._orbit_catalog_read = None
+        return False
+
+    def _request_orbit_active_target(self) -> bool:
+        if not self._is_connected or not self._orbit_store.catalog_sync_supported:
+            return False
+        request_id = self.next_product_request_id()
+        self._orbit_active_request = request_id
+        self._orbit_store.expect_active_target(request_id)
+        if self._send_orbit_query(build_orbit_active_target(request_id)):
+            return True
+        self._orbit_active_request = 0
+        self._orbit_store.expect_active_target(0)
+        return False
+
+    def _confirm_orbit_catalog(self, report: OrbitCatalogReport) -> None:
+        read = self._orbit_catalog_read
+        if (
+            read is None or report.request_id != read.request_id
+            or report.page != read.next_page
+            or report.operation != OrbitOperation.CATALOG_SYNC
+        ):
+            return
+        write = self._orbit_catalog_write
+        if read.generation is not None and read.generation != report.generation:
+            self._orbit_catalog_read = None
+            if write is not None and write.readback_request == read.request_id:
+                self._start_orbit_catalog_readback()
+            else:
+                self.refresh_orbit_catalog()
+            return
+        read.generation = report.generation
+        if (report.page + 1) * ORBIT_CATALOG_SYNC_PAGE_SIZE < report.total_entries:
+            read.next_page += 1
+            self._send_orbit_catalog_page()
+            return
+        self._orbit_catalog_read = None
+        snapshot = self._orbit_store.catalog_snapshot()
+        if not snapshot.complete or snapshot.request_id != read.request_id:
+            return
+        current_scope = self._orbit_scope()
+        if read.scope is not None and read.scope == current_scope:
+            self._orbit_catalog_scope = read.scope
+            key = repr((read.scope[0].endpoint, read.scope[0].immutable_identity_facts))
+            if key != self._orbit_device_key and self._orbit_device_key is not None:
+                self._orbit_library.remove_device(self._orbit_device_key)
+            self._orbit_device_key = key
+            self._orbit_library.set_device_catalog(key, {
+                entry.norad_id: entry.epoch_unix_us for entry in snapshot.entries
+            })
+        if (
+            write is None or write.target_norad is not None
+            or write.readback_request != report.request_id
+        ):
+            return
+        actual = {entry.norad_id: self._orbit_tle_facts(entry) for entry in snapshot.entries}
+        matched = (
+            write.scope == current_scope and
+            (not write.replace or actual.keys() == write.expected.keys()) and
+            all(actual.get(norad) == facts for norad, facts in write.expected.items())
+        )
+        if matched or write.acknowledged:
+            self._finish_orbit_catalog_write(matched)
+        else:
+            # A lost final ACK can race the device's file commit.
+            write.readback_request = 0
+
+    @staticmethod
+    def _orbit_tle_facts(entry) -> tuple[int, str, str]:
+        epoch_us = entry.epoch_unix_us if isinstance(entry, OrbitCatalogEntry) else entry.epoch_us
+        return epoch_us, entry.line1, entry.line2
+
+    def _orbit_device_context(self) -> tuple[object, str]:
+        scope = self._orbit_scope()
+        if scope is None:
+            return None, ""
+        device = scope[0]
+        host, port = device.endpoint or ("", 0)
+        identity = device.product_serial_number or device.debug_serial_number or device.product_device_uid
+        label = " · ".join(part for part in (device.hardware_type.upper(), identity, f"{host}:{port}") if part)
+        return scope, label
+
+    def orbit_catalog_write_available(self) -> bool:
+        scope = self._orbit_scope()
+        return bool(
+            scope is not None and scope == self._orbit_catalog_scope
+            and self._orbit_store.catalog_snapshot().complete and self._orbit_mutation is None
+        )
+
+    def write_orbit_library_entries(self, entries, mode: OrbitUploadMode) -> bool:
+        from satellite_debug_tool.core.orbit_catalog import encode_tle
+
+        if not entries or not self.orbit_catalog_write_available():
+            return False
+        selected_by_id = {}
+        for entry in entries:
+            old = selected_by_id.get(entry.norad_id)
+            if old is None or entry.epoch_us > old.epoch_us:
+                selected_by_id[entry.norad_id] = entry
+        entries = tuple(selected_by_id.values())
+        snapshot = self._orbit_store.catalog_snapshot()
+        current = {entry.norad_id: self._orbit_tle_facts(entry) for entry in snapshot.entries}
+        if mode == OrbitUploadMode.EXISTING_ONLY:
+            entries = tuple(entry for entry in entries if entry.norad_id in current)
+        expected: dict[int, tuple[int, str, str] | None] = {}
+        for entry in entries:
+            old = current.get(entry.norad_id)
+            incoming = self._orbit_tle_facts(entry)
+            if mode == OrbitUploadMode.REPLACE or old is None or incoming[0] > old[0]:
+                expected[entry.norad_id] = incoming
+            else:
+                expected[entry.norad_id] = old
+        cap = self._orbit_store.capabilities
+        data = encode_tle(entries)
+        count = len(expected) if mode == OrbitUploadMode.REPLACE else len(current.keys() | expected.keys())
+        if not expected or cap is None or count > cap.max_catalog_entries or not 1 <= len(data) <= cap.max_file_size:
+            return False
+        request_id = self.next_product_request_id()
+        self._orbit_catalog_write = _OrbitCatalogWrite(
+            self._orbit_scope(), expected, data=data,
+            replace=mode == OrbitUploadMode.REPLACE, background=mode == OrbitUploadMode.EXISTING_ONLY,
+        )
+        if self._send_orbit_mutation(
+            OrbitOperation.UPLOAD_BEGIN, request_id,
+            build_orbit_upload_begin(request_id, len(data), zlib.crc32(data) & 0xFFFFFFFF, mode),
+            (("mode", mode.name), ("norad_ids", tuple(expected))),
+        ):
+            return True
+        self._orbit_catalog_write = None
+        return False
+
+    def delete_orbit_catalog_entries(self, generation: int, norad_ids: tuple[int, ...]) -> bool:
+        snapshot = self._orbit_store.catalog_snapshot()
+        if (
+            not self.orbit_catalog_write_available()
+            or not 1 <= len(norad_ids) <= 32
+            or len(set(norad_ids)) != len(norad_ids)
+            or snapshot.generation != generation
+            or not set(norad_ids).issubset({entry.norad_id for entry in snapshot.entries})
+        ):
+            return False
+        request_id = self.next_product_request_id()
+        self._orbit_catalog_write = _OrbitCatalogWrite(self._orbit_scope(), dict.fromkeys(norad_ids))
+        if self._send_orbit_mutation(
+            OrbitOperation.DELETE, request_id, build_orbit_delete(request_id, generation, norad_ids),
+            (("catalog_generation", generation), ("norad_ids", norad_ids)),
+        ):
+            return True
+        self._orbit_catalog_write = None
+        return False
+
+    def _start_orbit_catalog_readback(self) -> None:
+        self._orbit_catalog_read = None
+        if self.refresh_orbit_catalog() and self._orbit_catalog_read is not None:
+            self._orbit_catalog_write.readback_request = self._orbit_catalog_read.request_id
+
+    def _finish_orbit_catalog_write(self, confirmed: bool) -> None:
+        write = self._orbit_catalog_write
+        self._release_orbit_mutation()
+        if write is not None and not confirmed and write.background:
+            self._orbit_background_retry_at = time.monotonic() + 60.0
+        self.orbit_catalog_write_finished.emit(confirmed)
+        self.status_message.emit(
+            tr("Orbit write confirmed by device") if confirmed else tr("Orbit write could not be confirmed"),
+            3500,
+        )
+
+    def _handle_orbit_catalog_write_report(self, report: object) -> bool:
+        pending = self._orbit_mutation
+        write = self._orbit_catalog_write
+        if pending is None or write is None or not isinstance(report, (OrbitUploadProgress, OrbitStatusReport)):
+            return False
+        _, request_id, operation = pending
+        if (report.request_id, report.operation) != (request_id, operation):
+            return False
+        if self._orbit_scope() != write.scope or report.status != OrbitStatus.OK:
+            self._finish_orbit_catalog_write(False)
+            if report.status == OrbitStatus.STALE_GENERATION:
+                self.refresh_orbit_catalog()
+            return True
+        if isinstance(report, OrbitUploadProgress):
+            if operation == OrbitOperation.UPLOAD_BEGIN:
+                if report.acknowledged_size != len(write.data):
+                    return True
+            elif write.offset != report.acknowledged_size:
+                return True
+            chunk = write.data[write.offset:write.offset + 768]
+            if chunk:
+                frame = build_orbit_upload_chunk(request_id, write.offset, chunk)
+                write.offset += len(chunk)
+                next_operation = OrbitOperation.UPLOAD_CHUNK
+            else:
+                frame = build_orbit_upload_end(request_id)
+                next_operation = OrbitOperation.UPLOAD_END
+            if not self._send_orbit_mutation(next_operation, request_id, frame):
+                self._finish_orbit_catalog_write(False)
+            return True
+        if operation in (OrbitOperation.UPLOAD_END, OrbitOperation.DELETE, OrbitOperation.SELECT):
+            write.acknowledged = True
+            self._orbit_mutation_timer.start()
+            if operation == OrbitOperation.SELECT:
+                self._request_orbit_active_target()
+            else:
+                self._start_orbit_catalog_readback()
+        return True
+
+    def _confirm_orbit_active_target(self, report: OrbitActiveTargetReport) -> None:
+        if report.request_id != self._orbit_active_request:
+            return
+        self._orbit_active_request = 0
+        write = self._orbit_catalog_write
+        if write is None or write.target_norad is None or not (write.acknowledged or write.recovering):
+            return
+        expected_norad = write.target_norad
+        if self._orbit_scope() == write.scope and (
+            (expected_norad == 0 and not report.is_tle and report.target_id != 0)
+            or (report.is_tle and report.norad_id == expected_norad
+                and report.source == 1 and report.epoch_unix_us == write.expected[expected_norad][0])
+        ):
+            self._finish_orbit_catalog_write(True)
+
+    @Slot()
+    def _try_orbit_background_update(self) -> None:
+        if self._orbit_device_key is None or time.monotonic() < self._orbit_background_retry_at:
+            return
+        if self.orbit_catalog_write_available():
+            entries = self._orbit_library.updates_for_device(self._orbit_device_key)
+            if entries and not self.write_orbit_library_entries(entries, OrbitUploadMode.EXISTING_ONLY):
+                self._orbit_background_retry_at = time.monotonic() + 5.0
+
+    @Slot()
+    def _orbit_catalog_tick(self) -> None:
+        if not self._is_connected or not self._orbit_store.catalog_sync_supported:
+            return
+        scope = self._orbit_scope()
+        if scope != self._orbit_catalog_scope and self._orbit_device_key is not None:
+            self._clear_orbit_catalog_session()
+        write = self._orbit_catalog_write
+        if write is not None and write.scope != scope:
+            self._finish_orbit_catalog_write(False)
+            return
+        if write is not None and write.target_norad is not None:
+            if write.acknowledged or write.recovering:
+                self._request_orbit_active_target()
+            return
+        if write is not None and (write.acknowledged or write.recovering):
+            read = self._orbit_catalog_read
+            if read is None or read.deadline <= time.monotonic():
+                self._start_orbit_catalog_readback()
+        elif scope != self._orbit_catalog_scope:
+            self.refresh_orbit_catalog()
+        if self._orbit_dock is not None and self._orbit_dock.isVisible():
+            self._request_orbit_active_target()
+        self._try_orbit_background_update()
+
+    def _schedule_orbit_prepass(self, report: object) -> None:
+        if self._orbit_device_key is None:
+            return
+        if isinstance(report, OrbitPassPage):
+            job = self._orbit_store.prediction_job
+            if job is None or (job.job_id, job.generation) != (report.job_id, report.generation):
+                return
+            for summary in report.passes:
+                if summary.has_pass and summary.aos_utc_ms > int(time.time() * 1000):
+                    self._orbit_library.schedule_prepass(self._orbit_device_key, summary.norad_id, summary.aos_utc_ms)
+        elif isinstance(report, OrbitPredictionPage):
+            job = self._orbit_store.prediction_job
+            samples = self._orbit_store.prediction_samples()
+            if (job is None or (job.job_id, job.generation) != (report.job_id, report.generation)
+                    or len(samples) != report.total_samples):
+                return
+            for previous, sample in zip(samples, samples[1:]):
+                if not previous.visible and sample.visible and sample.utc_unix_ms > int(time.time() * 1000):
+                    self._orbit_library.schedule_prepass(self._orbit_device_key, job.norad_id, sample.utc_unix_ms)
+                    return
 
     def _send_orbit_mutation(
         self,
@@ -536,10 +926,14 @@ class LiveView(QWidget):
     ) -> bool:
         if not self._is_connected or not self._orbit_store.available:
             return False
+        if self._orbit_store.catalog_sync_supported:
+            scope = self._orbit_scope()
+            if scope is None or scope != self._orbit_catalog_scope:
+                return False
         pending = self._orbit_mutation
         owner = self._orbit_mutation_owner
         if pending is None:
-            if operation not in {OrbitOperation.SELECT, OrbitOperation.SCAN, OrbitOperation.UPLOAD_BEGIN}:
+            if operation not in {OrbitOperation.SELECT, OrbitOperation.SCAN, OrbitOperation.UPLOAD_BEGIN, OrbitOperation.DELETE}:
                 return False
             self._sync_session_transport()
             gateway = self.new_operation_gateway()
@@ -574,6 +968,7 @@ class LiveView(QWidget):
     @Slot()
     def _release_orbit_mutation(self) -> None:
         self._orbit_mutation_timer.stop()
+        self._orbit_catalog_write = None
         pending, self._orbit_mutation = self._orbit_mutation, None
         if pending is not None:
             pending[0].release_operation(self._orbit_mutation_owner)
@@ -584,6 +979,20 @@ class LiveView(QWidget):
         if pending is None:
             return
         gateway, request_id, operation = pending
+        write = self._orbit_catalog_write
+        if write is not None:
+            if operation in (OrbitOperation.UPLOAD_END, OrbitOperation.DELETE, OrbitOperation.SELECT) and not write.recovering:
+                write.recovering = True
+                self._orbit_mutation_timer.start()
+                if operation == OrbitOperation.SELECT:
+                    self._request_orbit_active_target()
+                else:
+                    self._start_orbit_catalog_readback()
+                return
+            if operation in (OrbitOperation.UPLOAD_BEGIN, OrbitOperation.UPLOAD_CHUNK):
+                gateway.send(build_orbit_upload_abort(request_id), operation=SessionOperationClass.MUTATING)
+            self._finish_orbit_catalog_write(False)
+            return
         if operation in {OrbitOperation.UPLOAD_BEGIN, OrbitOperation.UPLOAD_CHUNK, OrbitOperation.UPLOAD_END}:
             gateway.send(build_orbit_upload_abort(request_id), operation=SessionOperationClass.MUTATING)
         self._release_orbit_mutation()
@@ -707,6 +1116,15 @@ class LiveView(QWidget):
             build_orbit_capabilities(self.next_product_request_id()),
             operation=SessionOperationClass.READ_ONLY_QUERY,
         )
+
+    @Slot(int, object)
+    def _on_orbit_telemetry_epoch_changed(self, _epoch: int, _endpoint: object) -> None:
+        QTimer.singleShot(0, self._probe_online_orbit_capabilities)
+
+    @Slot()
+    def _probe_online_orbit_capabilities(self) -> None:
+        if self._device_connection_phase is DeviceConnectionPhase.ONLINE:
+            self.probe_orbit_capabilities()
 
     def next_product_request_id(self) -> int:
         return self._session_core.next_request_id()
@@ -948,8 +1366,7 @@ class LiveView(QWidget):
 
         self._orbit_btn = QPushButton("Orbit/TLE")
         self._orbit_btn.setMinimumSize(88, 29)
-        self._orbit_btn.setEnabled(False)
-        self._orbit_btn.setToolTip(tr("Open the XESA01 satellite catalog and prediction window"))
+        self._orbit_btn.setToolTip(tr("Open the satellite catalog and prediction window"))
         self._orbit_btn.clicked.connect(self._toggle_orbit)
         self._toolbar.addWidget(self._orbit_btn)
 
@@ -1373,7 +1790,6 @@ class LiveView(QWidget):
         ):
             self._try_start_armed_customer_recording()
             self._try_restore_customer_profile()
-            QTimer.singleShot(0, self.probe_orbit_capabilities)
             if self._customer_auto_debug and not self._debug_controller.enabled:
                 QTimer.singleShot(0, lambda: self.request_debug_mode(True))
 
@@ -1481,7 +1897,17 @@ class LiveView(QWidget):
             )
 
         self._render_connection_phase()
+        if phase != DeviceConnectionPhase.ONLINE:
+            self._orbit_catalog_timer.stop()
+            self._clear_orbit_catalog_session()
+            if self._orbit_catalog_write is not None:
+                self._finish_orbit_catalog_write(False)
+            else:
+                self._release_orbit_mutation()
         if phase == DeviceConnectionPhase.ONLINE:
+            if self._orbit_store.catalog_sync_supported:
+                self._orbit_catalog_timer.start()
+            QTimer.singleShot(0, self._probe_online_orbit_capabilities)
             self.status_message.emit(tr("Device online"), 2500)
         elif phase == DeviceConnectionPhase.WAITING:
             self.status_message.emit(tr("Waiting for device..."), 0)
@@ -1520,7 +1946,6 @@ class LiveView(QWidget):
             self._try_restore_customer_profile()
             if not self._product_subscription_controller.confirmed:
                 self._start_product_subscription()
-            QTimer.singleShot(0, self.probe_orbit_capabilities)
 
     def _check_device_activity(self) -> None:
         if (
@@ -1563,7 +1988,6 @@ class LiveView(QWidget):
             handshake_enabled=self._worker is not None,
         )
         self._debug_controller.set_connected(True)
-        QTimer.singleShot(0, self.probe_orbit_capabilities)
         # Customer product telemetry is intentionally independent of the
         # dynamic Debug profile handshake. Send its subscription as soon as the
         # transport is usable; profile negotiation continues in parallel.
@@ -1637,9 +2061,6 @@ class LiveView(QWidget):
         if hardware:
             self._apply_hardware_to_presentation(hardware)
         self._gnss_btn.setEnabled(self._gnss_store.has_data())
-        self._orbit_btn.setEnabled(
-            bool(self._orbit_store.available and self._is_connected)
-        )
         self._frame_count_label.setText(f"FRM {self._frame_count}")
         self._error_count_label.setText(f"ERR {self._error_count}")
         self._render_recording_state()
@@ -2001,7 +2422,6 @@ class LiveView(QWidget):
         self._active_connection_config = None
         if self._presentation_ready:
             self._gnss_btn.setEnabled(False)
-            self._orbit_btn.setEnabled(False)
 
     def _on_debug_toggled(self):
         target = not self._debug_controller.enabled
@@ -2131,6 +2551,9 @@ class LiveView(QWidget):
         """Stop this view's owned transport without touching a managed Broker."""
 
         self.deactivate_view()
+        self._orbit_catalog_timer.stop()
+        self._clear_orbit_catalog_session()
+        self._release_orbit_mutation()
         if self._customer_binding is not None:
             if self._is_recording:
                 if self._customer_recording:
@@ -2247,19 +2670,28 @@ class LiveView(QWidget):
         roll_ch, pitch_ch, _ = self._attitude.get_channel_selections()
         yaw_ch, yaw_reference = self._attitude_yaw_input(hw)
         self._attitude.set_yaw_reference(yaw_reference)
-        roll_val = _latest(roll_ch) or 0.0
-        pitch_val = _latest(pitch_ch) or 0.0
-        yaw_val = _latest(yaw_ch) or 0.0
-        self._attitude.update_attitude(
-            roll_val, pitch_val, yaw_val, roll_ch, pitch_ch, yaw_ch
-        )
-
         tgt_az_ch, tgt_el_ch, ant_az_ch, ant_el_ch = (
             self._attitude.get_pointing_selections()
         )
+        is_ufd45 = hw is not None and hw.casefold() == "ufd45"
+        if is_ufd45:
+            op = self._session_core.legacy_projector.snapshot().operation
+            roll_val, pitch_val, yaw_val, ant_az, ant_el = (
+                value.value if value.availability is Availability.VALID else None
+                for value in (op.roll_deg, op.pitch_deg, op.yaw_deg, op.beam_az_deg, op.beam_el_deg)
+            )
+        else:
+            roll_val = _latest(roll_ch) or 0.0
+            pitch_val = _latest(pitch_ch) or 0.0
+            yaw_val = _latest(yaw_ch) or 0.0
+            ant_az = _latest(ant_az_ch)
+            ant_el = _latest(ant_el_ch)
+        self._attitude.update_attitude(
+            roll_val, pitch_val, yaw_val, roll_ch, pitch_ch, yaw_ch,
+            show_tilt_preview=is_ufd45,
+        )
         self._attitude.update_pointing(
-            _latest(tgt_az_ch), _latest(tgt_el_ch),
-            _latest(ant_az_ch), _latest(ant_el_ch),
+            _latest(tgt_az_ch), _latest(tgt_el_ch), ant_az, ant_el,
         )
 
     # ============================ 录制 / 导入 / 清空 ============================
@@ -2943,16 +3375,33 @@ class LiveView(QWidget):
     @Slot(bool)
     def _on_orbit_capability_changed(self, available: bool) -> None:
         enabled = bool(available and self._is_connected)
-        if self._presentation_ready:
-            self._orbit_btn.setEnabled(enabled)
         self.orbit_capability_changed.emit(enabled)
+        if self._orbit_store.catalog_sync_supported and enabled:
+            self._orbit_catalog_timer.start()
+            self.refresh_orbit_catalog()
+        else:
+            self._orbit_catalog_timer.stop()
+            self._clear_orbit_catalog_session()
         self._sync_orbit_sky_timer()
         if self._orbit_sky_timer.isActive():
             QTimer.singleShot(0, self.request_orbit_sky_refresh)
 
     @Slot(object)
     def _on_orbit_store_changed(self, report: object) -> None:
+        if self._handle_orbit_catalog_write_report(report):
+            return
+        if isinstance(report, OrbitCatalogReport) and report.operation == OrbitOperation.CATALOG_SYNC:
+            self._confirm_orbit_catalog(report)
+            return
+        if isinstance(report, OrbitActiveTargetReport):
+            self._confirm_orbit_active_target(report)
+            return
+        self._schedule_orbit_prepass(report)
         if isinstance(report, OrbitCapabilitiesReport):
+            if self._orbit_store.catalog_sync_supported and self._is_connected:
+                if not self._orbit_catalog_timer.isActive():
+                    self._orbit_catalog_timer.start()
+                    self.refresh_orbit_catalog()
             self._sync_orbit_sky_timer()
             return
         if isinstance(report, OrbitStatusReport) and report.operation == OrbitOperation.SKY_SNAPSHOT:
@@ -3023,9 +3472,7 @@ class LiveView(QWidget):
 
     def _toggle_orbit(self) -> None:
         if not self._orbit_store.available:
-            self.status_message.emit(tr("The connected firmware does not advertise Orbit/TLE support"), 3500)
             self.probe_orbit_capabilities()
-            return
         if self._orbit_dock is None:
             from satellite_debug_tool.ui.orbit_widget import OrbitWidget
 
@@ -3039,8 +3486,15 @@ class LiveView(QWidget):
                 send_mutation=self._send_orbit_mutation,
                 select_target=self.select_orbit_tracking_target,
                 geo_supported=self.orbit_geo_supported,
+                library=self._orbit_library,
+                refresh_catalog_sync=self.refresh_orbit_catalog,
+                write_library_entries=self.write_orbit_library_entries,
+                delete_catalog_entries=self.delete_orbit_catalog_entries,
+                catalog_write_available=self.orbit_catalog_write_available,
+                device_context=self._orbit_device_context,
             )
             self.orbit_mutation_timeout.connect(self._orbit_widget.on_mutation_timeout)
+            self.orbit_catalog_write_finished.connect(self._orbit_widget.on_catalog_write_finished)
             self._orbit_widget.set_theme(self._theme)
             self._orbit_widget.status_message.connect(self.status_message)
             self._orbit_dock = QDockWidget(tr("Satellite catalog and orbit prediction — Live"), self)
@@ -3049,6 +3503,8 @@ class LiveView(QWidget):
             self._orbit_dock.setWidget(self._orbit_widget)
             self._orbit_dock.resize(1180, 760)
         self._orbit_dock.setVisible(not self._orbit_dock.isVisible())
+        if self._orbit_dock.isVisible():
+            self._request_orbit_active_target()
 
     # ============================ 主题应用 ============================
 

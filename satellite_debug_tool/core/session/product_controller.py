@@ -29,6 +29,8 @@ from satellite_debug_tool.core.protocol import (
     build_service_apply_rf,
     build_service_apply_manual_geo,
     build_service_set_manual_geo_tx,
+    build_service_set_manual_beam,
+    build_service_set_array_enabled,
     build_service_set_capture_profile,
     build_service_set_control_mode,
     build_service_set_device_mount,
@@ -146,6 +148,8 @@ _PRODUCT_CONTROL_APPLIED_MASKS = {
     ServiceControlOp.APPLY_RF: (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4),
     ServiceControlOp.APPLY_MANUAL_GEO: 0,
     ServiceControlOp.SET_TX_ENABLE: 1 << 5,
+    ServiceControlOp.SET_MANUAL_BEAM: 0,
+    ServiceControlOp.SET_ARRAY_ENABLED: 0,
 }
 _CAPTURE_PROFILE_APPLIED_MASK = 1 << 6
 
@@ -678,7 +682,7 @@ class ProductControlController(QObject):
         service = self._session.customer_service_state()
         ufd45 = service.hardware_type == "ufd45"
         if ufd45:
-            if not service.manual_geo_control_ready:
+            if not service.rf_controls_ready:
                 self.status_changed.emit(ProductControlStatus.NOT_SUPPORTED, {})
                 return False
             mode = self._session.product_store.snapshot().operation.control_mode
@@ -702,6 +706,37 @@ class ProductControlController(QObject):
             frame,
         )
 
+    def request_manual_beam(self, role: int, theta_deg: float, phi_deg: float) -> bool:
+        """Submit a panel-native beam with fresh MANUAL evidence at the fixed endpoint."""
+        service = self._session.customer_service_state()
+        if role not in (0, 1) or not (service.manual_rx_beam_ready, service.manual_tx_beam_ready)[role]:
+            self.status_changed.emit(ProductControlStatus.NOT_SUPPORTED, {})
+            return False
+        mode = self._session.product_store.snapshot().operation.control_mode
+        if mode.availability != Availability.VALID or mode.value != ControlMode.MANUAL:
+            self.status_changed.emit(ProductControlStatus.STATE_NOT_ALLOWED, {})
+            return False
+        if service.hardware_type.startswith("afd01") and (theta_deg < 0.0 or phi_deg < 0.0):
+            self.status_changed.emit(ProductControlStatus.OUT_OF_RANGE, {})
+            return False
+        request_id = secrets.randbelow(0xFFFFFFFF) + 1
+        try:
+            frame = build_service_set_manual_beam(request_id, role, theta_deg, phi_deg)
+        except CodecError:
+            self.status_changed.emit(ProductControlStatus.OUT_OF_RANGE, {})
+            return False
+        return self._begin(request_id, ServiceControlOp.SET_MANUAL_BEAM, (role, theta_deg, phi_deg), frame)
+
+    def request_array_enabled(self, role: int, enabled: bool) -> bool:
+        """Submit an RX or TX array switch to the array owner."""
+        service = self._session.customer_service_state()
+        if role not in (0, 1) or not (service.rx_array_switch_ready, service.tx_array_switch_ready)[role]:
+            self.status_changed.emit(ProductControlStatus.NOT_SUPPORTED, {})
+            return False
+        request_id = secrets.randbelow(0xFFFFFFFF) + 1
+        frame = build_service_set_array_enabled(request_id, role, enabled)
+        return self._begin(request_id, ServiceControlOp.SET_ARRAY_ENABLED, (role, enabled), frame)
+
     def request_rf(
         self,
         rx_frequency_mhz: float,
@@ -723,10 +758,15 @@ class ProductControlController(QObject):
             build_service_apply_rf(request_id, *expected),
         )
 
-    def _manual_geo_access(self) -> Optional[ProductControlStatus]:
-        """Return the failure status of a UFD45 command requiring confirmed manual mode."""
-        if not self._session.customer_service_state().manual_geo_control_ready:
+    def _manual_geo_access(self, operation: ServiceControlOp) -> Optional[ProductControlStatus]:
+        """Return the failure status of a UFD45 command using the GEO parameter source."""
+        service = self._session.customer_service_state()
+        if not service.manual_geo_control_ready:
             return ProductControlStatus.NOT_SUPPORTED
+        if service.rf_controls_ready or (
+            operation == ServiceControlOp.APPLY_MANUAL_GEO and service.manual_geo_direct_apply_ready
+        ):
+            return None
         mode = self._session.product_store.snapshot().operation.control_mode
         if mode.availability != Availability.VALID or mode.value != ControlMode.MANUAL:
             return ProductControlStatus.STATE_NOT_ALLOWED
@@ -735,7 +775,7 @@ class ProductControlController(QObject):
     def request_manual_geo(self, config: ManualGeoConfig) -> bool:
         """Apply a manual GEO target using the shared Product operation lease."""
 
-        failure = self._manual_geo_access()
+        failure = self._manual_geo_access(ServiceControlOp.APPLY_MANUAL_GEO)
         if failure is not None:
             self.status_changed.emit(failure, {})
             return False
@@ -761,7 +801,7 @@ class ProductControlController(QObject):
         if not self._session.operation_scope_matches(confirmed_scope):
             self.status_changed.emit(ProductControlStatus.SESSION_CHANGED, {})
             return False
-        failure = self._manual_geo_access()
+        failure = self._manual_geo_access(ServiceControlOp.SET_TX_ENABLE)
         if failure is not None:
             self.status_changed.emit(failure, {})
             return False
@@ -857,7 +897,7 @@ class ProductControlController(QObject):
         ):
             return
         manual_tx = isinstance(pending.expected, _ManualGeoTxControl)
-        if (manual_tx or pending.operation == ServiceControlOp.APPLY_MANUAL_GEO) and pending.response_received:
+        if pending.response_received:
             return
         try:
             result = ServiceResultCode(response.result_code)
@@ -902,7 +942,7 @@ class ProductControlController(QObject):
             return
         manual_tx = isinstance(pending.expected, _ManualGeoTxControl)
         if manual_tx or pending.operation == ServiceControlOp.APPLY_MANUAL_GEO:
-            failure = self._manual_geo_access()
+            failure = self._manual_geo_access(pending.operation)
             if failure is not None:
                 self._finish_unknown(failure, "Manual GEO access changed before applied readback")
                 return
@@ -953,6 +993,17 @@ class ProductControlController(QObject):
                 self._finish(ProductControlStatus.APPLIED)
             return
 
+        if pending.operation in (ServiceControlOp.SET_MANUAL_BEAM, ServiceControlOp.SET_ARRAY_ENABLED):
+            record = self._session.product_store.rf_actuation_record
+            if record is None or record.request_id != pending.request_id or record.operation != pending.operation:
+                return
+            result = ServiceResultCode(record.result_code)
+            if result != ServiceResultCode.ACCEPTED:
+                self._finish(_RESULT_STATUS[result])
+            else:
+                self._finish(ProductControlStatus.APPLIED, command_sent=True)
+            return
+
         operation = self._session.product_store.snapshot().operation
         matched = False
         if pending.operation == ServiceControlOp.SET_CONTROL_MODE:
@@ -989,6 +1040,8 @@ class ProductControlController(QObject):
         store = self._session.product_store
         if operation == ServiceControlOp.APPLY_MANUAL_GEO or isinstance(expected, _ManualGeoTxControl):
             return store.manual_geo_telemetry_cursor
+        if operation in (ServiceControlOp.SET_MANUAL_BEAM, ServiceControlOp.SET_ARRAY_ENABLED):
+            return store.rf_actuation_telemetry_cursor
         if operation == ServiceControlOp.APPLY_RF:
             return store.slow_telemetry_cursor
         return store.fast_telemetry_cursor
@@ -1036,6 +1089,8 @@ class ProductControlController(QObject):
         self.status_changed.emit(status, {})
 
     def _finish(self, status: ProductControlStatus, **values: Any) -> None:
+        if self._pending is not None:
+            values["operation"] = self._pending.operation
         self._timeout.stop()
         self._pending = None
         self._operation_gateway.release_operation(self._lease_token)
