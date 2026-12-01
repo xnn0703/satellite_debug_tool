@@ -13,6 +13,7 @@ from satellite_debug_tool.core.protocol import (
     ChannelDefEntry,
     CmdType,
     DataReport,
+    ServiceRxBeamPolarization,
     StateDefineTable,
     build_frame,
 )
@@ -226,6 +227,21 @@ class TestRecorderBasic:
 
 
 class TestRecorderRoundTrip:
+    def test_ufd45_rx_only_polarization_replays_with_current_decoder(self, tmp_path: Path) -> None:
+        path = tmp_path / "ufd45-rx-only.sdb"
+        rx = build_frame(0x33, struct.pack("<BIIBB", 1, 50, 40, 1, 0))
+        recorder = DataRecorder(path, format_version=SDB_VERSION_V3)
+        assert recorder.start()
+        assert recorder.write_frame(rx, host_timestamp_ns=123_000_000)
+        _wait_recorder_flush(recorder, 1)
+        assert recorder.stop()
+
+        recorded = DataImporter.open_sdb(path)
+        assert recorded.quality["complete"]
+        assert list(recorded.iter_timed_records()) == [
+            (123_000_000, ServiceRxBeamPolarization(1, 50, 40, True, 0)),
+        ]
+
     def test_round_trip(self, tmp_path: Path):
         path = tmp_path / "rt.sdb"
         frames = [_build_data_report_bytes(i * 10, [(0, i * 0.5)]) for i in range(5)]

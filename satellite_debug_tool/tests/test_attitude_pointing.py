@@ -21,6 +21,7 @@ from PySide6.QtGui import QVector3D
 from satellite_debug_tool.ui.attitude_widget import (
     AttitudeWidget,
     P_NED_NWU,
+    R_POINTING,
     _CAM_AZIMUTH,
     _CAM_CENTER_Z,
     _CAM_DISTANCE,
@@ -85,6 +86,18 @@ class TestBindingAccessors:
 
         assert widget.current_attitude_bindings() == ("ch_00", "ch_01", "ch_02")
         assert widget.current_pointing_bindings() == ("", "", "ch_03", "ch_04")
+
+
+def test_afd01_product_trail_uses_historical_pose_for_each_native_beam(qapp):
+    widget = AttitudeWidget()
+    widget.update_attitude(0.0, 0.0, 90.0, "roll", "pitch", "yaw")
+    widget.update_afd01_product_pointing(
+        (0.0, 30.0),
+        ((0.0, 30.0, 0.0, 0.0, 0.0), (0.0, 30.0, 0.0, 0.0, 90.0)),
+    )
+    expected = np.array([[0.0, -0.5, math.sqrt(0.75)], [-0.5, 0.0, math.sqrt(0.75)]]) * R_POINTING
+    np.testing.assert_allclose(widget._trail_line.pos, expected, atol=1e-6)
+    np.testing.assert_allclose(widget._ant_line.pos[-1], expected[-1], atol=1e-6)
 
 
 class TestDefaultCamera:

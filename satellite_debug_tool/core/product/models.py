@@ -274,6 +274,8 @@ class OperationalSnapshot:
     satellite_id: ProductValue[int] = field(default_factory=ProductValue.unsupported)
     satellite_name: ProductValue[str] = field(default_factory=ProductValue.unsupported)
     satellite_target_source: ProductValue[str] = field(default_factory=ProductValue.unsupported)
+    rx_beam_polarization_code: ProductValue[int] = field(default_factory=ProductValue.unsupported)
+    tx_beam_polarization_code: ProductValue[int] = field(default_factory=ProductValue.unsupported)
 
 
 @dataclass(frozen=True)

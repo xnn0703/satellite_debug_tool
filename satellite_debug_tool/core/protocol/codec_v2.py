@@ -12,6 +12,7 @@ DEBUG 协议 v2 — 帧编解码。
 from __future__ import annotations
 
 import math
+import re
 import struct
 from typing import List, Optional, Tuple
 
@@ -45,7 +46,12 @@ from .frame_v2 import (
     MOUNT_STATUS_VALID_READBACK_RBV,
     MOUNT_STATUS_VALID_RESTART_REQUIRED,
     MetaInfo,
+    MODEM_POWER_CAPABILITY,
+    ModemPowerAction,
+    ModemPowerPhase,
+    ModemPowerResponse,
     PROTOCOL_VERSION,
+    RespCode,
     StateDefEntry,
     StateDefineTable,
     StateEnumItem,
@@ -82,6 +88,9 @@ from .frame_v2 import (
     ServiceLinkDetail,
     ServiceManualGeoStatus,
     ServiceRfActuation,
+    ServiceRxBeamPolarization,
+    ServiceTxBeamPolarization,
+    ServiceGlobalSweep,
     ServiceMountStatus,
     ServiceNavigationSourceInfo,
     ServiceRfLockStatus,
@@ -112,6 +121,14 @@ class CodecError(ValueError):
 
 
 OTA_DATA_SEQUENCE_MAX = 0xFFFF
+_MODEM_POWER_RESPONSE_PREFIX = "MODEM_POWER="
+_MODEM_POWER_RESPONSE_PREFIX_BYTES = _MODEM_POWER_RESPONSE_PREFIX.encode("ascii")
+_MODEM_POWER_RESPONSE = re.compile(
+    _MODEM_POWER_RESPONSE_PREFIX + r"([0-9A-F]{8}),([123]),(LOW|DONE|REJECTED|FAILED),([01?])"
+)
+_MODEM_POWER_REJECTION_CODES = (
+    RespCode.PARAM_ERROR, RespCode.BUSY, RespCode.NOT_SUPPORTED, RespCode.STATE_NOT_ALLOWED,
+)
 
 
 # -----------------------------------------------------------------------------
@@ -166,6 +183,15 @@ def build_request_event_define() -> bytes:
 
 def build_request_profile_semantics() -> bytes:
     return build_control(SubCmd.REQUEST_PROFILE_SEMANTICS)
+
+
+def build_modem_power(action: ModemPowerAction, request_id: int) -> bytes:
+    """MODEM_POWER: action u8 + 非零请求编号 u32 LE。"""
+    if isinstance(action, bool) or not isinstance(action, int) or action not in tuple(ModemPowerAction):
+        raise CodecError("MODEM_POWER unknown action")
+    if isinstance(request_id, bool) or not isinstance(request_id, int) or not (1 <= request_id <= 0xFFFFFFFF):
+        raise CodecError("MODEM_POWER request_id must be a nonzero u32")
+    return build_control(SubCmd.MODEM_POWER, struct.pack("<BI", action, request_id))
 
 
 def build_user_mark(mark_id: int, text: str = "") -> bytes:
@@ -257,6 +283,7 @@ def build_device_reboot() -> bytes:
 # M18: AFD01 product-service controls ----------------------------------------
 
 SERVICE_SCHEMA_VERSION = 1
+_SERVICE_CONTROL_HEADER = struct.Struct("<BIB")
 
 
 def _require_service_schema(schema: int, record_name: str) -> None:
@@ -269,10 +296,19 @@ def _require_service_schema(schema: int, record_name: str) -> None:
 def _build_service_control(request_id: int, operation: int, payload: bytes = b"") -> bytes:
     if not (0 <= request_id <= 0xFFFFFFFF):
         raise CodecError("service request id out of u32 range")
-    data = struct.pack(
-        "<BIB", SERVICE_SCHEMA_VERSION, request_id, int(operation) & 0xFF
-    ) + payload
+    data = _SERVICE_CONTROL_HEADER.pack(SERVICE_SCHEMA_VERSION, request_id, int(operation) & 0xFF) + payload
     return build_frame(CmdType.SERVICE_CONTROL_REQUEST, data)
+
+
+def service_control_request_opcode(frame: bytes) -> Optional[int]:
+    """Read the opcode from one complete outbound Product control frame."""
+    data = frame[6:-3]
+    if not _SERVICE_CONTROL_HEADER.size <= len(data) <= MAX_DATA_LENGTH:
+        return None
+    schema, _, opcode = _SERVICE_CONTROL_HEADER.unpack_from(data)
+    if schema == SERVICE_SCHEMA_VERSION and frame == build_frame(CmdType.SERVICE_CONTROL_REQUEST, data):
+        return opcode
+    return None
 
 
 def build_service_subscribe(request_id: int, fast_rate_hz: int = 10) -> bytes:
@@ -795,6 +831,41 @@ def decode_service_rf_actuation(data: bytes) -> ServiceRfActuation:
     elif operation or result_code:
         raise CodecError("SERVICE_RF_ACTUATION result has no request")
     return ServiceRfActuation(timestamp, valid, enabled, request_id, operation, result_code)
+
+
+def _decode_service_beam_polarization(data: bytes, command: str) -> tuple[int, int, int, bool, int]:
+    """校验 UFD45 收发极化报告共用的线格式。"""
+    if len(data) != 11:
+        raise CodecError(f"{command} invalid length")
+    schema, timestamp, sent_ms, valid, native_code = struct.unpack("<BIIBB", data)
+    _require_service_schema(schema, command)
+    if valid not in (0, 1):
+        raise CodecError(f"{command} invalid validity")
+    if valid:
+        if native_code >= 180 and native_code not in (254, 255):
+            raise CodecError(f"{command} invalid native code")
+    elif sent_ms or native_code:
+        raise CodecError(f"{command} invalid empty sample")
+    return schema, timestamp, sent_ms, bool(valid), native_code
+
+
+def decode_service_rx_beam_polarization(data: bytes) -> ServiceRxBeamPolarization:
+    """解码 UFD45 接收阵面实际写出的原生极化码。"""
+    return ServiceRxBeamPolarization(*_decode_service_beam_polarization(data, "SERVICE_RX_BEAM_POLARIZATION"))
+
+
+def decode_service_tx_beam_polarization(data: bytes) -> ServiceTxBeamPolarization:
+    """解码 UFD45 发射阵面实际写出的原生极化码。"""
+    return ServiceTxBeamPolarization(*_decode_service_beam_polarization(data, "SERVICE_TX_BEAM_POLARIZATION"))
+
+
+def decode_service_global_sweep(data: bytes) -> ServiceGlobalSweep:
+    """Decode a device's nominal 360° GLOBAL sweep time."""
+    if len(data) != 9:
+        raise CodecError("SERVICE_GLOBAL_SWEEP invalid length")
+    schema, timestamp, global_sweep_ms = struct.unpack("<BII", data)
+    _require_service_schema(schema, "SERVICE_GLOBAL_SWEEP")
+    return ServiceGlobalSweep(schema, timestamp, global_sweep_ms)
 
 
 def decode_service_manual_geo_status(data: bytes) -> ServiceManualGeoStatus:
@@ -1456,13 +1527,45 @@ def decode_command_response(data: bytes) -> CommandResponse:
         raise CodecError("COMMAND_RESPONSE too short")
     code = data[0]
     raw = bytes(data[1:])
-    # 允许设备在 msg 末尾补 0x00 作为 C 字符串终止符
-    raw = raw.rstrip(b"\x00")
+    # 既有响应允许 C 字符串终止符；MODEM_POWER 的固定载荷按原样校验。
+    if not raw.startswith(_MODEM_POWER_RESPONSE_PREFIX_BYTES):
+        raw = raw.rstrip(b"\x00")
     try:
         msg = raw.decode("utf-8")
     except UnicodeDecodeError:
         msg = raw.decode("utf-8", errors="replace")
     return CommandResponse(code=code, msg=msg)
+
+
+def parse_modem_power_response(response: CommandResponse) -> Optional[ModemPowerResponse]:
+    """确认固定格式、动作、阶段、响应码和 GPIO 的组合。"""
+    fields = _MODEM_POWER_RESPONSE.fullmatch(response.msg)
+    if fields is None or isinstance(response.code, bool) or not isinstance(response.code, int):
+        return None
+    request_text, action_text, phase_text, gpio_text = fields.groups()
+    request_id = int(request_text, 16)
+    if request_id == 0:
+        return None
+    try:
+        code = RespCode(response.code)
+    except ValueError:
+        return None
+    action = ModemPowerAction(int(action_text))
+    phase = ModemPowerPhase(phase_text)
+    gpio = None if gpio_text == "?" else int(gpio_text)
+    target_gpio = 0 if action is ModemPowerAction.POWER_OFF else 1
+
+    if phase is ModemPowerPhase.LOW:
+        valid = code is RespCode.SUCCESS and action is ModemPowerAction.RESET and gpio == 0
+    elif phase is ModemPowerPhase.DONE:
+        valid = code is RespCode.SUCCESS and gpio == target_gpio
+    elif phase is ModemPowerPhase.REJECTED:
+        valid = code in _MODEM_POWER_REJECTION_CODES and gpio is None
+    else:
+        mismatch = action is ModemPowerAction.RESET or gpio != target_gpio
+        valid = code is RespCode.INTERNAL_ERROR and mismatch
+
+    return ModemPowerResponse(request_id, action, phase, gpio, code) if valid else None
 
 
 def decode_gnss_sky_report(data: bytes) -> GnssSkyReport:
@@ -1683,11 +1786,17 @@ def decode_profile_semantics(data: bytes) -> ProfileSemanticsReport:
     capability_count = data[off]
     off += 1
     capabilities: List[ProfileSemanticCapabilityEntry] = []
+    modem_power_reported = False
     for _ in range(capability_count):
         name, off = _read_u8_prefixed_utf8(data, off)
         if off >= len(data):
             raise CodecError("PROFILE_SEMANTICS capability value missing")
-        supported = data[off] != 0
+        value = data[off]
+        if name == MODEM_POWER_CAPABILITY:
+            if modem_power_reported or value not in (0, 1):
+                raise CodecError("PROFILE_SEMANTICS invalid MODEM_POWER capability")
+            modem_power_reported = True
+        supported = value != 0
         off += 1
         capabilities.append(ProfileSemanticCapabilityEntry(name=name, supported=supported))
     return ProfileSemanticsReport(
@@ -1705,7 +1814,7 @@ __all__ = [
     "build_debug_enable_v2",
     "build_request_meta_info", "build_request_channel_define",
     "build_request_state_define", "build_request_event_define",
-    "build_request_profile_semantics",
+    "build_request_profile_semantics", "build_modem_power",
     "build_user_mark", "build_set_sample_rate", "build_set_trace_mode",
     "build_channel_enable_mask", "build_reset_stats",
     "build_request_para_table", "build_para_set", "build_para_reset",
@@ -1729,6 +1838,7 @@ __all__ = [
     "decode_meta_info", "decode_channel_define", "decode_state_define",
     "decode_event_define", "decode_data_report", "decode_state_report",
     "decode_event_report", "decode_heartbeat", "decode_command_response",
+    "parse_modem_power_response",
     "decode_para_table_report", "decode_profile_semantics",
     "decode_gnss_sky_report", "decode_gnss_cnr_report",
     "decode_gnss_sat_report", "decode_gnss_signal_report",
@@ -1741,6 +1851,9 @@ __all__ = [
     "decode_service_capabilities", "decode_service_control_response",
     "decode_service_manual_geo_status",
     "decode_service_rf_actuation",
+    "decode_service_rx_beam_polarization",
+    "decode_service_tx_beam_polarization",
+    "decode_service_global_sweep",
     "decode_orbit_report",
 ]
 

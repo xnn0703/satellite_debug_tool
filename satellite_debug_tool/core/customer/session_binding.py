@@ -45,16 +45,18 @@ class CustomerAttachmentOperationGateway(SessionOperationGateway):
         self._binding = binding
         self._active_gateway: Optional[SessionOperationGateway] = None
 
-    def operation_available(self, owner: object | None = None) -> bool:
+    def operation_available(
+        self, owner: object | None = None, *, operation: SessionOperationClass = SessionOperationClass.MUTATING
+    ) -> bool:
         if self._binding.closed:
             return False
         gateway = self._active_gateway
         if gateway is not None:
-            return bool(gateway.operation_available(owner))
+            return bool(gateway.operation_available(owner, operation=operation))
         attachment = self._binding.attachment
         if attachment is None:
             return False
-        return bool(attachment.new_operation_gateway().operation_available(owner))
+        return bool(attachment.new_operation_gateway().operation_available(owner, operation=operation))
 
     def allows_unconfirmed_mutation(self) -> bool:
         if self._binding.closed:

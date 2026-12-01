@@ -35,7 +35,9 @@ from satellite_debug_tool.core.protocol import (
     ServiceLinkDetail,
     ServiceFastState,
     ServiceRfLockStatus,
+    ServiceRxBeamPolarization,
     ServiceSlowState,
+    ServiceTxBeamPolarization,
     StateDefEntry,
     StateEnumItem,
     StateReport,
@@ -431,9 +433,120 @@ def test_customer_overview_shows_independent_rx_tx_polarization(app) -> None:
     view.refresh()
 
     text = view._beam_values["polarization"].value.text()
+    assert not view._beam_values["polarization"].isHidden()
+    assert view._beam_values["rx_polarization"].isHidden()
+    assert view._beam_values["tx_polarization"].isHidden()
     assert "/" in text
     assert format_polarization(2) in text
     assert format_polarization(3) in text
+
+
+@pytest.mark.parametrize(
+    ("code", "angle"),
+    [(0, 0), (45, 45), (89, 89), (90, -90), (135, -45), (179, -1), (254, None), (255, None)],
+)
+def test_ufd45_overview_shows_native_rx_polarization(app, code, angle) -> None:
+    live = _LiveDouble()
+    live.products.feed(ServiceIdentity(1, 100, 0x17, "UFD45", "UFD45-0001", "0.0.27", "", 11))
+    live.products.feed(
+        ServiceSlowState(1, 100, 1 << 5, 0.0, 0.0, 0.0, 0.0, 0.0, 1, 0, False),
+        received_monotonic=100.0,
+    )
+    view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=False)
+    rendered = view._beam_values["rx_polarization"]
+
+    view._refresh_data_and_beam(live.products.snapshot(now_monotonic=100.0))
+    assert view._beam_values["polarization"].isHidden()
+    assert not rendered.isHidden()
+    assert not view._beam_values["tx_polarization"].isHidden()
+    assert rendered.value.text() == tr("Not supported")
+
+    assert live.products.feed(
+        ServiceRxBeamPolarization(1, 101, 0, False, 0), received_monotonic=101.0,
+    )
+    view._refresh_data_and_beam(live.products.snapshot(now_monotonic=101.0))
+    assert rendered.value.text() == tr("Pending")
+
+    assert live.products.feed(
+        ServiceRxBeamPolarization(1, 102, 101, True, code), received_monotonic=102.0,
+    )
+    view._refresh_data_and_beam(live.products.snapshot(now_monotonic=102.0))
+    formatted = (
+        tr("{angle}° linear", angle=angle)
+        if angle is not None
+        else format_polarization(2 if code == 254 else 3)
+    )
+    assert rendered.value.text() == formatted
+    assert view._beam_values["tx_polarization"].value.text() == tr("Not supported")
+    assert rendered.property("availability") == Availability.VALID.value
+
+    view._refresh_data_and_beam(live.products.snapshot(now_monotonic=120.0))
+    assert rendered.value.text() == formatted
+    assert not rendered.quality.isHidden()
+    assert rendered.property("availability") == Availability.STALE.value
+
+
+def test_ufd45_overview_shows_tx_polarization_and_rx_waiting_independently(app) -> None:
+    live = _LiveDouble()
+    live.products.feed(ServiceIdentity(1, 100, 0x17, "UFD45", "UFD45-0001", "0.0.28", "", 11))
+    live.products.feed(ServiceRxBeamPolarization(1, 101, 0, False, 0), received_monotonic=100.0)
+    live.products.feed(ServiceTxBeamPolarization(1, 101, 0, False, 0), received_monotonic=100.0)
+    view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=False)
+    rx = view._beam_values["rx_polarization"]
+    tx = view._beam_values["tx_polarization"]
+
+    view._refresh_data_and_beam(live.products.snapshot(now_monotonic=100.0))
+    assert rx.title.text() == tr("RX polarization")
+    assert tx.title.text() == tr("TX polarization")
+    assert rx.value.text() == tx.value.text() == tr("Pending")
+
+    options = (
+        (0, tr("{angle}° linear", angle=0)),
+        (179, tr("{angle}° linear", angle=-1)),
+        (254, format_polarization(2)),
+        (255, format_polarization(3)),
+    )
+    for index, (code, expected) in enumerate(options, start=1):
+        now = 100.0 + index / 10.0
+        assert live.products.feed(ServiceTxBeamPolarization(1, 101 + index, 100 + index, True, code), received_monotonic=now)
+        view._refresh_data_and_beam(live.products.snapshot(now_monotonic=now))
+        assert rx.value.text() == tr("Pending")
+        assert tx.value.text() == expected
+
+
+def test_ufd45_overview_uses_product_heading_while_navigation_is_aligning(app) -> None:
+    class _AttitudeDouble:
+        def update_attitude(self, roll, pitch, yaw, *_channels, **_kwargs):
+            self.pose = (roll, pitch, yaw)
+
+        def update_kudp_pointing(self, _current, _trail):
+            pass
+
+    live = _LiveDouble()
+    view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=False)
+    attitude = _AttitudeDouble()
+    view._attitude = attitude
+    live.products.feed(ServiceIdentity(1, 100, 0x17, "UFD45", "UFD45-0001", "0.0.28", "", 11))
+    live.products.feed(
+        ServiceFastState(1, 101, 0x1C8, 0, 3, True, 2, 2, False, -0.5, -2.0, 156.25, 0.0, 0.0, 0.0),
+        received_monotonic=101.0,
+    )
+    view._refresh_model(live.products.snapshot(now_monotonic=101.0))
+    assert attitude.pose == (-0.5, -2.0, 156.25)
+
+    live.products.feed(
+        ServiceFastState(1, 102, 0x1C8, 0, 3, True, 2, 2, False, -0.5, -2.0, 0.0, 0.0, 0.0, 0.0),
+        received_monotonic=102.0,
+    )
+    view._refresh_model(live.products.snapshot(now_monotonic=102.0))
+    assert attitude.pose == (-0.5, -2.0, 0.0)
+
+    live.products.feed(
+        ServiceFastState(1, 103, 0xC8, 0, 3, True, 2, 2, False, -0.5, -2.0, 0.0, 0.0, 0.0, 0.0),
+        received_monotonic=103.0,
+    )
+    view._refresh_model(live.products.snapshot(now_monotonic=103.0))
+    assert attitude.pose == (-0.5, -2.0, None)
 
 
 def test_pll_lock_summary_preserves_each_path_and_availability() -> None:
@@ -782,13 +895,18 @@ def test_customer_overview_component_strip_is_last(app) -> None:
     assert view._root_layout.indexOf(view._component_panel) == view._root_layout.count() - 1
 
 
-def test_customer_record_button_renders_active_and_restoring_states(app) -> None:
+def test_customer_record_button_renders_active_stopping_and_restoring_states(app) -> None:
     live = _LiveDouble()
     view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=False)
 
     live.customer_state = CustomerRecordingState.ACTIVE
     live.customer_recording_state_changed.emit("active", "/tmp/support.sdb")
     assert view._record_btn.text() == tr("Stop recording")
+
+    live.customer_state = CustomerRecordingState.STOPPING
+    live.customer_recording_state_changed.emit("stopping", "/tmp/support.sdb")
+    assert view._record_btn.text() == tr("Stopping")
+    assert not view._record_btn.isEnabled()
 
     live.customer_state = CustomerRecordingState.RESTORING
     live.customer_recording_state_changed.emit("restoring", "/tmp/support.sdb")

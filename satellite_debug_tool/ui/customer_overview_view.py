@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import partial
 import math
 from typing import Callable, Optional
@@ -141,6 +142,19 @@ def combined_polarization(
     if any(item.availability == Availability.STALE for _, item in entries):
         return ProductValue.stale(text, timestamp)
     return ProductValue.valid(text, timestamp)
+
+
+def ufd45_beam_polarization(code: ProductValue[int]) -> ProductValue[str]:
+    """显示 UFD45 阵面实际写出的极化码及其可用状态。"""
+    native = code.value
+    if native is None:
+        return replace(code, value=None)
+    if 0 <= native <= 179:
+        angle = (native + 90) % 180 - 90
+        text = tr("{angle}° linear", angle=angle)
+    else:
+        text = format_polarization({254: 2, 255: 3}.get(native))
+    return replace(code, value=text)
 
 
 def pll_lock_summary(
@@ -550,6 +564,8 @@ class CustomerOverviewView(QWidget):
             ("beam_el", tr_source("Elevation / off-axis"), "°"),
             ("beam_az", tr_source("Azimuth"), "°"),
             ("polarization", tr_source("Polarization"), ""),
+            ("rx_polarization", tr_source("RX polarization"), ""),
+            ("tx_polarization", tr_source("TX polarization"), ""),
         ):
             metric = _MetricValue(title, unit)
             metric.setObjectName("customerBeamValue")
@@ -558,6 +574,8 @@ class CustomerOverviewView(QWidget):
             )
             self._beam_values[key] = metric
             footer_layout.addWidget(metric, 1)
+            if key in ("rx_polarization", "tx_polarization"):
+                metric.hide()
         self._beam_layout.addWidget(beam_footer)
 
         self._main_grid.addWidget(self._model_panel, 0, 0)
@@ -755,7 +773,10 @@ class CustomerOverviewView(QWidget):
 
     def _render_recording_control(self, *, recording: Optional[bool] = None) -> None:
         state = self._recording_state()
-        if state == CustomerRecordingState.ACTIVE or recording is True:
+        if state == CustomerRecordingState.STOPPING:
+            text = tr("Stopping")
+            enabled = False
+        elif state == CustomerRecordingState.ACTIVE or recording is True:
             text = tr("Stop recording")
             enabled = True
         elif state == CustomerRecordingState.RESTORING:
@@ -1127,7 +1148,8 @@ class CustomerOverviewView(QWidget):
 
     def _refresh_data_and_beam(self, snapshot: ProductSnapshot) -> None:
         op = snapshot.operation
-        polarization = combined_polarization(op.rx_polarization, op.tx_polarization)
+        product = snapshot.identity.model.value or self._live.profile_store().current_hw_type() or ""
+        is_ufd45 = product.casefold() == "ufd45"
         data_values = {
             "longitude": (op.longitude_deg, 6),
             "latitude": (op.latitude_deg, 6),
@@ -1150,8 +1172,15 @@ class CustomerOverviewView(QWidget):
         beam_values = {
             "beam_el": op.beam_el_deg,
             "beam_az": op.beam_az_deg,
-            "polarization": polarization,
         }
+        self._beam_values["polarization"].setVisible(not is_ufd45)
+        self._beam_values["rx_polarization"].setVisible(is_ufd45)
+        self._beam_values["tx_polarization"].setVisible(is_ufd45)
+        if is_ufd45:
+            beam_values["rx_polarization"] = ufd45_beam_polarization(op.rx_beam_polarization_code)
+            beam_values["tx_polarization"] = ufd45_beam_polarization(op.tx_beam_polarization_code)
+        else:
+            beam_values["polarization"] = combined_polarization(op.rx_polarization, op.tx_polarization)
         for key, value in beam_values.items():
             self._beam_values[key].set_product_value(value, 2)
 
@@ -1168,8 +1197,7 @@ class CustomerOverviewView(QWidget):
             if sky.second_angle_type != 0:
                 beam_second = 90.0 - beam_second
         if beam_az is not None and beam_second is not None and beam_second < 0.0:
-            product = snapshot.identity.model.value or self._live.profile_store().current_hw_type() or ""
-            if product.casefold() == "ufd45":
+            if is_ufd45:
                 beam_az += 180.0
                 beam_second = -beam_second
         self._beam_polar.set_beam(beam_az, beam_second, stale=beam_stale)
@@ -1420,7 +1448,8 @@ class CustomerOverviewView(QWidget):
             "customer_roll", "customer_pitch", "customer_yaw",
             show_tilt_preview=is_ufd45,
         )
-        if is_ufd45:
+        trail = None if self._service_store is None else self._service_store.beam_trail()
+        if is_ufd45 or (trail is not None and snapshot.source == "product_service"):
             az, off_axis = op.beam_az_deg, op.beam_el_deg
             current = None
             if (
@@ -1428,8 +1457,10 @@ class CustomerOverviewView(QWidget):
                 and off_axis.availability is Availability.VALID and off_axis.value is not None
             ):
                 current = (float(az.value), float(off_axis.value))
-            trail = () if self._service_store is None else self._service_store.beam_trail()
-            self._attitude.update_kudp_pointing(current, trail)
+            if is_ufd45:
+                self._attitude.update_kudp_pointing(current, trail or ())
+            else:
+                self._attitude.update_afd01_product_pointing(current, trail)
             return
         self._attitude.update_pointing(
             None, None,

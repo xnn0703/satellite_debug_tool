@@ -127,26 +127,39 @@ def _array_direction_frd(azimuth_deg: ArrayLike, off_axis_deg: ArrayLike) -> np.
     return np.array([radial * np.cos(azimuth), radial * np.sin(azimuth), -np.cos(off_axis)])
 
 
+def _body_to_ned_rotation(roll_deg: ArrayLike, pitch_deg: ArrayLike, yaw_deg: ArrayLike) -> np.ndarray:
+    """生成 FRD→NED 的 ZYX 旋转矩阵，支持逐点姿态数组。"""
+    r, p, y = np.radians(roll_deg), np.radians(pitch_deg), np.radians(yaw_deg)
+    cos_r, sin_r = np.cos(r), np.sin(r)
+    cos_p, sin_p = np.cos(p), np.sin(p)
+    cos_y, sin_y = np.cos(y), np.sin(y)
+    return np.array([
+        [cos_y * cos_p, cos_y * sin_p * sin_r - sin_y * cos_r, cos_y * sin_p * cos_r + sin_y * sin_r],
+        [sin_y * cos_p, sin_y * sin_p * sin_r + cos_y * cos_r, sin_y * sin_p * cos_r - cos_y * sin_r],
+        [-sin_p, cos_p * sin_r, cos_p * cos_r],
+    ], dtype=np.float64)
+
+
 def _ant_to_world_nwu(
-    ant_az_deg: float,
-    ant_el_deg: float,
+    ant_az_deg: ArrayLike,
+    ant_el_deg: ArrayLike,
     R_body2geo: np.ndarray,
 ) -> np.ndarray:
     """阵面驱动角 (ant_az, ant_el) + 姿态 DCM → widget 世界系 (NWU) 单位向量。
 
-    完全反向 Layer 3 + Layer 2 计算链；文件头有详细 5 步说明。返回 float32 (3,)。
+    完全反向 Layer 3 + Layer 2 计算链。返回 float32 向量 (3,) 或逐点向量 (3, N)。
 
     Args:
         ant_az_deg: 设备上报阵面方位角（硬件 CCW+，[0, 360)）
         ant_el_deg: 设备上报阵面仰角（天顶距，0=朝天 90=水平）
-        R_body2geo: 当前载体姿态 DCM（3x3 float64），由 update_attitude 维护
+        R_body2geo: 当前或逐点载体姿态 DCM（3x3 或 3x3xN）
     """
     # Step 1 + 2: 反 Layer 3 输出规整，重建阵面单位向量
     v_array = _array_direction_frd(-ant_az_deg, ant_el_deg)
     # Step 3: array → body FRD，Rz(+90°)·v = (-v.y, v.x, v.z)
     v_body = np.array([-v_array[1], v_array[0], v_array[2]], dtype=np.float64)
     # Step 4: body FRD → geo NED
-    v_geo = R_body2geo @ v_body
+    v_geo = np.einsum("ij...,j...->i...", R_body2geo, v_body)
     # Step 5: geo NED → world NWU
     v_world = P_NED_NWU @ v_geo
     return v_world.astype(np.float32)
@@ -763,35 +776,8 @@ class AttitudeWidget(QWidget):
         if roll is None or pitch is None or (yaw is None and not tilt_preview):
             return
 
-        # Unknown heading uses the local preview's neutral orientation.
-        r = np.radians(roll)
-        p = np.radians(pitch)
-        y = np.radians(0.0 if yaw is None else yaw)
-
-        # Rotation matrix (Z-Y-X Euler angles: yaw, pitch, roll)
-        # R = Rz(yaw) * Ry(pitch) * Rx(roll)
-        cos_r, sin_r = np.cos(r), np.sin(r)
-        cos_p, sin_p = np.cos(p), np.sin(p)
-        cos_y, sin_y = np.cos(y), np.sin(y)
-
-        # Rotation matrix elements
-        r00 = cos_y * cos_p
-        r01 = cos_y * sin_p * sin_r - sin_y * cos_r
-        r02 = cos_y * sin_p * cos_r + sin_y * sin_r
-
-        r10 = sin_y * cos_p
-        r11 = sin_y * sin_p * sin_r + cos_y * cos_r
-        r12 = sin_y * sin_p * cos_r - cos_y * sin_r
-
-        r20 = -sin_p
-        r21 = cos_p * sin_r
-        r22 = cos_p * cos_r
-
-        rotation = np.array(
-            [[r00, r01, r02],
-             [r10, r11, r12],
-             [r20, r21, r22]], dtype=np.float64
-        )
+        # 预览采用零航向，已对准时使用当前业务姿态。
+        rotation = _body_to_ned_rotation(roll, pitch, 0.0 if yaw is None else yaw)
         if pose_valid:
             self._body_rot = rotation  # FRD→NED，用于把波束变换到世界系。
         # 将 FLU 模型变换到 NWU 世界系或局部预览坐标。
@@ -850,10 +836,28 @@ class AttitudeWidget(QWidget):
         else:
             self._draw_pointing(None)
 
+    def update_afd01_product_pointing(
+        self, current: Optional[tuple[float, float]], trail: tuple[tuple[float, ...], ...],
+    ) -> None:
+        """按点关联的 AFD01 姿态绘制设备时长窗口内的世界坐标轨迹。"""
+        self._scan_trail.clear()
+        self._command_trail_lbl.hide()
+        if current is None or self._body_rot is None:
+            self._draw_pointing(None)
+            return
+        self._ant_az_value, self._ant_el_value = current
+        endpoint = _ant_to_world_nwu(*current, self._body_rot) * R_POINTING
+        points = None
+        if len(trail) >= 2:
+            azimuth, off_axis, roll, pitch, yaw = np.asarray(trail, dtype=np.float64).T
+            rotation = _body_to_ned_rotation(roll, pitch, yaw)
+            points = (_ant_to_world_nwu(azimuth, off_axis, rotation) * R_POINTING).T
+        self._draw_pointing(endpoint, points)
+
     def update_kudp_pointing(
         self,
         current: Optional[tuple[float, float]],
-        trail: tuple[tuple[float, float], ...],
+        trail: tuple[tuple[float, ...], ...],
     ) -> None:
         """按当前机体姿态显示 KuDP 阵面指令。输入依次为原生方位、离轴角，单位为度。"""
         if current is None or not self._body.visible():

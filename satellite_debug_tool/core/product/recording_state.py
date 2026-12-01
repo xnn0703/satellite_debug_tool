@@ -8,6 +8,7 @@ from enum import Enum
 class CustomerRecordingState(str, Enum):
     IDLE = "idle"
     ACTIVE = "active"
+    STOPPING = "stopping"
     RESTORING = "restoring"
 
 

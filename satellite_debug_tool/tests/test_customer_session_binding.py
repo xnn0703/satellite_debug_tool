@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import struct
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -15,11 +16,20 @@ from satellite_debug_tool.core.customer.session_binding import (
 )
 from satellite_debug_tool.core.external_power_monitor import ExternalPowerSample
 from satellite_debug_tool.core.production.power_supply import PowerIdentity
-from satellite_debug_tool.core.protocol import CmdType, DataReport, OrbitOperation, build_frame
+from satellite_debug_tool.core.product import CustomerCaptureStage, CustomerRecordingState
+from satellite_debug_tool.core.protocol import (
+    CmdType, DataReport, ManualGeoConfig, ManualGeoMode, OrbitOperation,
+    SERVICE_CAPABILITY_MANUAL_GEO, SERVICE_FEATURE_MANUAL_GEO,
+    ServiceCapabilities, ServiceControlOp, ServiceFastState, ServiceIdentity,
+    ServiceManualGeoStatus, build_frame, build_service_apply_manual_geo, build_service_set_capture_profile,
+)
 from satellite_debug_tool.core.session import (
     EndpointSessionDirectory,
+    ProductControlController,
+    ProductControlStatus,
     SessionOperationClass,
 )
+from satellite_debug_tool.io.data_importer import DataImporter
 from satellite_debug_tool.ui.customer_session_bundle import (
     CustomerEndpointSessionBundleFactory,
 )
@@ -105,6 +115,197 @@ def test_detached_binding_sends_zero_and_attach_projects_presence(
     assert not binding.attached
     devices.shutdown()
     broker.stop_broker()
+
+
+@pytest.mark.parametrize("outcome", ("readback", "timeout", "offline", "late_readback", "reconnected"))
+def test_managed_customer_stop_waits_for_inflight_ufd45_rf(
+    tmp_path, monkeypatch, qapplication_session, outcome
+) -> None:
+    broker, sessions, devices, binding, sent = _make(tmp_path, monkeypatch)
+    runtime = sessions.runtime(ENDPOINT)
+    settings = Settings()
+    live = LiveView(settings, customer_binding=binding, defer_presentation=True)
+    overview = CustomerOverviewView(live, settings, enable_3d=False)
+    controller = ProductControlController(
+        runtime.core, parent=live, operation_gateway=binding.new_operation_gateway()
+    )
+    statuses = []
+    controller.status_changed.connect(lambda status, _details: statuses.append(status))
+    target = tmp_path / "ufd45.sdb"
+    monkeypatch.setattr(
+        "satellite_debug_tool.ui.live_view.QFileDialog.getSaveFileName",
+        lambda *args, **kwargs: (str(target), ""),
+    )
+    cursor = time.monotonic_ns()
+
+    def feed(frame: bytes, *records: object) -> None:
+        nonlocal cursor
+        cursor += 1_000_000
+        datagram = EndpointDatagram(ENDPOINT, frame, cursor, cursor)
+        if records:
+            runtime.feed_decoded_datagram(datagram, records)
+        else:
+            runtime.feed_datagram(datagram)
+
+    def ack(request_id: int, operation: ServiceControlOp, mask: int = 0) -> bytes:
+        payload = struct.pack("<BIBBIBffBBB", 1, request_id, operation, 0, mask, 0, 0.0, 0.0, 0, 0, 0)
+        return build_frame(CmdType.SERVICE_CONTROL_RESPONSE, payload)
+
+    def capture_requests() -> list[bytes]:
+        return [
+            frame for _endpoint, frame in sent
+            if frame[3] == CmdType.SERVICE_CONTROL_REQUEST and frame[11] == ServiceControlOp.SET_CAPTURE_PROFILE
+        ]
+
+    def geo_report(timestamp: int, request_id: int, config: ManualGeoConfig) -> bytes:
+        payload = struct.pack(
+            "<BIIBfIIIHBBBHIHB", 1, timestamp, request_id, 0x0F,
+            config.sat_lon_deg, config.rx_rf_khz, config.rx_lo_mhz,
+            config.symbol_rate_sps, config.search_khz, config.rx_polar,
+            config.receiver_mode, config.roll_percent, 20,
+            config.tx_rf_khz, config.tx_lo_mhz, config.tx_modem,
+        )
+        return build_frame(CmdType.SERVICE_MANUAL_GEO_STATUS, payload)
+
+    identity = ServiceIdentity(1, 1, 0x17, "UFD45", "SN-UFD45", "0.0.130", "", 11)
+    capabilities = ServiceCapabilities(
+        1, 1, SERVICE_CAPABILITY_MANUAL_GEO, 0, 0, 0, 0, 0,
+        SERVICE_FEATURE_MANUAL_GEO, 3,
+    )
+    original = ManualGeoConfig(134, 11404500, 9750, 0, ManualGeoMode.DVB, 19000000, 0, 0)
+    status = ServiceManualGeoStatus(1, 2, 17, replace(original, sat_lon_deg=133.5), 20, True, True, True, True)
+    try:
+        assert binding.attach()
+        feed(_meta("SN-UFD45", model="ufd45"))
+        feed(
+            build_frame(CmdType.COMMAND_RESPONSE, b"\x00product setup"),
+            identity,
+            capabilities,
+            ServiceFastState(1, 1, 1, 0, 0, False, 0, 0, False, 0, 0, 0, 0, 0, 0),
+            status,
+        )
+        live.toggle_customer_recording()
+        prepare_id = live._capture_pending_id
+        assert prepare_id is not None
+        assert capture_requests() == [build_service_set_capture_profile(prepare_id, True)]
+        assert live._customer_capture_stage is CustomerCaptureStage.NEGOTIATING_FULL
+        assert not controller.transaction_available_for(ServiceControlOp.APPLY_MANUAL_GEO)
+        feed(ack(prepare_id, ServiceControlOp.SET_CAPTURE_PROFILE, 1 << 6))
+        assert live._customer_capture_stage is CustomerCaptureStage.FULL
+        assert live.customer_recording_state() is CustomerRecordingState.ACTIVE
+        assert controller.transaction_available_for(ServiceControlOp.APPLY_MANUAL_GEO)
+        assert not controller.transaction_available_for(ServiceControlOp.SET_ARRAY_ENABLED)
+        profile_request_count = 1
+
+        if outcome == "reconnected":
+            runtime.refresh_presence(now_monotonic=cursor / 1_000_000_000 + 10.0)
+            assert live._customer_capture_stage is CustomerCaptureStage.WAITING_DEVICE
+            feed(_meta("SN-UFD45", model="ufd45"))
+            assert live._customer_capture_stage is CustomerCaptureStage.WAITING_DEVICE
+            assert not controller.transaction_available_for(ServiceControlOp.APPLY_MANUAL_GEO)
+            assert len(capture_requests()) == profile_request_count
+            feed(
+                build_frame(CmdType.COMMAND_RESPONSE, b"\x00fresh product capabilities"),
+                replace(identity, timestamp=2),
+                replace(capabilities, timestamp=2),
+            )
+            assert live._customer_capture_stage is CustomerCaptureStage.NEGOTIATING_FULL
+            assert not controller.transaction_available_for(ServiceControlOp.APPLY_MANUAL_GEO)
+            renewed_profile_id = live._capture_pending_id
+            assert renewed_profile_id != prepare_id
+            profile_request_count += 1
+            assert len(capture_requests()) == profile_request_count
+            assert capture_requests()[-1] == build_service_set_capture_profile(renewed_profile_id, True)
+            feed(ack(renewed_profile_id, ServiceControlOp.SET_CAPTURE_PROFILE, 1 << 6))
+            assert live._customer_capture_stage is CustomerCaptureStage.FULL
+            assert controller.transaction_available_for(ServiceControlOp.APPLY_MANUAL_GEO)
+
+        if outcome == "readback":
+            assert controller.request_manual_geo(original)
+            first_request_id = controller.pending.request_id
+            first_datagram = geo_report(3, first_request_id, original)
+            feed(ack(first_request_id, ServiceControlOp.APPLY_MANUAL_GEO))
+            feed(first_datagram)
+            assert controller.pending is None
+            assert runtime.recorder_count == 1
+
+        updated = replace(original, sat_lon_deg=135)
+        assert controller.request_manual_geo(updated)
+        request_id = controller.pending.request_id
+        if outcome == "late_readback":
+            feed(ack(request_id, ServiceControlOp.APPLY_MANUAL_GEO))
+            assert controller.pending is not None
+        live.toggle_customer_recording()
+        assert live.customer_recording_state() is CustomerRecordingState.STOPPING
+        assert live.is_recording()
+        assert runtime.recorder_count == 1
+        assert not overview._record_btn.isEnabled()
+        assert len(capture_requests()) == profile_request_count
+        before_writes = len(sent)
+        assert not controller.transaction_available_for(ServiceControlOp.APPLY_MANUAL_GEO)
+        assert not controller.request_manual_geo(original)
+        assert len(sent) == before_writes
+
+        final_datagram = geo_report(4, request_id, updated)
+        if outcome in ("readback", "reconnected"):
+            feed(ack(request_id, ServiceControlOp.APPLY_MANUAL_GEO))
+            assert controller.pending is not None
+            assert live.is_recording()
+            feed(final_datagram)
+        elif outcome == "timeout":
+            controller._on_timeout()
+        else:
+            runtime.refresh_presence(now_monotonic=cursor / 1_000_000_000 + 10.0)
+            assert not binding.device_online
+            assert live.is_recording()
+            assert controller.pending is None
+            assert ProductControlStatus.SESSION_CHANGED in statuses
+            if outcome == "late_readback":
+                feed(final_datagram)
+                assert ProductControlStatus.APPLIED not in statuses
+        assert controller.pending is None
+        assert live.is_recording()
+        assert len(capture_requests()) == profile_request_count
+        assert not controller.transaction_available_for(ServiceControlOp.APPLY_MANUAL_GEO)
+        qapplication_session.processEvents()
+        assert not live.is_recording()
+        assert runtime.recorder_count == 0
+        if outcome in ("offline", "late_readback"):
+            assert live.customer_recording_state() is CustomerRecordingState.IDLE
+            assert len(capture_requests()) == profile_request_count
+        else:
+            assert live.customer_recording_state() is CustomerRecordingState.RESTORING
+            restore_id = live._capture_pending_id
+            assert restore_id is not None
+            assert capture_requests()[-1] == build_service_set_capture_profile(restore_id, False)
+            assert len(capture_requests()) == profile_request_count + 1
+            assert not controller.transaction_available_for(ServiceControlOp.APPLY_MANUAL_GEO)
+            feed(ack(restore_id, ServiceControlOp.SET_CAPTURE_PROFILE, 1 << 6))
+            assert live.customer_recording_state() is CustomerRecordingState.IDLE
+        sdb = DataImporter.open_sdb(target)
+        assert sdb.quality["complete"] is True
+        if outcome == "readback":
+            recorded_datagrams = [record.data for record in sdb.raw_records]
+            assert recorded_datagrams.index(first_datagram) < recorded_datagrams.index(final_datagram)
+            geo_requests = [
+                record.data for record in sdb.control_records
+                if record.data[3] == CmdType.SERVICE_CONTROL_REQUEST
+                and record.data[11] == ServiceControlOp.APPLY_MANUAL_GEO
+            ]
+            assert geo_requests == [
+                build_service_apply_manual_geo(first_request_id, original),
+                build_service_apply_manual_geo(request_id, updated),
+            ]
+    finally:
+        overview.close()
+        if controller.pending is not None:
+            controller._on_timeout()
+        live._capture_profile_controller.reset()
+        live._stop_recording(restore_customer_profile=False)
+        live.shutdown()
+        live.deleteLater()
+        devices.shutdown()
+        broker.stop_broker()
 
 
 def test_customer_detach_keeps_production_transport_but_binding_is_disconnected(

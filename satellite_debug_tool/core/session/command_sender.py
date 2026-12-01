@@ -12,6 +12,7 @@ class SessionOperationClass(str, Enum):
     PRODUCT_SUBSCRIPTION = "product_subscription"
     READ_ONLY_QUERY = "read_only_query"
     MUTATING = "mutating"
+    UFD45_RF_CONTROL = "ufd45_rf_control"
     TERMINAL = "terminal"
 
 
@@ -31,7 +32,16 @@ class SessionRecorderLease(Protocol):
     def released(self) -> bool:
         ...
 
+    @property
+    def ufd45_rf_in_flight(self) -> bool:
+        ...
+
     def release(self) -> bool:
+        ...
+
+    def set_ufd45_rf_ready(self, ready: bool) -> None:
+        """Project the recording owner's stable capture phase into admission."""
+
         ...
 
 
@@ -52,7 +62,9 @@ class SessionCommandSender(Protocol):
 class SessionOperationGateway(SessionCommandSender, Protocol):
     """Controller boundary for the one shared mutation CAS and typed sends."""
 
-    def operation_available(self, owner: object | None = None) -> bool:
+    def operation_available(
+        self, owner: object | None = None, *, operation: SessionOperationClass = SessionOperationClass.MUTATING
+    ) -> bool:
         ...
 
     def allows_unconfirmed_mutation(self) -> bool:
@@ -138,7 +150,10 @@ class LegacySessionOperationGateway:
         self._session = session
         self._sender = command_sender_or_legacy(session, sender)
 
-    def operation_available(self, owner: object | None = None) -> bool:
+    def operation_available(
+        self, owner: object | None = None, *, operation: SessionOperationClass = SessionOperationClass.MUTATING
+    ) -> bool:
+        del operation
         return bool(self._session.device_transaction_available(owner))
 
     def allows_unconfirmed_mutation(self) -> bool:
@@ -222,9 +237,16 @@ class _LegacyRecorderLease:
     def released(self) -> bool:
         return self._released
 
+    @property
+    def ufd45_rf_in_flight(self) -> bool:
+        return False
+
     def release(self) -> bool:
         self._released = True
         return True
+
+    def set_ufd45_rf_ready(self, ready: bool) -> None:
+        del ready
 
 
 def command_sender_or_legacy(

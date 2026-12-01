@@ -10,40 +10,148 @@
         <translation>实时</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_workspace.py" line="104"/>
+        <location filename="../../ui/customer_workspace.py" line="109"/>
         <source>Overview</source>
         <translation>总览</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_workspace.py" line="106"/>
+        <location filename="../../ui/customer_workspace.py" line="111"/>
         <source>Network test</source>
         <translation>网络测试</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_workspace.py" line="107"/>
+        <location filename="../../ui/customer_workspace.py" line="112"/>
         <location filename="../../ui/main_window.py" line="192"/>
         <location filename="../../ui/main_window.py" line="360"/>
         <source>Playback</source>
         <translation>回放</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_workspace.py" line="254"/>
-        <location filename="../../ui/customer_workspace.py" line="377"/>
-        <location filename="../../ui/customer_workspace.py" line="858"/>
+        <location filename="../../ui/customer_workspace.py" line="261"/>
+        <location filename="../../ui/customer_workspace.py" line="385"/>
+        <location filename="../../ui/customer_workspace.py" line="969"/>
         <source>Product operation</source>
         <translation>产品操作</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_workspace.py" line="523"/>
-        <location filename="../../ui/customer_workspace.py" line="860"/>
+        <location filename="../../ui/customer_workspace.py" line="532"/>
+        <location filename="../../ui/customer_workspace.py" line="971"/>
         <location filename="../../ui/main_window.py" line="398"/>
         <location filename="../../ui/main_window.py" line="810"/>
         <source>Motion platform...</source>
         <translation>摇摆台...</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_workspace.py" line="550"/>
-        <location filename="../../ui/customer_workspace.py" line="861"/>
+        <location filename="../../ui/customer_workspace.py" line="539"/>
+        <location filename="../../ui/customer_workspace.py" line="973"/>
+        <source>Restart modem</source>
+        <translation>Modem 重启</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="540"/>
+        <location filename="../../ui/customer_workspace.py" line="974"/>
+        <source>Modem power on</source>
+        <translation>Modem 上电</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="541"/>
+        <location filename="../../ui/customer_workspace.py" line="975"/>
+        <source>Modem power off</source>
+        <translation>Modem 断电</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="570"/>
+        <source>Select a connected device for modem control.</source>
+        <translation>请选择已连接的设备来控制 Modem。</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="573"/>
+        <source>Device offline.</source>
+        <translation>设备离线。</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="574"/>
+        <source>Checking modem control support…</source>
+        <translation>正在确认 Modem 控制能力…</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="575"/>
+        <source>Modem control is unavailable on this device.</source>
+        <translation>此设备的 Modem 控制不可用。</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="576"/>
+        <source>Modem control ready.</source>
+        <translation>Modem 控制已就绪。</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="577"/>
+        <source>The device is busy with another operation.</source>
+        <translation>设备正在执行其他操作。</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="578"/>
+        <source>Modem command sent. Waiting for a reply.</source>
+        <translation>Modem 命令已发送，等待回执。</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="579"/>
+        <source>Firmware reports PD6 low. Waiting for PD6 high.</source>
+        <translation>固件报告 PD6 已拉低，等待拉高回执。</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="580"/>
+        <source>Firmware reports the modem reset sequence is complete.</source>
+        <translation>固件报告 Modem 复位序列已完成。</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="581"/>
+        <source>Firmware reports PD6 high.</source>
+        <translation>固件报告 PD6 已拉高。</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="582"/>
+        <source>Firmware reports PD6 low.</source>
+        <translation>固件报告 PD6 已拉低。</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="583"/>
+        <source>The device rejected the modem command.</source>
+        <translation>设备拒绝了 Modem 命令。</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="584"/>
+        <source>The device reported a modem control failure.</source>
+        <translation>设备报告 Modem 控制失败。</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="585"/>
+        <source>Modem command could not be sent.</source>
+        <translation>Modem 命令发送失败。</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="586"/>
+        <source>Modem command result could not be confirmed.</source>
+        <translation>Modem 命令结果待确认。</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="607"/>
+        <source>Restart the modem on {target}?</source>
+        <translation>重启 {target} 上的 Modem？</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="609"/>
+        <source>Cut modem power on {target}?</source>
+        <translation>切断 {target} 上的 Modem 供电？</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="613"/>
+        <source>Modem power</source>
+        <translation>Modem 供电</translation>
+    </message>
+    <message>
+        <location filename="../../ui/customer_workspace.py" line="653"/>
+        <location filename="../../ui/customer_workspace.py" line="972"/>
         <location filename="../../ui/main_window.py" line="405"/>
         <location filename="../../ui/main_window.py" line="811"/>
         <location filename="../../ui/production_workspace.py" line="268"/>
@@ -84,8 +192,8 @@
         <location filename="../../ui/customer_device_list.py" line="426"/>
         <location filename="../../ui/customer_device_list.py" line="432"/>
         <location filename="../../ui/customer_device_list.py" line="433"/>
-        <location filename="../../ui/customer_endpoint_pages.py" line="228"/>
-        <location filename="../../ui/customer_endpoint_pages.py" line="229"/>
+        <location filename="../../ui/customer_endpoint_pages.py" line="235"/>
+        <location filename="../../ui/customer_endpoint_pages.py" line="236"/>
         <source>Add device</source>
         <translation>添加设备</translation>
     </message>
@@ -890,8 +998,8 @@ Configuration file: {path}</source>
     <message>
         <location filename="../../ui/chart_group_dialog.py" line="78"/>
         <location filename="../../ui/chart_group_dialog.py" line="419"/>
-        <location filename="../../ui/customer_overview_view.py" line="350"/>
-        <location filename="../../ui/customer_overview_view.py" line="982"/>
+        <location filename="../../ui/customer_overview_view.py" line="364"/>
+        <location filename="../../ui/customer_overview_view.py" line="1003"/>
         <source>No device connected</source>
         <translation>未连接设备</translation>
     </message>
@@ -957,7 +1065,7 @@ Configuration file: {path}</source>
         <location filename="../../ui/connection_dialog.py" line="122"/>
         <location filename="../../ui/control_panel_widget.py" line="125"/>
         <location filename="../../ui/control_panel_widget.py" line="147"/>
-        <location filename="../../ui/customer_overview_view.py" line="697"/>
+        <location filename="../../ui/customer_overview_view.py" line="715"/>
         <location filename="../../ui/fixture_debug_workspace.py" line="393"/>
         <location filename="../../ui/settings_dialog.py" line="328"/>
         <location filename="../../ui/update_dialog.py" line="346"/>
@@ -2224,7 +2332,7 @@ Its channels will return to the unassigned list.</source>
         <translation>测试：{test} | 结果：{result}</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="184"/>
+        <location filename="../../ui/customer_overview_view.py" line="198"/>
         <location filename="../../ui/production_progress_widgets.py" line="52"/>
         <source>Pending</source>
         <translation>待执行</translation>
@@ -2567,9 +2675,9 @@ Off-axis {before:.3f}° → {after:.3f}° · Search step {step:.2f}°</source>
         <translation>夹具控制会话已结束</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="658"/>
-        <location filename="../../ui/customer_overview_view.py" line="1546"/>
-        <location filename="../../ui/customer_overview_view.py" line="1550"/>
+        <location filename="../../ui/customer_overview_view.py" line="676"/>
+        <location filename="../../ui/customer_overview_view.py" line="1574"/>
+        <location filename="../../ui/customer_overview_view.py" line="1578"/>
         <source>Not configured</source>
         <translation>未配置</translation>
     </message>
@@ -2984,7 +3092,7 @@ Azimuth/elevation is not valid yet</source>
         <translation>系统</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="275"/>
+        <location filename="../../ui/customer_overview_view.py" line="289"/>
         <location filename="../../ui/gnss_widget.py" line="739"/>
         <location filename="../../ui/orbit_widget.py" line="263"/>
         <location filename="../../ui/orbit_widget.py" line="295"/>
@@ -3368,7 +3476,7 @@ Azimuth/elevation is not valid yet</source>
     <message>
         <location filename="../../ui/connection_dialog.py" line="33"/>
         <location filename="../../ui/connection_dialog.py" line="114"/>
-        <location filename="../../ui/live_view.py" line="1239"/>
+        <location filename="../../ui/live_view.py" line="1240"/>
         <location filename="../../ui/tcp_shell_workspace.py" line="453"/>
         <source>Serial</source>
         <translation>串口</translation>
@@ -3376,35 +3484,35 @@ Azimuth/elevation is not valid yet</source>
     <message>
         <location filename="../../ui/connection_dialog.py" line="48"/>
         <location filename="../../ui/connection_dialog.py" line="116"/>
-        <location filename="../../ui/live_view.py" line="1256"/>
+        <location filename="../../ui/live_view.py" line="1257"/>
         <source>Port:</source>
         <translation>端口：</translation>
     </message>
     <message>
         <location filename="../../ui/connection_dialog.py" line="56"/>
         <location filename="../../ui/connection_dialog.py" line="117"/>
-        <location filename="../../ui/live_view.py" line="1264"/>
+        <location filename="../../ui/live_view.py" line="1265"/>
         <source>Baud rate:</source>
         <translation>波特率：</translation>
     </message>
     <message>
         <location filename="../../ui/connection_dialog.py" line="82"/>
         <location filename="../../ui/connection_dialog.py" line="118"/>
-        <location filename="../../ui/live_view.py" line="1275"/>
+        <location filename="../../ui/live_view.py" line="1276"/>
         <source>Remote IP:</source>
         <translation>远端 IP：</translation>
     </message>
     <message>
         <location filename="../../ui/connection_dialog.py" line="89"/>
         <location filename="../../ui/connection_dialog.py" line="119"/>
-        <location filename="../../ui/live_view.py" line="1282"/>
+        <location filename="../../ui/live_view.py" line="1283"/>
         <source>Remote port:</source>
         <translation>远端端口：</translation>
     </message>
     <message>
         <location filename="../../ui/connection_dialog.py" line="98"/>
         <location filename="../../ui/connection_dialog.py" line="120"/>
-        <location filename="../../ui/live_view.py" line="1289"/>
+        <location filename="../../ui/live_view.py" line="1290"/>
         <source>Local port:</source>
         <translation>本地端口：</translation>
     </message>
@@ -3528,7 +3636,7 @@ group_id：{group_id}  flags：0x{flags:02X}
     <message>
         <location filename="../../ui/customer_maintenance_view.py" line="159"/>
         <location filename="../../ui/customer_maintenance_view.py" line="1022"/>
-        <location filename="../../ui/customer_workspace.py" line="108"/>
+        <location filename="../../ui/customer_workspace.py" line="113"/>
         <source>Maintenance</source>
         <translation>维护</translation>
     </message>
@@ -3554,6 +3662,7 @@ group_id：{group_id}  flags：0x{flags:02X}
     </message>
     <message>
         <location filename="../../ui/customer_iperf_view.py" line="52"/>
+        <location filename="../../ui/customer_overview_view.py" line="777"/>
         <source>Stopping</source>
         <translation>停止中</translation>
     </message>
@@ -3695,8 +3804,8 @@ group_id：{group_id}  flags：0x{flags:02X}
         <location filename="../../ui/customer_iperf_view.py" line="192"/>
         <location filename="../../ui/customer_maintenance_view.py" line="208"/>
         <location filename="../../ui/customer_maintenance_view.py" line="1028"/>
-        <location filename="../../ui/customer_overview_view.py" line="433"/>
-        <location filename="../../ui/customer_overview_view.py" line="1666"/>
+        <location filename="../../ui/customer_overview_view.py" line="447"/>
+        <location filename="../../ui/customer_overview_view.py" line="1694"/>
         <location filename="../../ui/device_view.py" line="249"/>
         <location filename="../../ui/orbit_widget.py" line="984"/>
         <source>Status</source>
@@ -3891,17 +4000,17 @@ group_id：{group_id}  flags：0x{flags:02X}
         <location filename="../../ui/component_temperature_window.py" line="177"/>
         <location filename="../../ui/customer_maintenance_view.py" line="339"/>
         <location filename="../../ui/customer_maintenance_view.py" line="367"/>
-        <location filename="../../ui/customer_overview_view.py" line="243"/>
-        <location filename="../../ui/customer_overview_view.py" line="916"/>
-        <location filename="../../ui/customer_overview_view.py" line="1015"/>
-        <location filename="../../ui/customer_overview_view.py" line="1032"/>
-        <location filename="../../ui/customer_overview_view.py" line="1050"/>
-        <location filename="../../ui/customer_overview_view.py" line="1069"/>
-        <location filename="../../ui/customer_overview_view.py" line="1093"/>
-        <location filename="../../ui/customer_overview_view.py" line="1110"/>
-        <location filename="../../ui/customer_overview_view.py" line="1308"/>
-        <location filename="../../ui/customer_overview_view.py" line="1323"/>
-        <location filename="../../ui/customer_overview_view.py" line="1579"/>
+        <location filename="../../ui/customer_overview_view.py" line="257"/>
+        <location filename="../../ui/customer_overview_view.py" line="937"/>
+        <location filename="../../ui/customer_overview_view.py" line="1036"/>
+        <location filename="../../ui/customer_overview_view.py" line="1053"/>
+        <location filename="../../ui/customer_overview_view.py" line="1071"/>
+        <location filename="../../ui/customer_overview_view.py" line="1090"/>
+        <location filename="../../ui/customer_overview_view.py" line="1114"/>
+        <location filename="../../ui/customer_overview_view.py" line="1131"/>
+        <location filename="../../ui/customer_overview_view.py" line="1336"/>
+        <location filename="../../ui/customer_overview_view.py" line="1351"/>
+        <location filename="../../ui/customer_overview_view.py" line="1607"/>
         <source>{value} (stale)</source>
         <translation>{value}（已过期）</translation>
     </message>
@@ -4086,34 +4195,34 @@ group_id：{group_id}  flags：0x{flags:02X}
     </message>
     <message>
         <location filename="../../ui/customer_maintenance_view.py" line="723"/>
-        <location filename="../../ui/customer_overview_view.py" line="620"/>
-        <location filename="../../ui/customer_overview_view.py" line="1669"/>
+        <location filename="../../ui/customer_overview_view.py" line="638"/>
+        <location filename="../../ui/customer_overview_view.py" line="1697"/>
         <source>Converter</source>
         <translation>变频板</translation>
     </message>
     <message>
         <location filename="../../ui/customer_maintenance_view.py" line="724"/>
-        <location filename="../../ui/customer_overview_view.py" line="621"/>
-        <location filename="../../ui/customer_overview_view.py" line="1670"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="959"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="966"/>
+        <location filename="../../ui/customer_overview_view.py" line="639"/>
+        <location filename="../../ui/customer_overview_view.py" line="1698"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="979"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="986"/>
         <source>TX array</source>
         <translation>发射阵列</translation>
     </message>
     <message>
         <location filename="../../ui/customer_maintenance_view.py" line="725"/>
-        <location filename="../../ui/customer_overview_view.py" line="622"/>
-        <location filename="../../ui/customer_overview_view.py" line="1671"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="958"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="965"/>
+        <location filename="../../ui/customer_overview_view.py" line="640"/>
+        <location filename="../../ui/customer_overview_view.py" line="1699"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="978"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="985"/>
         <source>RX array</source>
         <translation>接收阵列</translation>
     </message>
     <message>
         <location filename="../../ui/customer_maintenance_view.py" line="731"/>
-        <location filename="../../ui/customer_overview_view.py" line="991"/>
-        <location filename="../../ui/customer_overview_view.py" line="1107"/>
-        <location filename="../../ui/customer_overview_view.py" line="1507"/>
+        <location filename="../../ui/customer_overview_view.py" line="1012"/>
+        <location filename="../../ui/customer_overview_view.py" line="1128"/>
+        <location filename="../../ui/customer_overview_view.py" line="1535"/>
         <location filename="../../ui/production_workspace.py" line="1379"/>
         <source>Online</source>
         <translation>在线</translation>
@@ -4162,16 +4271,16 @@ group_id：{group_id}  flags：0x{flags:02X}
     <message>
         <location filename="../../ui/customer_maintenance_view.py" line="159"/>
         <location filename="../../ui/customer_maintenance_view.py" line="1022"/>
-        <location filename="../../ui/customer_workspace.py" line="136"/>
+        <location filename="../../ui/customer_workspace.py" line="141"/>
         <source>Firmware update</source>
         <translation>固件升级</translation>
     </message>
     <message>
         <location filename="../../ui/customer_maintenance_view.py" line="427"/>
         <location filename="../../ui/customer_maintenance_view.py" line="731"/>
-        <location filename="../../ui/customer_overview_view.py" line="997"/>
-        <location filename="../../ui/customer_overview_view.py" line="1107"/>
-        <location filename="../../ui/customer_overview_view.py" line="1507"/>
+        <location filename="../../ui/customer_overview_view.py" line="1018"/>
+        <location filename="../../ui/customer_overview_view.py" line="1128"/>
+        <location filename="../../ui/customer_overview_view.py" line="1535"/>
         <location filename="../../ui/fixture_debug_workspace.py" line="955"/>
         <location filename="../../ui/fixture_debug_workspace.py" line="3216"/>
         <location filename="../../ui/production_snr_widget.py" line="72"/>
@@ -4346,8 +4455,8 @@ group_id：{group_id}  flags：0x{flags:02X}
     <message>
         <location filename="../../ui/device_view.py" line="631"/>
         <location filename="../../ui/device_view.py" line="657"/>
-        <location filename="../../ui/live_view.py" line="2116"/>
-        <location filename="../../ui/live_view.py" line="2151"/>
+        <location filename="../../ui/live_view.py" line="2117"/>
+        <location filename="../../ui/live_view.py" line="2152"/>
         <source>Not connected; command was not sent</source>
         <translation>设备未连接，命令未发送</translation>
     </message>
@@ -4698,78 +4807,78 @@ A manually adjusted Y axis is shown in orange.</source>
         <translation>数值</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="57"/>
+        <location filename="../../ui/customer_overview_view.py" line="58"/>
         <source>Automatic</source>
         <translation>自动跟踪</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="58"/>
+        <location filename="../../ui/customer_overview_view.py" line="59"/>
         <source>Manual</source>
         <translation>手动跟踪</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="59"/>
         <location filename="../../ui/customer_overview_view.py" line="60"/>
-        <location filename="../../ui/customer_overview_view.py" line="71"/>
+        <location filename="../../ui/customer_overview_view.py" line="61"/>
         <location filename="../../ui/customer_overview_view.py" line="72"/>
-        <location filename="../../ui/customer_overview_view.py" line="83"/>
+        <location filename="../../ui/customer_overview_view.py" line="73"/>
         <location filename="../../ui/customer_overview_view.py" line="84"/>
-        <location filename="../../ui/customer_overview_view.py" line="101"/>
+        <location filename="../../ui/customer_overview_view.py" line="85"/>
+        <location filename="../../ui/customer_overview_view.py" line="102"/>
         <location filename="../../ui/power_supply_debug_workspace.py" line="862"/>
         <source>Unknown</source>
         <translation>未知</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="65"/>
+        <location filename="../../ui/customer_overview_view.py" line="66"/>
         <source>Standby</source>
         <translation>待机</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="66"/>
+        <location filename="../../ui/customer_overview_view.py" line="67"/>
         <source>Acquiring</source>
         <translation>捕获中</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="67"/>
+        <location filename="../../ui/customer_overview_view.py" line="68"/>
         <source>Fine tracking</source>
         <translation>精跟踪</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="68"/>
-        <location filename="../../ui/customer_overview_view.py" line="1047"/>
+        <location filename="../../ui/customer_overview_view.py" line="69"/>
+        <location filename="../../ui/customer_overview_view.py" line="1068"/>
         <source>Locked</source>
         <translation>已锁定</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="69"/>
+        <location filename="../../ui/customer_overview_view.py" line="70"/>
         <source>Reacquiring</source>
         <translation>重新捕获</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="70"/>
-        <location filename="../../ui/customer_overview_view.py" line="82"/>
+        <location filename="../../ui/customer_overview_view.py" line="71"/>
+        <location filename="../../ui/customer_overview_view.py" line="83"/>
         <source>Fault</source>
         <translation>故障</translation>
     </message>
     <message>
         <location filename="../../ui/component_temperature_window.py" line="173"/>
         <location filename="../../ui/customer_iperf_view.py" line="377"/>
-        <location filename="../../ui/customer_overview_view.py" line="77"/>
+        <location filename="../../ui/customer_overview_view.py" line="78"/>
         <source>Unavailable</source>
         <translation>不可用</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="78"/>
+        <location filename="../../ui/customer_overview_view.py" line="79"/>
         <source>Initializing</source>
         <translation>初始化中</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="79"/>
+        <location filename="../../ui/customer_overview_view.py" line="80"/>
         <source>Aligning</source>
         <translation>对准中</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="80"/>
+        <location filename="../../ui/customer_overview_view.py" line="81"/>
         <location filename="../../ui/fixture_debug_workspace.py" line="3218"/>
         <location filename="../../ui/production_workspace.py" line="813"/>
         <source>Ready</source>
@@ -4777,100 +4886,101 @@ A manually adjusted Y axis is shown in orange.</source>
     </message>
     <message>
         <location filename="../../ui/customer_iperf_view.py" line="51"/>
-        <location filename="../../ui/customer_overview_view.py" line="81"/>
+        <location filename="../../ui/customer_overview_view.py" line="82"/>
         <source>Degraded</source>
         <translation>降级</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="95"/>
+        <location filename="../../ui/customer_overview_view.py" line="96"/>
+        <location filename="../../ui/customer_overview_view.py" line="154"/>
         <source>{angle}° linear</source>
         <translation>线极化 {angle}°</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="124"/>
+        <location filename="../../ui/customer_overview_view.py" line="125"/>
         <source>RX {rx} / TX {tx}</source>
         <translation>接收 {rx} / 发射 {tx}</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="129"/>
+        <location filename="../../ui/customer_overview_view.py" line="130"/>
         <source>RX {value}</source>
         <translation>接收 {value}</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="131"/>
+        <location filename="../../ui/customer_overview_view.py" line="132"/>
         <source>TX {value}</source>
         <translation>发射 {value}</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="164"/>
+        <location filename="../../ui/customer_overview_view.py" line="178"/>
         <source>CLK {clock} · TX {tx} · RX {rx}</source>
         <translation>CLK {clock} · TX {tx} · RX {rx}</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="186"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="660"/>
+        <location filename="../../ui/customer_overview_view.py" line="200"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="671"/>
         <source>Not supported</source>
         <translation>不支持</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="235"/>
-        <location filename="../../ui/customer_overview_view.py" line="1087"/>
+        <location filename="../../ui/customer_overview_view.py" line="249"/>
+        <location filename="../../ui/customer_overview_view.py" line="1108"/>
         <location filename="../../ui/external_power_window.py" line="338"/>
         <source>On</source>
         <translation>开启</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="235"/>
-        <location filename="../../ui/customer_overview_view.py" line="1087"/>
+        <location filename="../../ui/customer_overview_view.py" line="249"/>
+        <location filename="../../ui/customer_overview_view.py" line="1108"/>
         <location filename="../../ui/external_power_window.py" line="338"/>
         <source>Off</source>
         <translation>停用</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="257"/>
+        <location filename="../../ui/customer_overview_view.py" line="271"/>
         <source>Connection</source>
         <translation>连接状态</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="258"/>
+        <location filename="../../ui/customer_overview_view.py" line="272"/>
         <source>Control mode</source>
         <translation>控制模式</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="260"/>
+        <location filename="../../ui/customer_overview_view.py" line="274"/>
         <source>Lock</source>
         <translation>锁定状态</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="261"/>
+        <location filename="../../ui/customer_overview_view.py" line="275"/>
         <source>Navigation</source>
         <translation>组合导航</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="262"/>
+        <location filename="../../ui/customer_overview_view.py" line="276"/>
         <source>GNSS fix</source>
         <translation>GNSS 定位</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="404"/>
-        <location filename="../../ui/customer_overview_view.py" line="407"/>
+        <location filename="../../ui/customer_overview_view.py" line="418"/>
+        <location filename="../../ui/customer_overview_view.py" line="421"/>
         <source>Edit this endpoint from the device list</source>
         <translation>请从设备列表编辑此端点</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="466"/>
+        <location filename="../../ui/customer_overview_view.py" line="480"/>
         <source>PLL lock: —</source>
         <translation>本振锁定：—</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="522"/>
-        <location filename="../../ui/customer_overview_view.py" line="1657"/>
+        <location filename="../../ui/customer_overview_view.py" line="536"/>
+        <location filename="../../ui/customer_overview_view.py" line="1685"/>
         <source>Shared MS-6222 reference for device attitude comparison</source>
         <translation>共享 MS-6222 参考，用于设备姿态比对</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="655"/>
-        <location filename="../../ui/customer_overview_view.py" line="1679"/>
+        <location filename="../../ui/customer_overview_view.py" line="673"/>
+        <location filename="../../ui/customer_overview_view.py" line="1707"/>
         <location filename="../../ui/external_power_window.py" line="54"/>
         <location filename="../../ui/external_power_window.py" line="207"/>
         <location filename="../../ui/external_power_window.py" line="221"/>
@@ -4882,27 +4992,27 @@ A manually adjusted Y axis is shown in orange.</source>
         <translation>外接电源</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1011"/>
+        <location filename="../../ui/customer_overview_view.py" line="1032"/>
         <source>Baseband</source>
         <translation>基带下发</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1011"/>
+        <location filename="../../ui/customer_overview_view.py" line="1032"/>
         <source>Manual parameters</source>
         <translation>手动参数</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1018"/>
+        <location filename="../../ui/customer_overview_view.py" line="1039"/>
         <source>Tracking mode</source>
         <translation>跟踪模式</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1020"/>
+        <location filename="../../ui/customer_overview_view.py" line="1041"/>
         <source>GEO parameter source</source>
         <translation>GEO 参数来源</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1216"/>
+        <location filename="../../ui/customer_overview_view.py" line="1244"/>
         <source>{name} (NORAD {norad})
 Array az/off-axis: {array_az}° / {offaxis}°
 Geographic az/el: {geo_az}° / {geo_el}°
@@ -4919,126 +5029,126 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>波束指令轨迹</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1293"/>
+        <location filename="../../ui/customer_overview_view.py" line="1321"/>
         <source>Failed to send tracking target request</source>
         <translation>发送跟踪目标请求失败</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1324"/>
+        <location filename="../../ui/customer_overview_view.py" line="1352"/>
         <source>PLL lock: {value}</source>
         <translation>本振锁定：{value}</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1354"/>
+        <location filename="../../ui/customer_overview_view.py" line="1382"/>
         <source>{name} · NORAD {id}</source>
         <translation>{name} · NORAD 编号 {id}</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1357"/>
+        <location filename="../../ui/customer_overview_view.py" line="1385"/>
         <source>NORAD {id}</source>
         <translation>NORAD {id}</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1359"/>
+        <location filename="../../ui/customer_overview_view.py" line="1387"/>
         <source>LEO/TLE</source>
         <translation>LEO/TLE</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1395"/>
+        <location filename="../../ui/customer_overview_view.py" line="1423"/>
         <source>MS-6222 ({basis}) · Roll: {roll:.3f}°  Pitch: {pitch:.3f}°  Yaw: {yaw:.3f}°</source>
         <translation>MS-6222（{basis}）· 横滚：{roll:.3f}°  俯仰：{pitch:.3f}°  航向：{yaw:.3f}°</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1392"/>
+        <location filename="../../ui/customer_overview_view.py" line="1420"/>
         <source>Raw INS, true heading</source>
         <translation>原始 INS，真实航向</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1401"/>
+        <location filename="../../ui/customer_overview_view.py" line="1429"/>
         <location filename="../../ui/fixture_debug_workspace.py" line="2724"/>
         <source>Waiting for attitude</source>
         <translation>等待姿态</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1403"/>
+        <location filename="../../ui/customer_overview_view.py" line="1431"/>
         <location filename="../../ui/fixture_debug_workspace.py" line="2725"/>
         <location filename="../../ui/fixture_geo_dialog.py" line="50"/>
         <source>Attitude data is stale</source>
         <translation>姿态数据已过期</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1404"/>
+        <location filename="../../ui/customer_overview_view.py" line="1432"/>
         <location filename="../../ui/fixture_debug_workspace.py" line="2726"/>
         <location filename="../../ui/fixture_geo_dialog.py" line="52"/>
         <source>Reference quality invalid</source>
         <translation>参考姿态质量无效</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1446"/>
+        <location filename="../../ui/customer_overview_view.py" line="1474"/>
         <location filename="../../ui/customer_playback_view.py" line="71"/>
         <source>DVB CNR</source>
         <translation>DVB 载噪比</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1447"/>
+        <location filename="../../ui/customer_overview_view.py" line="1475"/>
         <location filename="../../ui/customer_playback_view.py" line="72"/>
         <source>Beacon power</source>
         <translation>信标功率</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1448"/>
+        <location filename="../../ui/customer_overview_view.py" line="1476"/>
         <location filename="../../ui/customer_playback_view.py" line="73"/>
         <source>Demodulated power</source>
         <translation>检波功率</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1450"/>
+        <location filename="../../ui/customer_overview_view.py" line="1478"/>
         <source>Signal strength</source>
         <translation>接收信号强度</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1455"/>
+        <location filename="../../ui/customer_overview_view.py" line="1483"/>
         <source>Waiting for signal</source>
         <translation>等待接收信号</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1456"/>
+        <location filename="../../ui/customer_overview_view.py" line="1484"/>
         <source>Signal unlocked</source>
         <translation>接收信号未锁定</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1457"/>
+        <location filename="../../ui/customer_overview_view.py" line="1485"/>
         <source>Receiver offline</source>
         <translation>接收机离线</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1458"/>
+        <location filename="../../ui/customer_overview_view.py" line="1486"/>
         <source>Signal stale</source>
         <translation>接收信号已过期</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1552"/>
+        <location filename="../../ui/customer_overview_view.py" line="1580"/>
         <source>Monitoring inactive</source>
         <translation>监测未启用</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1554"/>
+        <location filename="../../ui/customer_overview_view.py" line="1582"/>
         <location filename="../../ui/production_workspace.py" line="811"/>
         <source>Connecting</source>
         <translation>连接中</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1556"/>
+        <location filename="../../ui/customer_overview_view.py" line="1584"/>
         <source>Read failed</source>
         <translation>读取失败</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1558"/>
+        <location filename="../../ui/customer_overview_view.py" line="1586"/>
         <source>Data unavailable</source>
         <translation>数据不可用</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1659"/>
+        <location filename="../../ui/customer_overview_view.py" line="1687"/>
         <source>Clear this device&apos;s local display data</source>
         <translation>清除当前设备的本地显示数据</translation>
     </message>
@@ -5049,8 +5159,8 @@ Range: {range_km} km · TLE age: {age_days} d</source>
     </message>
     <message>
         <location filename="../../ui/component_temperature_window.py" line="220"/>
-        <location filename="../../ui/customer_overview_view.py" line="601"/>
-        <location filename="../../ui/customer_overview_view.py" line="1689"/>
+        <location filename="../../ui/customer_overview_view.py" line="619"/>
+        <location filename="../../ui/customer_overview_view.py" line="1717"/>
         <location filename="../../ui/grouped_chart_widget.py" line="345"/>
         <source>Device uptime</source>
         <translation>设备开机时间</translation>
@@ -5085,19 +5195,19 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>航向角</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="531"/>
-        <location filename="../../ui/customer_overview_view.py" line="1662"/>
+        <location filename="../../ui/customer_overview_view.py" line="545"/>
+        <location filename="../../ui/customer_overview_view.py" line="1690"/>
         <source>Beam direction</source>
         <translation>波束方向</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="550"/>
+        <location filename="../../ui/customer_overview_view.py" line="564"/>
         <source>Elevation / off-axis</source>
         <translation>俯仰 / 离轴角</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="551"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="964"/>
+        <location filename="../../ui/customer_overview_view.py" line="565"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="984"/>
         <location filename="../../ui/orbit_widget.py" line="326"/>
         <location filename="../../ui/orbit_widget.py" line="971"/>
         <location filename="../../ui/orbit_widget.py" line="1088"/>
@@ -5105,21 +5215,21 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>方位角</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="580"/>
-        <location filename="../../ui/customer_overview_view.py" line="1665"/>
+        <location filename="../../ui/customer_overview_view.py" line="598"/>
+        <location filename="../../ui/customer_overview_view.py" line="1693"/>
         <source>Signal strength - last 5 minutes</source>
         <translation>信号强度 - 最近 5 分钟</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="587"/>
-        <location filename="../../ui/customer_overview_view.py" line="1465"/>
-        <location filename="../../ui/customer_overview_view.py" line="1466"/>
+        <location filename="../../ui/customer_overview_view.py" line="605"/>
+        <location filename="../../ui/customer_overview_view.py" line="1493"/>
+        <location filename="../../ui/customer_overview_view.py" line="1494"/>
         <location filename="../../ui/customer_playback_view.py" line="70"/>
         <source>SNR</source>
         <translation>SNR</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="268"/>
+        <location filename="../../ui/customer_overview_view.py" line="282"/>
         <location filename="../../ui/customer_playback_view.py" line="74"/>
         <location filename="../../ui/orbit_widget.py" line="327"/>
         <location filename="../../ui/orbit_widget.py" line="1092"/>
@@ -5127,12 +5237,12 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>经度</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="552"/>
+        <location filename="../../ui/customer_overview_view.py" line="566"/>
         <source>Polarization</source>
         <translation>极化</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="269"/>
+        <location filename="../../ui/customer_overview_view.py" line="283"/>
         <location filename="../../ui/customer_playback_view.py" line="75"/>
         <location filename="../../ui/orbit_widget.py" line="326"/>
         <location filename="../../ui/orbit_widget.py" line="1091"/>
@@ -5140,49 +5250,49 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>纬度</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="263"/>
+        <location filename="../../ui/customer_overview_view.py" line="277"/>
         <source>TX</source>
         <translation>发射</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="270"/>
+        <location filename="../../ui/customer_overview_view.py" line="284"/>
         <location filename="../../ui/customer_playback_view.py" line="76"/>
         <source>Altitude</source>
         <translation>高度</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="271"/>
+        <location filename="../../ui/customer_overview_view.py" line="285"/>
         <source>RX RF</source>
         <translation>接收射频</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="272"/>
+        <location filename="../../ui/customer_overview_view.py" line="286"/>
         <source>TX RF</source>
         <translation>发射射频</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="273"/>
+        <location filename="../../ui/customer_overview_view.py" line="287"/>
         <source>RX LO</source>
         <translation>接收本振</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="274"/>
+        <location filename="../../ui/customer_overview_view.py" line="288"/>
         <source>TX LO</source>
         <translation>发射本振</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="355"/>
+        <location filename="../../ui/customer_overview_view.py" line="369"/>
         <source>Device IP</source>
         <translation>设备 IP</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="459"/>
-        <location filename="../../ui/customer_overview_view.py" line="1667"/>
+        <location filename="../../ui/customer_overview_view.py" line="473"/>
+        <location filename="../../ui/customer_overview_view.py" line="1695"/>
         <source>Runtime data</source>
         <translation>运行数据</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="515"/>
+        <location filename="../../ui/customer_overview_view.py" line="529"/>
         <source>3D model</source>
         <translation>三维模型</translation>
     </message>
@@ -5196,12 +5306,12 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>时间</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="681"/>
+        <location filename="../../ui/customer_overview_view.py" line="699"/>
         <source>Enter a device IP address</source>
         <translation>请输入设备 IP 地址</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="699"/>
+        <location filename="../../ui/customer_overview_view.py" line="717"/>
         <location filename="../../ui/ms6222_debug_workspace.py" line="624"/>
         <location filename="../../ui/power_supply_debug_workspace.py" line="216"/>
         <location filename="../../ui/power_supply_debug_workspace.py" line="827"/>
@@ -5212,49 +5322,49 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>断开连接</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="759"/>
+        <location filename="../../ui/customer_overview_view.py" line="780"/>
         <source>Stop recording</source>
         <translation>停止录制</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="762"/>
+        <location filename="../../ui/customer_overview_view.py" line="783"/>
         <source>Restoring...</source>
         <translation>正在恢复客户数据流...</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="975"/>
+        <location filename="../../ui/customer_overview_view.py" line="996"/>
         <source>{model} | SN {serial} | Firmware {firmware}</source>
         <translation>{model} | SN {serial} | 固件 {firmware}</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="978"/>
-        <location filename="../../ui/live_view.py" line="1913"/>
+        <location filename="../../ui/customer_overview_view.py" line="999"/>
+        <location filename="../../ui/live_view.py" line="1914"/>
         <source>Waiting for device...</source>
         <translation>正在等待设备上线...</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="980"/>
-        <location filename="../../ui/live_view.py" line="1915"/>
+        <location filename="../../ui/customer_overview_view.py" line="1001"/>
+        <location filename="../../ui/live_view.py" line="1916"/>
         <source>Reconnecting to device...</source>
         <translation>正在重新连接设备...</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="989"/>
+        <location filename="../../ui/customer_overview_view.py" line="1010"/>
         <source>Loaded</source>
         <translation>已载入</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="993"/>
+        <location filename="../../ui/customer_overview_view.py" line="1014"/>
         <source>Waiting</source>
         <translation>等待设备</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="995"/>
+        <location filename="../../ui/customer_overview_view.py" line="1016"/>
         <source>Reconnecting</source>
         <translation>正在重连</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1047"/>
+        <location filename="../../ui/customer_overview_view.py" line="1068"/>
         <source>Unlocked</source>
         <translation>未锁定</translation>
     </message>
@@ -5275,30 +5385,30 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>⚑ 用户标记</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2471"/>
+        <location filename="../../ui/live_view.py" line="2472"/>
         <location filename="../../ui/orbit_widget.py" line="403"/>
         <source>Device is not connected</source>
         <translation>设备未连接</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2473"/>
+        <location filename="../../ui/live_view.py" line="2474"/>
         <source>Another Debug command is awaiting confirmation</source>
         <translation>已有 Debug 命令正在等待确认</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2475"/>
+        <location filename="../../ui/live_view.py" line="2476"/>
         <source>Failed to send Debug command</source>
         <translation>Debug 命令发送失败</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1243"/>
+        <location filename="../../ui/live_view.py" line="1244"/>
         <source>Type:</source>
         <translation>类型：</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="365"/>
-        <location filename="../../ui/customer_overview_view.py" line="695"/>
-        <location filename="../../ui/live_view.py" line="1297"/>
+        <location filename="../../ui/customer_overview_view.py" line="379"/>
+        <location filename="../../ui/customer_overview_view.py" line="713"/>
+        <location filename="../../ui/live_view.py" line="1298"/>
         <location filename="../../ui/ms6222_debug_workspace.py" line="168"/>
         <location filename="../../ui/ms6222_debug_workspace.py" line="624"/>
         <location filename="../../ui/tcp_shell_workspace.py" line="493"/>
@@ -5307,144 +5417,144 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>连接</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1300"/>
+        <location filename="../../ui/live_view.py" line="1301"/>
         <source>Open the serial port or bind UDP, then start the handshake</source>
         <translation>打开串口或绑定 UDP，然后开始握手</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1309"/>
+        <location filename="../../ui/live_view.py" line="1310"/>
         <source>Disconnect without clearing received data or the Profile</source>
         <translation>断开连接，但保留已接收数据和 Profile</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1316"/>
-        <location filename="../../ui/live_view.py" line="1762"/>
-        <location filename="../../ui/live_view.py" line="2400"/>
+        <location filename="../../ui/live_view.py" line="1317"/>
+        <location filename="../../ui/live_view.py" line="1763"/>
+        <location filename="../../ui/live_view.py" line="2401"/>
         <source>Debug: OFF</source>
         <translation>Debug：关</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1320"/>
+        <location filename="../../ui/live_view.py" line="1321"/>
         <source>Send CONTROL.DEBUG_ENABLE to start or stop device data reports</source>
         <translation>下发 CONTROL.DEBUG_ENABLE 启动或停止设备数据上报</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1328"/>
+        <location filename="../../ui/live_view.py" line="1329"/>
         <source>Start or stop recording .sdb v2 with a Profile snapshot</source>
         <translation>开始或停止录制带 Profile 快照的 .sdb v2 文件</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="372"/>
-        <location filename="../../ui/live_view.py" line="1333"/>
+        <location filename="../../ui/customer_overview_view.py" line="386"/>
+        <location filename="../../ui/live_view.py" line="1334"/>
         <source>GNSS data</source>
         <translation>GNSS 数据</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="375"/>
-        <location filename="../../ui/live_view.py" line="1336"/>
+        <location filename="../../ui/customer_overview_view.py" line="389"/>
+        <location filename="../../ui/live_view.py" line="1337"/>
         <source>Live GNSS measurements (position, velocity, COG) with fusion summary (requires Debug + full capture)</source>
         <translation>GNSS 实测数据（定位、速度、COG）与融合摘要（需开启 Debug 与完整采集）</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1341"/>
+        <location filename="../../ui/live_view.py" line="1342"/>
         <source>Import</source>
         <translation>导入</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1344"/>
+        <location filename="../../ui/live_view.py" line="1345"/>
         <source>Import an .sdb v2 file into Live; Playback is recommended</source>
         <translation>将 .sdb v2 文件导入实时页；常规查看建议使用回放页</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1353"/>
+        <location filename="../../ui/live_view.py" line="1354"/>
         <source>Clear charts, dashboard, events, and counters while retaining the Profile and current state panel</source>
         <translation>清空曲线、仪表板、事件和计数，但保留 Profile 和当前状态面板</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1363"/>
+        <location filename="../../ui/live_view.py" line="1364"/>
         <source>Open the sky plot and signal-level C/N₀ window</source>
         <translation>打开天空图和逐信号 C/N₀ 窗口</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1378"/>
-        <location filename="../../ui/live_view.py" line="2037"/>
-        <location filename="../../ui/live_view.py" line="2300"/>
-        <location filename="../../ui/live_view.py" line="2402"/>
-        <location filename="../../ui/live_view.py" line="3641"/>
+        <location filename="../../ui/live_view.py" line="1379"/>
+        <location filename="../../ui/live_view.py" line="2038"/>
+        <location filename="../../ui/live_view.py" line="2301"/>
+        <location filename="../../ui/live_view.py" line="2403"/>
+        <location filename="../../ui/live_view.py" line="3689"/>
         <source>Device: {hardware}</source>
         <translation>设备：{hardware}</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1566"/>
+        <location filename="../../ui/live_view.py" line="1567"/>
         <source>No ports</source>
         <translation>无端口</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1582"/>
+        <location filename="../../ui/live_view.py" line="1583"/>
         <source>No serial port is available</source>
         <translation>没有可用串口</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="690"/>
-        <location filename="../../ui/live_view.py" line="1644"/>
+        <location filename="../../ui/customer_overview_view.py" line="708"/>
+        <location filename="../../ui/live_view.py" line="1645"/>
         <source>Connection failed</source>
         <translation>连接失败</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2014"/>
+        <location filename="../../ui/live_view.py" line="2015"/>
         <source>Channel enable mask → 0x{mask:016X}</source>
         <translation>通道使能掩码 → 0x{mask:016X}</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2023"/>
+        <location filename="../../ui/live_view.py" line="2024"/>
         <source>Profile ready: {hardware}</source>
         <translation>Profile 就绪：{hardware}</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="945"/>
-        <location filename="../../ui/live_view.py" line="2139"/>
+        <location filename="../../ui/live_view.py" line="946"/>
+        <location filename="../../ui/live_view.py" line="2140"/>
         <source>Another device operation is active</source>
         <translation>另一项设备操作正在进行</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2191"/>
+        <location filename="../../ui/live_view.py" line="2192"/>
         <source>Requested sample rate: {rate} Hz</source>
         <translation>已请求采样率：{rate} Hz</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2196"/>
+        <location filename="../../ui/live_view.py" line="2197"/>
         <source>Mark #{mark_id} sent</source>
         <translation>标记 #{mark_id} 已发送</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2201"/>
+        <location filename="../../ui/live_view.py" line="2202"/>
         <source>Requested device statistics reset</source>
         <translation>已请求复位设备统计</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2207"/>
+        <location filename="../../ui/live_view.py" line="2208"/>
         <source>Profile handshake is incomplete; mode change was not sent</source>
         <translation>Profile 握手未完成，模式切换未发送</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2215"/>
+        <location filename="../../ui/live_view.py" line="2216"/>
         <source>state_id={state_id} has no control_binding; mode change was not sent</source>
         <translation>state_id={state_id} 没有 control_binding，模式切换未发送</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2229"/>
+        <location filename="../../ui/live_view.py" line="2230"/>
         <source>Requested mode change (state_id={state_id} → {target_value})</source>
         <translation>已请求切换模式（state_id={state_id} → {target_value}）</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2238"/>
+        <location filename="../../ui/live_view.py" line="2239"/>
         <source>control_binding={subcmd}/{value_from} is not supported</source>
         <translation>不支持 control_binding={subcmd}/{value_from}</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2401"/>
-        <location filename="../../ui/live_view.py" line="3629"/>
-        <location filename="../../ui/live_view.py" line="3643"/>
+        <location filename="../../ui/live_view.py" line="2402"/>
+        <location filename="../../ui/live_view.py" line="3677"/>
+        <location filename="../../ui/live_view.py" line="3691"/>
         <location filename="../../ui/power_supply_debug_workspace.py" line="854"/>
         <location filename="../../ui/tcp_shell_workspace.py" line="497"/>
         <location filename="../../ui/tcp_shell_workspace.py" line="1234"/>
@@ -5453,50 +5563,50 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>已断开</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2451"/>
+        <location filename="../../ui/live_view.py" line="2452"/>
         <source>Debug: {state}...</source>
         <translation>Debug：{state}...</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2477"/>
+        <location filename="../../ui/live_view.py" line="2478"/>
         <source>Debug command not confirmed</source>
         <translation>Debug 指令未确认</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2480"/>
+        <location filename="../../ui/live_view.py" line="2481"/>
         <source>Debug command failed: {detail}</source>
         <translation>Debug 指令失败：{detail}</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2498"/>
+        <location filename="../../ui/live_view.py" line="2499"/>
         <source>Debug: {state}</source>
         <translation>Debug：{state}</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2509"/>
+        <location filename="../../ui/live_view.py" line="2510"/>
         <source>Error: {detail}</source>
         <translation>错误：{detail}</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1621"/>
-        <location filename="../../ui/live_view.py" line="1768"/>
-        <location filename="../../ui/live_view.py" line="2580"/>
+        <location filename="../../ui/live_view.py" line="1622"/>
+        <location filename="../../ui/live_view.py" line="1769"/>
+        <location filename="../../ui/live_view.py" line="2581"/>
         <source>Transport worker did not stop</source>
         <translation>通信线程未能停止</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="384"/>
-        <location filename="../../ui/customer_overview_view.py" line="765"/>
+        <location filename="../../ui/customer_overview_view.py" line="398"/>
+        <location filename="../../ui/customer_overview_view.py" line="786"/>
         <source>Record</source>
         <translation>录制</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="3252"/>
+        <location filename="../../ui/live_view.py" line="3300"/>
         <source>Recording stopped</source>
         <translation>录制已停止</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2984"/>
+        <location filename="../../ui/live_view.py" line="3022"/>
         <source>Save recording</source>
         <translation>保存录制文件</translation>
     </message>
@@ -5525,8 +5635,8 @@ Range: {range_km} km · TLE age: {age_days} d</source>
     </message>
     <message>
         <location filename="../../ui/customer_playback_view.py" line="205"/>
-        <location filename="../../ui/live_view.py" line="2986"/>
-        <location filename="../../ui/live_view.py" line="3296"/>
+        <location filename="../../ui/live_view.py" line="3024"/>
+        <location filename="../../ui/live_view.py" line="3344"/>
         <location filename="../../ui/playback_view.py" line="251"/>
         <source>SDB files (*.sdb);;All files (*)</source>
         <translation>SDB 文件 (*.sdb);;所有文件 (*)</translation>
@@ -5584,207 +5694,207 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>GNSS 详情 - 回放</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2996"/>
-        <location filename="../../ui/live_view.py" line="3637"/>
+        <location filename="../../ui/live_view.py" line="3034"/>
+        <location filename="../../ui/live_view.py" line="3685"/>
         <location filename="../../ui/tracking_simulator_view.py" line="117"/>
         <source>Stop</source>
         <translation>停止</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="3114"/>
+        <location filename="../../ui/live_view.py" line="3152"/>
         <source>Recording to {path}{profile_suffix}</source>
         <translation>正在录制到 {path}{profile_suffix}</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="3116"/>
+        <location filename="../../ui/live_view.py" line="3154"/>
         <source> + Profile</source>
         <translation> + Profile</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="3098"/>
+        <location filename="../../ui/live_view.py" line="3136"/>
         <source>Failed to start recording</source>
         <translation>启动录制失败</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1911"/>
+        <location filename="../../ui/live_view.py" line="1912"/>
         <source>Device online</source>
         <translation>设备已上线</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2705"/>
+        <location filename="../../ui/live_view.py" line="2706"/>
         <source>A customer recording operation is already pending</source>
         <translation>已有客户录制操作正在进行</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2851"/>
+        <location filename="../../ui/live_view.py" line="2889"/>
         <source>Capture profile command could not be sent</source>
         <translation>采集配置命令发送失败</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2831"/>
+        <location filename="../../ui/live_view.py" line="2869"/>
         <source>Preparing full support recording...</source>
         <translation>正在准备全量支持录制...</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2833"/>
+        <location filename="../../ui/live_view.py" line="2871"/>
         <source>Restoring customer live stream...</source>
         <translation>正在恢复客户实时数据流...</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2873"/>
+        <location filename="../../ui/live_view.py" line="2911"/>
         <source>Device rejected the capture profile ({code})</source>
         <translation>设备拒绝采集配置（{code}）</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2891"/>
+        <location filename="../../ui/live_view.py" line="2929"/>
         <source>Full support recording resumed</source>
         <translation>全量支持录制已恢复</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2895"/>
+        <location filename="../../ui/live_view.py" line="2933"/>
         <source>Customer live stream restored</source>
         <translation>客户实时数据流已恢复</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2856"/>
+        <location filename="../../ui/live_view.py" line="2894"/>
         <source>Full support recording was not confirmed</source>
         <translation>未确认全量支持录制</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2858"/>
+        <location filename="../../ui/live_view.py" line="2896"/>
         <source>Customer stream restore was not confirmed</source>
         <translation>未确认客户数据流恢复</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="3250"/>
+        <location filename="../../ui/live_view.py" line="3298"/>
         <source>Recording stopped with {count} dropped chunk(s)</source>
         <translation>录制已停止，丢失 {count} 个数据块</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="3240"/>
+        <location filename="../../ui/live_view.py" line="3288"/>
         <source>Recording stop did not complete cleanly</source>
         <translation>录制停止过程未正常完成</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="807"/>
+        <location filename="../../ui/live_view.py" line="808"/>
         <location filename="../../ui/orbit_widget.py" line="611"/>
         <source>Orbit write confirmed by device</source>
         <translation>设备已读回确认星历操作</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="807"/>
+        <location filename="../../ui/live_view.py" line="808"/>
         <location filename="../../ui/orbit_widget.py" line="611"/>
         <source>Orbit write could not be confirmed</source>
         <translation>设备星历操作未获读回确认</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1000"/>
+        <location filename="../../ui/live_view.py" line="1001"/>
         <source>Orbit request timed out</source>
         <translation>轨道服务请求超时</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1040"/>
+        <location filename="../../ui/live_view.py" line="1041"/>
         <source>The customer session endpoint is fixed; edit it in the device list</source>
         <translation>客户会话端点已固定；请在设备列表中编辑</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1046"/>
+        <location filename="../../ui/live_view.py" line="1047"/>
         <source>The shared UDP local port is fixed in Settings</source>
         <translation>共享 UDP 本地端口已在设置中固定</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1235"/>
+        <location filename="../../ui/live_view.py" line="1236"/>
         <location filename="../../ui/main_window.py" line="387"/>
         <location filename="../../ui/main_window.py" line="830"/>
         <source>Shared customer UDP</source>
         <translation>共享客户 UDP</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1237"/>
+        <location filename="../../ui/live_view.py" line="1238"/>
         <location filename="../../ui/main_window.py" line="383"/>
         <location filename="../../ui/main_window.py" line="826"/>
         <source>Engineering serial</source>
         <translation>工程串口</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1369"/>
+        <location filename="../../ui/live_view.py" line="1370"/>
         <source>Open the satellite catalog and prediction window</source>
         <translation>打开卫星目录和轨道预测窗口</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1742"/>
+        <location filename="../../ui/live_view.py" line="1743"/>
         <source>Finish restoring the customer stream before disconnecting</source>
         <translation>断开连接前请完成客户数据流配置恢复</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1748"/>
+        <location filename="../../ui/live_view.py" line="1749"/>
         <source>Finish the pending Debug operation before disconnecting</source>
         <translation>断开连接前请完成待处理的 Debug 操作</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="1754"/>
+        <location filename="../../ui/live_view.py" line="1755"/>
         <source>Disable Debug and wait for confirmation before disconnecting</source>
         <translation>断开连接前请关闭 Debug 并等待确认</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2131"/>
+        <location filename="../../ui/live_view.py" line="2132"/>
         <source>This command has no device confirmation contract</source>
         <translation>此命令没有设备确认合同</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="2807"/>
+        <location filename="../../ui/live_view.py" line="2838"/>
         <source>Recording continues with the current device stream; full support capture is unavailable</source>
         <translation>继续录制设备当前数据流；完整支持采集不可用</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="3042"/>
-        <location filename="../../ui/live_view.py" line="3054"/>
+        <location filename="../../ui/live_view.py" line="3080"/>
+        <location filename="../../ui/live_view.py" line="3092"/>
         <source>This device recorder is busy</source>
         <translation>此设备的录制器正忙</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="3073"/>
+        <location filename="../../ui/live_view.py" line="3111"/>
         <source>Failed to reserve recording path: {detail}</source>
         <translation>预留录制路径失败：{detail}</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="3173"/>
+        <location filename="../../ui/live_view.py" line="3211"/>
         <source>Fixture attitude recording has a data gap</source>
         <translation>夹具姿态录制出现数据缺口</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="3294"/>
+        <location filename="../../ui/live_view.py" line="3342"/>
         <source>Import data into Live</source>
         <translation>导入数据到实时页</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="3330"/>
+        <location filename="../../ui/live_view.py" line="3378"/>
         <source>Imported {count} DataReport record(s) from {path}</source>
         <translation>已从 {path} 导入 {count} 条 DataReport 记录</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="3337"/>
+        <location filename="../../ui/live_view.py" line="3385"/>
         <source>Import failed: {detail}</source>
         <translation>导入失败：{detail}</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="3369"/>
+        <location filename="../../ui/live_view.py" line="3417"/>
         <source>Display cleared</source>
         <translation>显示已清空</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="3421"/>
+        <location filename="../../ui/live_view.py" line="3469"/>
         <source>Tracking target accepted by device</source>
         <translation>设备已接受跟踪目标</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="3464"/>
-        <location filename="../../ui/live_view.py" line="3647"/>
+        <location filename="../../ui/live_view.py" line="3512"/>
+        <location filename="../../ui/live_view.py" line="3695"/>
         <source>GNSS sky plot and signal-level C/N₀ — Live</source>
         <translation>GNSS 天空图与逐信号 C/N₀ — 实时</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="3500"/>
+        <location filename="../../ui/live_view.py" line="3548"/>
         <source>Satellite catalog and orbit prediction — Live</source>
         <translation>卫星目录与轨道预测 — 实时</translation>
     </message>
@@ -6003,13 +6113,13 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>夹具姿态：已对齐 {aligned}/{recorded} · 未对齐 {unaligned} · 无效 {invalid} · 最大锚点跨度 {span:.1f} ms</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="259"/>
+        <location filename="../../ui/customer_overview_view.py" line="273"/>
         <location filename="../../ui/state_panel_widget.py" line="80"/>
         <source>Tracking</source>
         <translation>跟踪</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="264"/>
+        <location filename="../../ui/customer_overview_view.py" line="278"/>
         <location filename="../../ui/state_panel_widget.py" line="81"/>
         <source>Modem</source>
         <translation>调制解调</translation>
@@ -6297,46 +6407,46 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>下载失败：{detail}</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="886"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="906"/>
         <source>Invalid request</source>
         <translation>无效请求</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="887"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="907"/>
         <source>Value outside the device range</source>
         <translation>数值超出设备允许范围</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="888"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="908"/>
         <source>Operation is not allowed in the current mode</source>
         <translation>当前模式不允许此操作</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="889"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="909"/>
         <source>Operation is not supported by this firmware</source>
         <translation>当前固件不支持此操作</translation>
     </message>
     <message>
         <location filename="../../ui/customer_maintenance_view.py" line="686"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="890"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="910"/>
         <location filename="../../ui/ota_status_text.py" line="21"/>
         <source>Device is busy</source>
         <translation>设备忙</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="891"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="911"/>
         <source>Device internal error</source>
         <translation>设备内部错误</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="119"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="952"/>
-        <location filename="../../ui/customer_workspace.py" line="105"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="120"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="972"/>
+        <location filename="../../ui/customer_workspace.py" line="110"/>
         <source>RF control</source>
         <translation>射频控制</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="397"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="400"/>
         <source>Configure transmit parameters</source>
         <translation>配置发射参数</translation>
     </message>
@@ -6344,375 +6454,377 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <location filename="../../ui/customer_maintenance_view.py" line="429"/>
         <location filename="../../ui/customer_maintenance_view.py" line="439"/>
         <location filename="../../ui/customer_maintenance_view.py" line="447"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="122"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="605"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="123"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="616"/>
         <source>Waiting for product service</source>
         <translation>等待产品服务</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="174"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="968"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="175"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="988"/>
         <source>RX frequency</source>
         <translation>接收频点</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="175"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="969"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="176"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="989"/>
         <source>TX frequency</source>
         <translation>发射频点</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="176"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="402"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="970"/>
+        <location filename="../../ui/customer_overview_view.py" line="567"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="177"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="405"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="990"/>
         <source>RX polarization</source>
         <translation>接收极化</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="177"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="971"/>
+        <location filename="../../ui/customer_overview_view.py" line="568"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="178"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="991"/>
         <source>TX polarization</source>
         <translation>发射极化</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="198"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="972"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="199"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="992"/>
         <source>Apply RF settings</source>
         <translation>应用射频设置</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="140"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="881"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="141"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="901"/>
         <source>No pending operation</source>
         <translation>无待处理操作</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="396"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="399"/>
         <source>Apply GEO target</source>
         <translation>应用 GEO 目标</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="399"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="402"/>
         <location filename="../../ui/fixture_geo_dialog.py" line="222"/>
         <source>Satellite longitude</source>
         <translation>卫星经度</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="400"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="403"/>
         <source>Downlink frequency</source>
         <translation>下行频率</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="401"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="404"/>
         <source>LNB local oscillator</source>
         <translation>LNB 本振</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="403"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="406"/>
         <source>Receiver mode</source>
         <translation>接收模式</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="404"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="407"/>
         <source>Symbol rate</source>
         <translation>符号率</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="405"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="408"/>
         <source>Roll-off</source>
         <translation>滚降</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="406"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="409"/>
         <source>Uplink target frequency</source>
         <translation>上行目标频率</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="407"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="410"/>
         <source>BUC local oscillator</source>
         <translation>BUC 本振</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="408"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="411"/>
         <source>BUC modem selection</source>
         <translation>BUC 基带选择</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="422"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="425"/>
         <source>DVB</source>
         <translation>DVB</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="423"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="426"/>
         <source>Detector</source>
         <translation>检波</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="424"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="427"/>
         <source>Beacon</source>
         <translation>单音信标</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="429"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="432"/>
         <source>External modem</source>
         <translation>外置基带</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="429"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="432"/>
         <source>Internal modem</source>
         <translation>内置基带</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="434"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="437"/>
         <source>Capture half-window</source>
         <translation>捕获半窗</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="434"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="437"/>
         <source>Search half-window</source>
         <translation>频偏搜索半窗</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="451"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="454"/>
         <source>Calculated IF {value:.3f} MHz</source>
         <translation>计算中频 {value:.3f} MHz</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="517"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="528"/>
         <source>Manual GEO capability unavailable</source>
         <translation>手动 GEO 功能不可用</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="522"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="533"/>
         <source>No active manual GEO target</source>
         <translation>当前无手动 GEO 目标</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="526"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="537"/>
         <source>Active GEO {longitude:.5f}° · RX {frequency:.3f} MHz · LO {lo} MHz · {polarization} · {mode}</source>
         <translation>当前 GEO {longitude:.5f}° · 接收 {frequency:.3f} MHz · 本振 {lo} MHz · {polarization} · {mode}</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="536"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="547"/>
         <source>Symbol rate {rate} ksym/s</source>
         <translation>符号率 {rate} ksym/s</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="538"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="549"/>
         <source>Window ±{window} kHz</source>
         <translation>半窗 ±{window} kHz</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="540"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="551"/>
         <source>Roll-off {percent}%</source>
         <translation>滚降 {percent}%</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="544"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="555"/>
         <source>TX target {frequency:.3f} MHz · BUC LO {lo} MHz · {modem}</source>
         <translation>发射目标 {frequency:.3f} MHz · BUC 本振 {lo} MHz · {modem}</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="552"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="563"/>
         <source>Receiver settings confirmed</source>
         <translation>接收配置已确认</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="552"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="563"/>
         <source>Waiting for receiver readback</source>
         <translation>等待接收配置回读</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="553"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="564"/>
         <source>RX beam sent</source>
         <translation>接收波束已发送</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="553"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="564"/>
         <source>Waiting for RX beam</source>
         <translation>等待接收波束</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="554"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="565"/>
         <source>Valid signal</source>
         <translation>信号有效</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="554"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="565"/>
         <source>Waiting for valid signal</source>
         <translation>等待有效信号</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="557"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="568"/>
         <source>Tracking locked</source>
         <translation>跟踪已锁定</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="559"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="570"/>
         <source>Report period {period} ms</source>
         <translation>上报周期 {period} ms</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="564"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="575"/>
         <source>Waiting for BUC readback</source>
         <translation>等待 BUC 配置回读</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="605"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="616"/>
         <source>Product service online</source>
         <translation>产品服务在线</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="898"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="918"/>
         <source>Command written to array</source>
         <translation>阵列指令已写出</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="953"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="973"/>
         <source>Pointing parameters</source>
         <translation>对星参数</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="954"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="974"/>
         <source>Array switches</source>
         <translation>阵列开关</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="955"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="975"/>
         <source>Beam pointing</source>
         <translation>波束指向</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="956"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="976"/>
         <source>Automatic mode</source>
         <translation>自动模式</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="957"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="977"/>
         <source>Manual mode</source>
         <translation>手动模式</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="962"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="982"/>
         <source>Array</source>
         <translation>阵列</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="963"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="983"/>
         <source>Off-axis angle</source>
         <translation>离轴角</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="967"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="987"/>
         <source>Apply beam pointing</source>
         <translation>应用波束指向</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="691"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="701"/>
         <source>Device readback: automatic</source>
         <translation>设备回读：自动跟踪</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="692"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="702"/>
         <source>Device readback: manual</source>
         <translation>设备回读：手动跟踪</translation>
     </message>
     <message>
         <location filename="../../ui/customer_maintenance_view.py" line="529"/>
-        <location filename="../../ui/customer_overview_view.py" line="1089"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="517"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="661"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="693"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="822"/>
+        <location filename="../../ui/customer_overview_view.py" line="1110"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="528"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="672"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="703"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="842"/>
         <source>Device readback unavailable</source>
         <translation>设备回读不可用</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="760"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="780"/>
         <source>RF control unavailable: device does not support independent RX/TX polarization</source>
         <translation>射频控制不可用：设备不支持收发独立极化</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="762"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="782"/>
         <source>RF control unavailable: independent RX/TX polarization capability is unavailable</source>
         <translation>射频控制不可用：收发独立极化能力不可用</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="763"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="783"/>
         <source>RF control unavailable: waiting for valid device capabilities</source>
         <translation>射频控制不可用：等待有效的设备能力声明</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="776"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="796"/>
         <source>Allowed ranges: RX {rx_min:.0f}-{rx_max:.0f} MHz; TX {tx_min:.0f}-{tx_max:.0f} MHz</source>
         <translation>允许范围：接收 {rx_min:.0f}-{rx_max:.0f} MHz；发射 {tx_min:.0f}-{tx_max:.0f} MHz</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="828"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="848"/>
         <source>Readback RX {rx:.3f} MHz {rx_pol}; TX {tx:.3f} MHz {tx_pol}</source>
         <translation>回读：接收 {rx:.3f} MHz {rx_pol}；发射 {tx:.3f} MHz {tx_pol}</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="894"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="914"/>
         <source>Operation cancelled because the device session changed</source>
         <translation>设备会话已变化，操作已取消</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="97"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="839"/>
+        <location filename="../../ui/customer_overview_view.py" line="98"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="859"/>
         <source>Vertical</source>
         <translation>垂直极化</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="98"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="840"/>
+        <location filename="../../ui/customer_overview_view.py" line="99"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="860"/>
         <source>Horizontal</source>
         <translation>水平极化</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="99"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="841"/>
+        <location filename="../../ui/customer_overview_view.py" line="100"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="861"/>
         <source>Left circular</source>
         <translation>左旋圆极化</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="100"/>
-        <location filename="../../ui/customer_rf_control_view.py" line="842"/>
+        <location filename="../../ui/customer_overview_view.py" line="101"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="862"/>
         <source>Right circular</source>
         <translation>右旋圆极化</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="562"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="573"/>
         <source>BUC settings confirmed</source>
         <translation>BUC 配置已确认</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="882"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="902"/>
         <source>Command could not be sent</source>
         <translation>命令发送失败</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="883"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="903"/>
         <source>Waiting for device response (request {request_id})</source>
         <translation>等待设备响应（请求 {request_id}）</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="884"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="904"/>
         <source>Command accepted; waiting for applied-value readback</source>
         <translation>命令已接受，等待生效值回读</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="885"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="905"/>
         <source>Applied values confirmed by device</source>
         <translation>设备已确认生效值</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="893"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="913"/>
         <source>Applied-value readback timed out</source>
         <translation>生效值回读超时</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_rf_control_view.py" line="892"/>
+        <location filename="../../ui/customer_rf_control_view.py" line="912"/>
         <source>Device response timed out</source>
         <translation>设备响应超时</translation>
     </message>
@@ -6968,7 +7080,7 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>预测任务已提交...</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1284"/>
+        <location filename="../../ui/customer_overview_view.py" line="1312"/>
         <location filename="../../ui/orbit_widget.py" line="674"/>
         <location filename="../../ui/orbit_widget.py" line="682"/>
         <location filename="../../ui/orbit_widget.py" line="692"/>
@@ -6981,7 +7093,7 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>请先选择一条星历记录。</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1286"/>
+        <location filename="../../ui/customer_overview_view.py" line="1314"/>
         <source>Set {name} (NORAD {norad}) as the tracking target? This does not enable TX.</source>
         <translation>将 {name}（NORAD {norad}）设为跟踪目标？该操作不会开启发射。</translation>
     </message>
@@ -7024,7 +7136,7 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>正在上传 tle.txt：{percent}%</translation>
     </message>
     <message>
-        <location filename="../../ui/live_view.py" line="3417"/>
+        <location filename="../../ui/live_view.py" line="3465"/>
         <location filename="../../ui/orbit_widget.py" line="851"/>
         <source>Orbit request {operation} failed: {status}</source>
         <translation>Orbit 请求 {operation} 失败：{status}</translation>
@@ -7172,14 +7284,14 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>有效（{age:.1f} 天）</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1362"/>
+        <location filename="../../ui/customer_overview_view.py" line="1390"/>
         <location filename="../../ui/orbit_widget.py" line="599"/>
         <location filename="../../ui/orbit_widget.py" line="945"/>
         <source>Active via desktop</source>
         <translation>上位机选星已生效</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1365"/>
+        <location filename="../../ui/customer_overview_view.py" line="1393"/>
         <location filename="../../ui/orbit_widget.py" line="599"/>
         <location filename="../../ui/orbit_widget.py" line="947"/>
         <source>Active via modem</source>
@@ -7418,7 +7530,7 @@ Range: {range_km} km · TLE age: {age_days} d</source>
         <translation>连接姿态参考</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_overview_view.py" line="1402"/>
+        <location filename="../../ui/customer_overview_view.py" line="1430"/>
         <location filename="../../ui/fixture_debug_workspace.py" line="949"/>
         <location filename="../../ui/fixture_debug_workspace.py" line="1466"/>
         <location filename="../../ui/fixture_debug_workspace.py" line="1491"/>
@@ -8467,12 +8579,12 @@ This remains ENGINEERING_ONLY. Confirm and save?</source>
         <translation>设备 UDP 端口：</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_endpoint_pages.py" line="225"/>
+        <location filename="../../ui/customer_endpoint_pages.py" line="232"/>
         <source>Select a customer device from the list</source>
         <translation>请从列表中选择客户设备</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_endpoint_pages.py" line="227"/>
+        <location filename="../../ui/customer_endpoint_pages.py" line="234"/>
         <source>No customer devices. Add a device to continue.</source>
         <translation>暂无客户设备。请添加设备后继续。</translation>
     </message>
@@ -9290,7 +9402,7 @@ This remains ENGINEERING_ONLY. Confirm and save?</source>
     </message>
     <message>
         <location filename="../../ui/customer_tcp_shell_dialog.py" line="55"/>
-        <location filename="../../ui/customer_workspace.py" line="577"/>
+        <location filename="../../ui/customer_workspace.py" line="680"/>
         <source>Shell shutdown failed: {reason}</source>
         <translation>Shell 收尾失败：{reason}</translation>
     </message>
@@ -9335,12 +9447,12 @@ This remains ENGINEERING_ONLY. Confirm and save?</source>
         <translation>工程流已激活</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_session_bundle.py" line="275"/>
+        <location filename="../../ui/customer_session_bundle.py" line="280"/>
         <source>Stop endpoint recording before disconnecting</source>
         <translation>结束该设备的录制后再断开连接</translation>
     </message>
     <message>
-        <location filename="../../ui/customer_session_bundle.py" line="277"/>
+        <location filename="../../ui/customer_session_bundle.py" line="282"/>
         <source>Finish the endpoint operation before disconnecting</source>
         <translation>结束该设备的当前操作后再断开连接</translation>
     </message>

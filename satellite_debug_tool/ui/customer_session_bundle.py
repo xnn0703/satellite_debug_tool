@@ -16,6 +16,7 @@ from satellite_debug_tool.core.customer.device_directory import (
 from satellite_debug_tool.core.customer.session_binding import (
     CustomerEndpointSessionBinding,
 )
+from satellite_debug_tool.core.session.modem_power_controller import ModemPowerController
 from satellite_debug_tool.i18n import tr
 from satellite_debug_tool.ui.customer_maintenance_view import CustomerMaintenanceView
 from satellite_debug_tool.ui.customer_overview_view import CustomerOverviewView
@@ -63,6 +64,10 @@ class CustomerEndpointSessionBundle:
         self.binding = CustomerEndpointSessionBinding(
             device_directory,
             self.endpoint,
+        )
+        self.modem_controller = ModemPowerController(
+            self.binding,
+            parent=self.binding,
         )
         self.live = LiveView(
             settings,
@@ -423,6 +428,7 @@ class CustomerEndpointSessionBundle:
                 self.live.capture_profile_resync_changed,
                 self._resync_facts_slot,
             )
+        self.modem_controller.shutdown()
         self.binding.shutdown()
         if self._on_shutdown is not None:
             self._on_shutdown(self.endpoint, self)
@@ -539,6 +545,9 @@ class CustomerEndpointSessionBundleFactory(QObject):
         endpoint: Endpoint,
     ) -> Optional[CustomerEndpointSessionBundle]:
         return self._bundles.get(normalize_customer_endpoint(endpoint))
+
+    def modem_controller(self, endpoint: Endpoint) -> ModemPowerController:
+        return self.bundle(endpoint).modem_controller
 
     def _forget_bundle(self, endpoint: Endpoint, bundle: object) -> None:
         if self._bundles.get(endpoint) is bundle:

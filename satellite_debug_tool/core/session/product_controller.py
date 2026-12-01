@@ -50,6 +50,13 @@ from .command_sender import (
 )
 
 
+UFD45_RF_CONTROL_OPS = frozenset({
+    ServiceControlOp.APPLY_MANUAL_GEO,
+    ServiceControlOp.SET_CONTROL_MODE,
+    ServiceControlOp.SET_MANUAL_BEAM,
+})
+
+
 class ProductControlStatus(str, Enum):
     IDLE = "idle"
     SEND_FAILED = "send_failed"
@@ -374,6 +381,7 @@ class CaptureProfileController(QObject):
         self._pending_request_id: int | None = None
         self._pending_target: bool | None = None
         self._pending_epoch: int | None = None
+        self._pending_retain_operation = False
         self._borrowed_operation_owner: object | None = None
         self._resync_required = False
         self._lease_token = operation_owner if operation_owner is not None else object()
@@ -409,12 +417,18 @@ class CaptureProfileController(QObject):
     def resync_required(self) -> bool:
         return self._resync_required
 
-    def request(self, support_full: bool, *, operation_owner: object | None = None) -> bool:
+    def request(
+        self,
+        support_full: bool,
+        *,
+        operation_owner: object | None = None,
+        release_on_full_ack: bool = False,
+    ) -> bool:
         """申请采集profile；Production可借用其已持有的父操作，不取得第二个owner。
 
         operation_owner仅用于无自有recorder且ACK后释放本地请求的Production路径。
         gateway仍验证相同capability/owner；借用时不修改或释放父操作上下文。
-        默认None保持Customer/串口原有独立租约、ACK和超时合同。
+        release_on_full_ack用于持有独立录制租约的UFD45客户会话。
         """
         if operation_owner is not None and (self._recorder_kind is not None or self._retain_full_capture_operation):
             raise ValueError("borrowed capture operation requires Production recorder ownership")
@@ -469,6 +483,9 @@ class CaptureProfileController(QObject):
         self._pending_request_id = request_id
         self._pending_target = target
         self._pending_epoch = self._session.product_store.telemetry_epoch
+        self._pending_retain_operation = (
+            target and self._retain_full_capture_operation and not release_on_full_ack
+        )
         update_context = getattr(
             self._operation_gateway,
             "update_operation_context",
@@ -522,9 +539,7 @@ class CaptureProfileController(QObject):
             if response.applied_mask & _CAPTURE_PROFILE_APPLIED_MASK:
                 self._set_resync_required(False)
                 self._clear_pending(
-                    release_operation=(
-                        not target or not self._retain_full_capture_operation
-                    ),
+                    release_operation=not self._pending_retain_operation,
                     release_recorder=not target,
                 )
                 self.finished.emit(target, True, CaptureProfileResult.ACK.value)
@@ -606,6 +621,7 @@ class CaptureProfileController(QObject):
         self._pending_request_id = None
         self._pending_target = None
         self._pending_epoch = None
+        self._pending_retain_operation = False
         if release_operation and self._borrowed_operation_owner is None:
             self._operation_gateway.release_operation(self._lease_token)
         self._borrowed_operation_owner = None
@@ -663,6 +679,7 @@ class ProductControlController(QObject):
         self._timeout.timeout.connect(self._on_timeout)
         session.product_store.control_response.connect(self.feed_response)
         session.product_store.updated.connect(self._check_readback)
+        session.operation_authority_lost.connect(self._on_operation_authority_lost)
         session.connection_changed.connect(self._on_connection_changed)
         session.generation_changed.connect(self._on_generation_changed)
         session.telemetry_epoch_changed.connect(self._on_generation_changed)
@@ -677,6 +694,20 @@ class ProductControlController(QObject):
         """Whether this controller can claim the shared device transaction now."""
 
         return self._operation_gateway.operation_available(self._lease_token)
+
+    def transaction_available_for(self, operation: ServiceControlOp) -> bool:
+        operation_class = self._operation_class(operation)
+        if operation_class is SessionOperationClass.UFD45_RF_CONTROL:
+            return self._operation_gateway.operation_available(
+                self._lease_token, operation=operation_class,
+            )
+        return self.transaction_available
+
+    def _operation_class(self, operation: ServiceControlOp) -> SessionOperationClass:
+        store = self._session.product_store
+        if store.is_ufd45_v11 and operation in UFD45_RF_CONTROL_OPS:
+            return SessionOperationClass.UFD45_RF_CONTROL
+        return SessionOperationClass.MUTATING
 
     def request_control_mode(self, target: ControlMode) -> bool:
         service = self._session.customer_service_state()
@@ -851,9 +882,16 @@ class ProductControlController(QObject):
         if self._pending is not None:
             self.status_changed.emit(ProductControlStatus.BUSY, {})
             return False
+        operation_class = self._operation_class(operation)
+        recording_scope = (
+            {"allowed_operations": (operation_class,)}
+            if operation_class is SessionOperationClass.UFD45_RF_CONTROL
+            else {}
+        )
         if not self._operation_gateway.try_acquire_operation(
             self._lease_token,
             purpose=f"product-control:{operation.name.lower()}",
+            **recording_scope,
         ):
             self.status_changed.emit(ProductControlStatus.BUSY, {})
             return False
@@ -881,7 +919,7 @@ class ProductControlController(QObject):
         self._timeout.start(3000)
         if not self._command_sender.send(
             frame,
-            operation=SessionOperationClass.MUTATING,
+            operation=operation_class,
         ):
             self._finish(ProductControlStatus.SEND_FAILED)
             return False
@@ -1060,6 +1098,14 @@ class ProductControlController(QObject):
             self._finish_unknown(
                 ProductControlStatus.SESSION_CHANGED,
                 "Product control generation changed before confirmation",
+            )
+
+    @Slot(object)
+    def _on_operation_authority_lost(self, operation: SessionOperationClass) -> None:
+        if operation is SessionOperationClass.UFD45_RF_CONTROL and self._pending is not None:
+            self._finish_unknown(
+                ProductControlStatus.SESSION_CHANGED,
+                "Product RF authority ended before confirmation",
             )
 
     @Slot()

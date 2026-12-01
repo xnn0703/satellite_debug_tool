@@ -286,7 +286,7 @@ class LiveView(QWidget):
         self._session_core.link_lost.connect(self._on_link_lost)
         self._session_core.link_restored.connect(self._on_link_restored)
         self._session_core.device_transaction_changed.connect(
-            lambda _active: self._update_debug_button_enabled()
+            self._on_device_transaction_changed
         )
         self._handshake_timer = QTimer(self)
         self._handshake_timer.setInterval(100)
@@ -384,6 +384,7 @@ class LiveView(QWidget):
             self._managed_runtime.datagram_sent.connect(
                 self._on_runtime_datagram_sent
             )
+            self._session_core.operation_availability_changed.connect(self._on_product_store_updated)
             self._apply_managed_attachment_state(emit_signals=False)
 
         if not defer_presentation:
@@ -1088,7 +1089,7 @@ class LiveView(QWidget):
         if state == CustomerRecordingState.ACTIVE and self._is_recording:
             self._stop_recording(restore_customer_profile=self._customer_recording)
             return
-        if state == CustomerRecordingState.RESTORING:
+        if state != CustomerRecordingState.IDLE:
             return
 
         filepath = self._choose_recording_path(customer=True)
@@ -2735,10 +2736,34 @@ class LiveView(QWidget):
         if self._customer_recording_state == state:
             return
         self._customer_recording_state = state
+        self._sync_customer_recorder_rf_readiness()
         path = "" if self._customer_recording_path is None else str(
             self._customer_recording_path
         )
         self.customer_recording_state_changed.emit(state.value, path)
+
+    def _customer_capture_is_stable(self) -> bool:
+        return self._customer_capture_stage in (CustomerCaptureStage.FULL, CustomerCaptureStage.PASSIVE)
+
+    def _sync_customer_recorder_rf_readiness(self) -> None:
+        lease = self._customer_recorder_lease
+        if lease is not None:
+            lease.set_ufd45_rf_ready(
+                self._customer_recording_state is CustomerRecordingState.ACTIVE
+                and self._customer_capture_is_stable()
+            )
+
+    @Slot(bool)
+    def _on_device_transaction_changed(self, active: bool) -> None:
+        self._update_debug_button_enabled()
+        if not active and self._customer_recording_state is CustomerRecordingState.STOPPING:
+            # 等当前回读分发完成，随同这份 SDB 收尾。
+            QTimer.singleShot(0, self._finish_deferred_customer_stop)
+
+    @Slot()
+    def _finish_deferred_customer_stop(self) -> None:
+        if self._customer_recording_state is CustomerRecordingState.STOPPING:
+            self._stop_recording(restore_customer_profile=True)
 
     @staticmethod
     def _customer_capture_clock_ns() -> int:
@@ -2768,6 +2793,7 @@ class LiveView(QWidget):
         if stage is CustomerCaptureStage.FULL:
             self._customer_full_started_monotonic_ns = now_monotonic_ns
         self._customer_capture_stage = stage
+        self._sync_customer_recorder_rf_readiness()
         self.customer_capture_stage_changed.emit(stage.value)
         if self._recorder is not None and self._customer_recording:
             self._recorder.write_metadata_event(
@@ -2798,6 +2824,11 @@ class LiveView(QWidget):
             return
         if not self.is_device_online() or self._capture_pending_id is not None:
             return
+        binding = self._customer_binding
+        if binding is not None:
+            attachment = binding.attachment
+            if attachment is None or not binding.runtime.capture_profile_evidence_ready(attachment.capability):
+                return
         capabilities = self._product_store.capabilities_record
         if capabilities is None:
             return
@@ -2825,7 +2856,14 @@ class LiveView(QWidget):
 
     def _request_capture_profile(self, support_full: bool) -> bool:
         self._sync_session_transport()
-        if not self._capture_profile_controller.request(support_full):
+        if not self._capture_profile_controller.request(
+            support_full,
+            release_on_full_ack=(
+                self._customer_binding is not None
+                and self._customer_recorder_lease is not None
+                and self._product_store.is_ufd45_v11
+            ),
+        ):
             return False
         self.status_message.emit(
             tr("Preparing full support recording...")
@@ -3209,6 +3247,14 @@ class LiveView(QWidget):
     def _stop_recording(self, *, restore_customer_profile: bool) -> bool:
         recorder = self._recorder
         was_customer = self._customer_recording
+        if (
+            was_customer
+            and restore_customer_profile
+            and self._customer_recorder_lease is not None
+            and self._customer_recorder_lease.ufd45_rf_in_flight
+        ):
+            self._set_customer_recording_state(CustomerRecordingState.STOPPING)
+            return False
         if was_customer and recorder is not None:
             stopped_ns = time.time_ns()
             now_monotonic_ns = self._customer_capture_clock_ns()
@@ -3236,6 +3282,8 @@ class LiveView(QWidget):
             stopped = False
             dropped = recorder.dropped_count if recorder is not None else 0
         if not stopped:
+            if self._customer_recording_state is CustomerRecordingState.STOPPING:
+                self._set_customer_recording_state(CustomerRecordingState.ACTIVE)
             self.status_message.emit(
                 tr("Recording stop did not complete cleanly"),
                 4000,

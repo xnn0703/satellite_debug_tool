@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -19,6 +20,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from satellite_debug_tool.core.session.modem_power_controller import (
+    ModemPowerAction,
+    ModemPowerStatus,
+)
 from satellite_debug_tool.i18n import register_translatable, tr, tr_source
 from satellite_debug_tool.ui import icons, styles as S
 from satellite_debug_tool.ui.customer_overview_view import CustomerOverviewView
@@ -155,6 +160,8 @@ class CustomerWorkspace(QWidget):
         self._view_active = False
         self._shutdown_done = False
         self._shell_shutdown_pending = False
+        self._modem_controller = None
+        self._modem_selection_revision = 0
         self._build_ui()
         if self._multi_device_enabled:
             registry = self._bundle_registry
@@ -340,6 +347,7 @@ class CustomerWorkspace(QWidget):
             self._page_ids.append(page_id)
             self._stack.addWidget(page)
         side.addStretch(1)
+        self._add_modem_controls(side)
         self._add_fixture_button(side)
         self._add_tcp_shell_button(side)
 
@@ -481,6 +489,7 @@ class CustomerWorkspace(QWidget):
         self._offline_orbit_button = QPushButton("Orbit/TLE")
         self._offline_orbit_button.clicked.connect(self._show_offline_orbit)
         side.addWidget(self._offline_orbit_button)
+        self._add_modem_controls(side)
         self._add_fixture_button(side)
         self._add_tcp_shell_button(side)
 
@@ -525,6 +534,100 @@ class CustomerWorkspace(QWidget):
         self._fixture_button.setEnabled(self._fixture_runtime is not None)
         self._fixture_button.clicked.connect(self.open_fixture_dialog)
         layout.addWidget(self._fixture_button)
+
+    def _add_modem_controls(self, layout: QVBoxLayout) -> None:
+        self._modem_reset_button = QPushButton(tr("Restart modem"))
+        self._modem_on_button = QPushButton(tr("Modem power on"))
+        self._modem_off_button = QPushButton(tr("Modem power off"))
+        self._modem_reset_button.clicked.connect(lambda: self._request_modem_action(ModemPowerAction.RESET))
+        self._modem_on_button.clicked.connect(lambda: self._request_modem_action(ModemPowerAction.POWER_ON))
+        self._modem_off_button.clicked.connect(lambda: self._request_modem_action(ModemPowerAction.POWER_OFF))
+        self._modem_status_label = QLabel()
+        self._modem_status_label.setWordWrap(True)
+        self._modem_status_label.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self._modem_status_label)
+        for button in (self._modem_reset_button, self._modem_on_button, self._modem_off_button):
+            layout.addWidget(button)
+        self._refresh_modem_controls()
+
+    def _bind_active_modem_controller(self) -> None:
+        endpoint = self._active_endpoint
+        controller = self._bundle_registry.modem_controller(endpoint) if endpoint is not None else None
+        if controller is not self._modem_controller:
+            if self._modem_controller is not None:
+                self._modem_controller.changed.disconnect(self._refresh_modem_controls)
+            self._modem_controller = controller
+            if controller is not None:
+                controller.changed.connect(self._refresh_modem_controls)
+        self._refresh_modem_controls()
+
+    def _refresh_modem_controls(self) -> None:
+        controller = self._modem_controller
+        ready = controller is not None and controller.capture_scope() is not None
+        for button in (self._modem_reset_button, self._modem_on_button, self._modem_off_button):
+            button.setEnabled(ready)
+        if controller is None:
+            self._modem_status_label.setText(tr("Select a connected device for modem control."))
+            return
+        messages = {
+            ModemPowerStatus.OFFLINE: tr("Device offline."),
+            ModemPowerStatus.CAPABILITY_PENDING: tr("Checking modem control support…"),
+            ModemPowerStatus.UNSUPPORTED: tr("Modem control is unavailable on this device."),
+            ModemPowerStatus.READY: tr("Modem control ready."),
+            ModemPowerStatus.BUSY: tr("The device is busy with another operation."),
+            ModemPowerStatus.SENT: tr("Modem command sent. Waiting for a reply."),
+            ModemPowerStatus.RESET_LOW: tr("Firmware reports PD6 low. Waiting for PD6 high."),
+            ModemPowerStatus.RESET_COMPLETE: tr("Firmware reports the modem reset sequence is complete."),
+            ModemPowerStatus.POWER_ON_CONFIRMED: tr("Firmware reports PD6 high."),
+            ModemPowerStatus.POWER_OFF_CONFIRMED: tr("Firmware reports PD6 low."),
+            ModemPowerStatus.REJECTED: tr("The device rejected the modem command."),
+            ModemPowerStatus.DEVICE_ERROR: tr("The device reported a modem control failure."),
+            ModemPowerStatus.SEND_FAILED: tr("Modem command could not be sent."),
+            ModemPowerStatus.RESULT_UNKNOWN: tr("Modem command result could not be confirmed."),
+        }
+        self._modem_status_label.setText(messages[controller.status])
+
+    def _request_modem_action(self, action: ModemPowerAction) -> None:
+        controller = self._modem_controller
+        if controller is None or self._shutdown_done:
+            return
+        scope = controller.capture_scope()
+        endpoint = self._active_endpoint
+        if scope is None or endpoint is None or scope.device.endpoint != endpoint:
+            return
+        if action is ModemPowerAction.POWER_ON:
+            controller.request(action, scope)
+            return
+
+        revision = self._modem_selection_revision
+        device = scope.device
+        identity = device.product_serial_number or device.debug_serial_number or device.hardware_type
+        target = f"{identity} · {format_endpoint(endpoint)}"
+        message = (
+            tr("Restart the modem on {target}?", target=target)
+            if action is ModemPowerAction.RESET
+            else tr("Cut modem power on {target}?", target=target)
+        )
+        dialog = QMessageBox(
+            QMessageBox.Icon.Warning,
+            tr("Modem power"),
+            message,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            self,
+        )
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        answer = dialog.exec()
+        dialog.deleteLater()
+        if (
+            answer == QMessageBox.StandardButton.Yes
+            and revision == self._modem_selection_revision
+            and self._active_endpoint == endpoint
+            and self._modem_controller is controller
+            and not self._shutdown_done
+            and controller.capture_scope() == scope
+        ):
+            controller.request(action, scope)
 
     def open_fixture_dialog(self) -> None:
         if not self._operations:
@@ -653,6 +756,8 @@ class CustomerWorkspace(QWidget):
         self._apply_active_endpoint(endpoint)
 
     def _apply_active_endpoint(self, endpoint: Optional[Endpoint]) -> None:
+        if endpoint != self._active_endpoint:
+            self._modem_selection_revision += 1
         self._active_endpoint = endpoint
         self._offline_orbit_button.setVisible(endpoint is None)
         self._device_list.set_devices(self._snapshots, endpoint)
@@ -669,6 +774,8 @@ class CustomerWorkspace(QWidget):
         self._rf_control = self._rf_pages.active_view
         self._iperf = self._iperf_pages.active_view if self._iperf_pages is not None else None
         self._maintenance = self._maintenance_pages.active_view
+        if self._view_active:
+            self._bind_active_modem_controller()
 
     def _request_endpoint_selection(self, endpoint: object) -> None:
         if self._shutdown_done:
@@ -695,6 +802,8 @@ class CustomerWorkspace(QWidget):
             self._iperf = view
         elif page_id == "maintenance":
             self._maintenance = view
+        if self._view_active:
+            self._bind_active_modem_controller()
 
     def _forward_endpoint_status(
         self,
@@ -756,6 +865,8 @@ class CustomerWorkspace(QWidget):
             return
         self._view_active = True
         activate_view(self._page_views[self._stack.currentIndex()])
+        if self._multi_device_enabled:
+            self._bind_active_modem_controller()
 
     def deactivate_view(self) -> None:
         if not self._view_active:
@@ -859,6 +970,10 @@ class CustomerWorkspace(QWidget):
         if self._operations:
             self._fixture_button.setText(tr("Motion platform..."))
         self._tcp_shell_button.setText(tr("Shell..."))
+        self._modem_reset_button.setText(tr("Restart modem"))
+        self._modem_on_button.setText(tr("Modem power on"))
+        self._modem_off_button.setText(tr("Modem power off"))
+        self._refresh_modem_controls()
         for button, (_page_id, label, _icon_name) in zip(
             self._nav_buttons, self._PAGE_DEFS
         ):

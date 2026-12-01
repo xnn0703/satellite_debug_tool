@@ -97,6 +97,7 @@ class CustomerRfControlView(QWidget):
         live_view.session_core().device_transaction_changed.connect(
             lambda _active: self.refresh()
         )
+        live_view.session_core().operation_availability_changed.connect(self.refresh)
         self._live.connection_state_changed.connect(lambda _connected: self.refresh())
         phase_signal = getattr(
             self._live, "device_connection_phase_changed", None
@@ -329,6 +330,7 @@ class CustomerRfControlView(QWidget):
                 widget.currentIndexChanged.connect(self._on_manual_geo_input)
             else:
                 widget.setKeyboardTracking(False)
+                widget.lineEdit().textEdited.connect(self._mark_manual_geo_dirty)
                 widget.valueChanged.connect(self._on_manual_geo_input)
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
@@ -348,6 +350,7 @@ class CustomerRfControlView(QWidget):
         self._geo_tx_rf.setSuffix(" MHz")
         self._geo_tx_rf.setValue(14000.0)
         self._geo_tx_rf.setKeyboardTracking(False)
+        self._geo_tx_rf.lineEdit().textEdited.connect(self._mark_manual_geo_dirty)
         self._geo_tx_rf.valueChanged.connect(self._on_manual_geo_input)
         self._geo_tx_lo = QComboBox()
         for frequency in (12800, 13050):
@@ -456,8 +459,12 @@ class CustomerRfControlView(QWidget):
         self._geo_tx_section.setVisible(self._geo_tx_option.isChecked())
 
     @Slot()
-    def _on_manual_geo_input(self) -> None:
+    def _mark_manual_geo_dirty(self) -> None:
         self._manual_geo_dirty = True
+
+    @Slot()
+    def _on_manual_geo_input(self) -> None:
+        self._mark_manual_geo_dirty()
         self._update_manual_geo_fields()
 
     @Slot()
@@ -505,7 +512,11 @@ class CustomerRfControlView(QWidget):
 
     def _refresh_manual_geo(self, available: bool, apply_allowed: bool) -> None:
         pending = self._controller.pending is not None
-        operation_ready = available and self._controller.transaction_available and not pending
+        operation_ready = (
+            available
+            and not pending
+            and self._controller.transaction_available_for(ServiceControlOp.APPLY_MANUAL_GEO)
+        )
         editable = operation_ready and apply_allowed
         for widget in self._geo_fields:
             widget.setEnabled(editable)
@@ -616,7 +627,7 @@ class CustomerRfControlView(QWidget):
         reported_manual = reported_mode.availability == Availability.VALID and reported_mode.value == ControlMode.MANUAL
         self._readback_expiry.stop()
         self._refresh_array_controls(service_state, operation_ready)
-        self._refresh_beam_controls(snapshot, service_state, operation_ready)
+        self._refresh_beam_controls(snapshot, service_state)
 
         if manual_geo_device:
             if not service_state.rf_controls_ready:
@@ -672,9 +683,7 @@ class CustomerRfControlView(QWidget):
         if switch.isEnabled() and switch.isChecked() != enabled:
             self._controller.request_array_enabled(role, enabled)
 
-    def _refresh_beam_controls(
-        self, snapshot: ProductSnapshot, service: CustomerServiceState, operation_ready: bool,
-    ) -> None:
+    def _refresh_beam_controls(self, snapshot: ProductSnapshot, service: CustomerServiceState) -> None:
         reported_mode = snapshot.operation.control_mode
         ufd45 = service.hardware_type == "ufd45"
         self._beam_theta.setMinimum(-70.0 if ufd45 else 0.0)
@@ -682,6 +691,7 @@ class CustomerRfControlView(QWidget):
         mode_supported = service.rf_controls_ready or not ufd45
         actual_mode = reported_mode.value if reported_mode.availability == Availability.VALID and mode_supported else None
         mode_known = actual_mode in (ControlMode.AUTO, ControlMode.MANUAL)
+        ready = service.customer_service_ready and self._controller.pending is None
         self._mode_group.setExclusive(False)
         with QSignalBlocker(self._auto_btn), QSignalBlocker(self._manual_btn):
             self._auto_btn.setChecked(actual_mode == ControlMode.AUTO)
@@ -691,8 +701,12 @@ class CustomerRfControlView(QWidget):
             ControlMode.AUTO: tr("Device readback: automatic"),
             ControlMode.MANUAL: tr("Device readback: manual"),
         }.get(actual_mode, tr("Device readback unavailable")))
-        self._auto_btn.setEnabled(operation_ready and mode_known and actual_mode != ControlMode.AUTO)
-        self._manual_btn.setEnabled(operation_ready and mode_known and actual_mode != ControlMode.MANUAL)
+        mode_ready = (
+            ready
+            and self._controller.transaction_available_for(ServiceControlOp.SET_CONTROL_MODE)
+        )
+        self._auto_btn.setEnabled(mode_ready and mode_known and actual_mode != ControlMode.AUTO)
+        self._manual_btn.setEnabled(mode_ready and mode_known and actual_mode != ControlMode.MANUAL)
         if mode_supported:
             self._watch_mode_expiry(reported_mode)
         roles = (service.manual_rx_beam_ready, service.manual_tx_beam_ready)
@@ -703,7 +717,13 @@ class CustomerRfControlView(QWidget):
             with QSignalBlocker(self._beam_role):
                 self._beam_role.setCurrentIndex(0 if roles[0] else 1)
             index = self._beam_role.currentIndex()
-        editable = operation_ready and actual_mode == ControlMode.MANUAL and index >= 0 and roles[index]
+        editable = (
+            ready
+            and self._controller.transaction_available_for(ServiceControlOp.SET_MANUAL_BEAM)
+            and actual_mode == ControlMode.MANUAL
+            and index >= 0
+            and roles[index]
+        )
         for widget in (self._beam_role, self._beam_theta, self._beam_phi, self._beam_apply):
             widget.setEnabled(editable)
 

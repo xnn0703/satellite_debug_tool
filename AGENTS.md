@@ -120,6 +120,10 @@ Production   Fleet + EndpointSessionDirectory → ProductionConfigurationStore �
 
 ### 关键约定
 
+- **M78 UFD45 射频与波束证据**：已认证客户会话的稳定录制租约仅开放 Product v11 的 GEO 目标、实际控制模式和手动波束事务。采集档位请求在精确回执后释放独立事务，录制持续持有 recorder。停止录制等待在途射频请求结束，再关闭 SDB 并恢复客户档位。UFD45 总览极化读取可选 `0x33` 的实际 RX SPI 写出码，三维轨迹使用 `0x21` 中连续有效的最近五秒指向。见 `doc/M78_ufd45_rf_recording_and_beam_readback_*.md`。
+
+- **M77 Modem 控制**：两版共用主窗口设备侧栏底部的重启、上电和断电按钮。固定客户会话经 DEBUG v2 `CONTROL.MODEM_POWER` 发送请求。`EndpointSessionRuntime` 按当前在线代际保存实时能力，`ModemPowerController` 独占同设备事务租约与请求回执。固件以 MCN 通知 Modem 业务，后者管理 PD6、复位计时与 GPIO 读回。实际供电轨及基带恢复另行实机验收。见 `doc/M77_modem_power_control_*.md`。
+
 - **M58–M61/M68 摇摆台轨迹合同**：连续轨迹周期由运动领域层按运行平台唯一确定——macOS 为已实测 20 ms，Windows 为供应商有效抓包验证的 50 ms；领域构造、界面和正式执行不存在可变周期入口，工程摇摆台页面无采样周期控件，生产配方必须匹配当前平台合同。M61 将本项目夹具会话抓包误记为厂家原上位机证据，其跨平台 20 ms 结论已由 M68 替代。轨迹启动前完成编译与预检，UI 预览与 worker 启动共用同一不可变预检结果，参数变化使旧结果失效；严格逆运动学整条拒绝，无逐缸钳位或自动缩角路径。完整槽位迟到保存单一 timing-fault 事实，合同为不跳点、不终止、不追赶，并从真实发送时刻重建周期；轨迹结果保存实际相邻发送间隔 max/P95/P99、控制空洞与跳点数量。缓停回正是 `RUNNING → FADING → CENTERING → CENTER_CONFIRMED / CENTER_FAILED` 单一状态机：从最后已发送点的实际相位渐出（不重置相位）、发送精确型号中心目标，`CENTER_CONFIRMED` 必须由新鲜反馈证明；物理急停保持独立事实，软件缓停不承担急停语义。见 `doc/M58_*` ~ `doc/M61_*` 与 `doc/M68_*`。
 
 - **M58 预录制可靠性**：设备离线时点击预录制立即建立一个 Runtime recorder 并进入 `RECORDING + WAITING_DEVICE`；首个上线 UDP 数据写入同一 SDB 且时间早于完整采集请求回执。首次完整采集发送失败、超时、拒绝或能力待确认时 recorder 保持活动并保存明确采集阶段；新在线代际基于新身份与能力证据发起一次新协商，同一代际不做定时盲重试。

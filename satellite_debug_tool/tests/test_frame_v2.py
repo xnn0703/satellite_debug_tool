@@ -32,16 +32,18 @@ class TestProtocolConstants:
         # Product Service 使用独立连续区间 0x20–0x2F。
         debug_values = [int(cmd) for cmd in CmdType if int(cmd) < 0x20]
         service_values = [int(cmd) for cmd in CmdType if 0x20 <= int(cmd) < 0x30]
-        orbit_values = [int(cmd) for cmd in CmdType if int(cmd) >= 0x30]
+        orbit_values = [int(cmd) for cmd in CmdType if 0x30 <= int(cmd) <= 0x31]
         assert debug_values == list(range(0x01, 0x13))
         assert CmdType.TRACKING_SIMULATION == 0x11
         assert service_values == list(range(0x20, 0x30))
         assert orbit_values == [0x30, 0x31]
+        assert CmdType.SERVICE_RX_BEAM_POLARIZATION == 0x33
+        assert CmdType.SERVICE_TX_BEAM_POLARIZATION == 0x34
 
     def test_subcmd_values_match_spec(self):
-        # 规范 §5.3 + M13 扩展：子命令范围 0x01–0x13
-        for sub in SubCmd:
-            assert 0x01 <= int(sub) <= 0x13
+        # 规范 §5.3，M77 的 MODEM_POWER 在子命令域分配 0x14。
+        assert [int(sub) for sub in SubCmd] == list(range(0x01, 0x15))
+        assert SubCmd.MODEM_POWER == 0x14
 
     def test_resp_codes(self):
         assert RespCode.SUCCESS == 0

@@ -155,6 +155,8 @@ class DeviceSessionCore(QObject):
     connection_changed = Signal(bool)
     generation_changed = Signal(int, object)
     device_transaction_changed = Signal(bool)
+    operation_availability_changed = Signal()
+    operation_authority_lost = Signal(object)
     telemetry_epoch_changed = Signal(int, object)
 
     def __init__(

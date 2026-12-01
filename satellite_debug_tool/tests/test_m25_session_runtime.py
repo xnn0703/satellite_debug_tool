@@ -20,7 +20,11 @@ from satellite_debug_tool.core.protocol import (
     RespCode,
     ServiceControlOp,
     ServiceControlResponse,
+    ServiceIdentity,
     build_frame,
+    build_service_set_array_enabled,
+    build_service_set_control_mode,
+    build_service_set_manual_beam,
 )
 from satellite_debug_tool.core.production import DeviceSession, FleetController, FleetDatagram
 from satellite_debug_tool.core.session import (
@@ -43,9 +47,9 @@ from satellite_debug_tool.core.session import (
 )
 
 
-def _meta_info(serial_number: str) -> bytes:
+def _meta_info(serial_number: str, *, hardware_type: str = "afd01") -> bytes:
     payload = bytes([2])
-    for value in ("0.0.130", "afd01", serial_number):
+    for value in ("0.0.130", hardware_type, serial_number):
         encoded = value.encode("utf-8")
         payload += bytes([len(encoded)]) + encoded
     return build_frame(CmdType.META_INFO, payload)
@@ -500,6 +504,70 @@ def test_runtime_mutation_uses_capability_gate_and_emits_one_sent_event(
     assert runtime.release_capability(capability)
     assert transport.release()
     claim.release()
+
+
+def test_ufd45_customer_recording_grants_only_scoped_product_rf_requests(
+    directory: EndpointSessionDirectory,
+) -> None:
+    endpoint = ("192.168.1.45", 4004)
+    scope = CustomerAttachmentScope(endpoint, 1)
+    attachment = directory.acquire_customer_attachment(endpoint, "customer-rf", scope)
+    runtime = attachment.runtime
+    parallel = runtime.acquire_transport("parallel")
+    other_capability = runtime.issue_capability(
+        owner="parallel", facet="customer", parent_transport_lease=parallel, attachment_scope=scope,
+    )
+    gateway = attachment.new_operation_gateway()
+    other_gateway = runtime.operation_gateway(other_capability)
+    rf_operation = SessionOperationClass.UFD45_RF_CONTROL
+    rf_owner = object()
+    recorder = gateway.acquire_recorder(object(), kind=SessionRecorderKind.CUSTOMER_RECORDING)
+    assert recorder is not None
+    events = []
+    runtime.datagram_sent.connect(events.append)
+
+    recorder.set_ufd45_rf_ready(True)
+    assert not gateway.operation_available(rf_owner, operation=rf_operation)
+    runtime.feed_datagram(
+        _datagram(endpoint, _meta_info("UFD45-A", hardware_type="ufd45"), monotonic_s=1.0)
+    )
+    assert runtime.capability_identity_ready(other_capability)
+    assert not gateway.operation_available(rf_owner, operation=rf_operation)
+    runtime.feed_decoded_datagram(
+        _datagram(endpoint, b"UFD45 Product identity", monotonic_s=1.01),
+        (ServiceIdentity(1, 1, 0x11, "UFD45", "", "", "", 11),),
+    )
+    assert not other_gateway.try_acquire_operation(
+        rf_owner, purpose="product-control:set_manual_beam", allowed_operations=(rf_operation,),
+    )
+    assert not gateway.try_acquire_operation(rf_owner, purpose="ota")
+    assert not gateway.operation_available(rf_owner)
+    recorder.set_ufd45_rf_ready(False)
+    assert not gateway.try_acquire_operation(
+        rf_owner, purpose="product-control:set_manual_beam", allowed_operations=(rf_operation,),
+    )
+    recorder.set_ufd45_rf_ready(True)
+    assert gateway.operation_available(rf_owner, operation=rf_operation)
+    assert gateway.try_acquire_operation(
+        rf_owner, purpose="product-control:set_manual_beam", allowed_operations=(rf_operation,),
+    )
+    mode_frame = build_service_set_control_mode(32, 1)
+    beam_frame = build_service_set_manual_beam(33, 0, 12.5, 120.0)
+    array_frame = build_service_set_array_enabled(34, 0, False)
+    assert not gateway.send(beam_frame)
+    assert not gateway.send(array_frame, operation=rf_operation)
+    assert not gateway.send(beam_frame + array_frame, operation=rf_operation)
+    assert gateway.send(mode_frame, operation=rf_operation)
+    assert gateway.send(beam_frame, operation=rf_operation)
+    recorder.set_ufd45_rf_ready(False)
+    assert not gateway.send(beam_frame, operation=rf_operation)
+    assert [event.frame for event in events if event.operation_class is rf_operation] == [mode_frame, beam_frame]
+
+    assert gateway.release_operation(rf_owner)
+    assert recorder.release()
+    assert runtime.release_capability(other_capability)
+    assert parallel.release()
+    assert attachment.release()
 
 
 def test_real_controllers_share_runtime_gateway_and_production_cas(

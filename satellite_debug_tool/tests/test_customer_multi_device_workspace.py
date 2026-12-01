@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QLabel, QWidget
+from PySide6.QtWidgets import QLabel, QMessageBox, QWidget
 
 from satellite_debug_tool.core.config import Settings
+from satellite_debug_tool.core.session.modem_power_controller import ModemPowerAction, ModemPowerStatus
+from satellite_debug_tool.edition import Edition
+from satellite_debug_tool.i18n import tr
 from satellite_debug_tool.ui.customer_device_dialog import CustomerDeviceDialog
 from satellite_debug_tool.ui.customer_device_list import CustomerDeviceSnapshot
 from satellite_debug_tool.ui.customer_workspace import CustomerWorkspace
@@ -132,13 +136,15 @@ def customer_settings(tmp_path: Path, monkeypatch) -> Settings:
     return Settings()
 
 
-def _make_workspace(directory, settings):
+def _make_workspace(directory, settings, *, modem_controllers=None):
     factory_calls = []
     bundles = {}
 
     def factory(endpoint):
         factory_calls.append(endpoint)
         bundle = _PageBundleDouble(endpoint)
+        if modem_controllers is not None:
+            bundle.modem_controller = modem_controllers[endpoint]
         bundles[endpoint] = bundle
         return bundle
 
@@ -150,6 +156,121 @@ def _make_workspace(directory, settings):
         page_bundle_factory=factory,
     )
     return workspace, factory_calls, bundles
+
+
+class _ModemControllerDouble(QObject):
+    changed = Signal()
+
+    def __init__(self, endpoint, status=ModemPowerStatus.READY) -> None:
+        super().__init__()
+        self.status = status
+        self.scope = SimpleNamespace(
+            device=SimpleNamespace(
+                endpoint=endpoint,
+                product_serial_number="SN-TEST",
+                debug_serial_number="DEBUG-TEST",
+                hardware_type="AFD01C",
+                generation=1,
+            )
+        )
+        self.requests = []
+
+    def capture_scope(self):
+        return self.scope if self.status is ModemPowerStatus.READY else None
+
+    def request(self, action, scope) -> bool:
+        self.requests.append((action, scope))
+        return True
+
+    def set_status(self, status) -> None:
+        self.status = status
+        self.changed.emit()
+
+
+@pytest.mark.parametrize("edition", [Edition.OPS, Edition.USER])
+def test_modem_controls_are_in_sidebar_and_follow_selected_endpoint(
+    qapplication_session, tmp_path, edition
+) -> None:
+    settings = Settings(config_directory=tmp_path, edition=edition)
+    directory = _DirectoryDouble(
+        [_snapshot(AFD_ENDPOINT), _snapshot(ESA_ENDPOINT)], AFD_ENDPOINT
+    )
+    afd = _ModemControllerDouble(AFD_ENDPOINT)
+    esa = _ModemControllerDouble(ESA_ENDPOINT, ModemPowerStatus.UNSUPPORTED)
+    workspace, _, _ = _make_workspace(
+        directory, settings, modem_controllers={AFD_ENDPOINT: afd, ESA_ENDPOINT: esa}
+    )
+    try:
+        workspace.activate_view()
+        sidebar = workspace._sidebar.layout()
+        next_button = workspace._fixture_button if edition is Edition.OPS else workspace._tcp_shell_button
+        assert sidebar.indexOf(workspace._modem_reset_button) + 1 == sidebar.indexOf(workspace._modem_on_button)
+        assert sidebar.indexOf(workspace._modem_on_button) + 1 == sidebar.indexOf(workspace._modem_off_button)
+        assert sidebar.indexOf(workspace._modem_off_button) + 1 == sidebar.indexOf(next_button)
+        assert workspace._modem_on_button.isEnabled()
+        workspace._modem_on_button.click()
+        assert afd.requests == [(ModemPowerAction.POWER_ON, afd.scope)]
+        afd.set_status(ModemPowerStatus.RESET_LOW)
+        assert not workspace._modem_on_button.isEnabled()
+        assert workspace._modem_status_label.text() == tr("Firmware reports PD6 low. Waiting for PD6 high.")
+        directory.commit_active(ESA_ENDPOINT)
+        afd.set_status(ModemPowerStatus.READY)
+        assert not workspace._modem_reset_button.isEnabled()
+        assert workspace._modem_status_label.text() == tr("Modem control is unavailable on this device.")
+        assert esa.requests == []
+    finally:
+        _dispose(workspace, qapplication_session)
+
+
+def test_modem_confirmation_freezes_endpoint_and_connection(
+    qapplication_session, customer_settings, monkeypatch
+) -> None:
+    directory = _DirectoryDouble(
+        [_snapshot(AFD_ENDPOINT), _snapshot(ESA_ENDPOINT)], AFD_ENDPOINT
+    )
+    afd = _ModemControllerDouble(AFD_ENDPOINT)
+    esa = _ModemControllerDouble(ESA_ENDPOINT)
+    workspace, _, _ = _make_workspace(
+        directory, customer_settings, modem_controllers={AFD_ENDPOINT: afd, ESA_ENDPOINT: esa}
+    )
+    try:
+        workspace.activate_view()
+
+        def confirm_after_switch(dialog):
+            assert "SN-TEST" in dialog.text()
+            assert "192.168.1.13:4004" in dialog.text()
+            assert dialog.defaultButton() is dialog.button(QMessageBox.StandardButton.Cancel)
+            directory.commit_active(ESA_ENDPOINT)
+            directory.commit_active(AFD_ENDPOINT)
+            return QMessageBox.StandardButton.Yes
+
+        monkeypatch.setattr(QMessageBox, "exec", confirm_after_switch)
+        workspace._modem_reset_button.click()
+        assert afd.requests == esa.requests == []
+
+        def confirm_after_reconnect(_dialog):
+            afd.scope = SimpleNamespace(
+                device=SimpleNamespace(**{**vars(afd.scope.device), "generation": 2})
+            )
+            return QMessageBox.StandardButton.Yes
+
+        monkeypatch.setattr(QMessageBox, "exec", confirm_after_reconnect)
+        workspace._modem_off_button.click()
+        assert afd.requests == esa.requests == []
+
+        monkeypatch.setattr(QMessageBox, "exec", lambda _: QMessageBox.StandardButton.Cancel)
+        workspace._modem_off_button.click()
+        assert afd.requests == esa.requests == []
+
+        monkeypatch.setattr(QMessageBox, "exec", lambda _: QMessageBox.StandardButton.Yes)
+        workspace._modem_reset_button.click()
+        workspace._modem_off_button.click()
+        assert afd.requests == [
+            (ModemPowerAction.RESET, afd.scope),
+            (ModemPowerAction.POWER_OFF, afd.scope),
+        ]
+    finally:
+        _dispose(workspace, qapplication_session)
 
 
 def _dispose(workspace: CustomerWorkspace, qapp) -> None:

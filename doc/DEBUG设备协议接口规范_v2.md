@@ -56,12 +56,13 @@
 ┌────────┬──────────┬──────────┬──────────┬────────┬────────┬────────┐
 │  帧头   │ 设备类型  │ 命令类型  │ 数据长度  │  数据  │  CRC   │  帧尾  │
 │ 2字节   │ 1字节     │ 1字节     │ 2字节    │ 可变   │ 2字节   │ 1字节  │
-│ AA 55   │ 0D       │ 01..31*  │ 小端序   │        │ 小端序  │ EE    │
+│ AA 55   │ 0D       │ 01..35*  │ 小端序   │        │ 小端序  │ EE    │
 └────────┴──────────┴──────────┴──────────┴────────┴────────┴────────┘
 ```
 
 `*` 命令空间分段分配：通用 Debug/GNSS/Tracking/INS 工程流为 `0x01..0x12`，Product Service（AFD01 / AFD01A / AFD01B2 / AFD01C / AFD01D / ESA01 / UFD45）为
-`0x20..0x2F`，XESA01 和 UFD45 Orbit 为 `0x30..0x31`；中间保留值不因图中范围而成为有效命令。
+`0x20..0x2F`。AFD01 系列和 UFD45 另有可选 Product 周扫时长报告 `0x35`，UFD45 极化报告为 `0x33..0x34`。
+XESA01 和 UFD45 Orbit 为 `0x30..0x31`。中间保留值以命令表为准。
 
 CRC16-CCITT（poly=0x1021, init=0xFFFF），计算范围：帧头起至数据末尾（不含 CRC 和帧尾）。
 
@@ -111,6 +112,9 @@ CRC16-CCITT（poly=0x1021, init=0xFFFF），计算范围：帧头起至数据末
 | 0x2F | `SERVICE_RF_ACTUATION` | D→H | 阵面开关写出证据和执行结果 | 订阅期间 |
 | 0x30 | `ORBIT_REQUEST` | H→D | TLE 目录、预测、选星和上传请求 | 按需 |
 | 0x31 | `ORBIT_REPORT` | D→H | 带 request_id 的 Orbit 分页响应/确认 | 按需 |
+| 0x33 | `SERVICE_RX_BEAM_POLARIZATION` | D→H | UFD45 接收阵面极化写出证据 | 订阅期间 |
+| 0x34 | `SERVICE_TX_BEAM_POLARIZATION` | D→H | UFD45 发射阵面极化写出证据 | 订阅期间 |
+| 0x35 | `SERVICE_GLOBAL_SWEEP` | D→H | AFD01 系列和 UFD45 的 360° GLOBAL 名义扫描时长 | 接入时 + 1 Hz |
 
 **定义帧（0x04/0x05/0x06/0x07/0x0C）**：下位机启动后立刻全量发送，之后每 5 秒重发一次（处理 UDP 丢包 / 上位机后接入）。上位机也可主动 `CONTROL` 请求重发。`PROFILE_SEMANTICS` 是 M13 扩展帧，不参与握手 ready 判定；旧上位机可忽略，旧下位机缺失时上位机按名称 fallback。
 
@@ -181,6 +185,7 @@ payload   bytes      长度由 sub_cmd 决定
 | 0x11 | `OTA_ABORT`            | —                          | OTA 中止 |
 | 0x12 | `DEVICE_REBOOT`        | —                          | 请求设备重启 |
 | 0x13 | `REQUEST_PROFILE_SEMANTICS` | —                      | 请求重发 `PROFILE_SEMANTICS` |
+| 0x14 | `MODEM_POWER`          | `action u8 + request_id u32 LE` | 控制 Modem 供电引脚，见 §5.3.1 |
 
 `OTA_DATA` 的 payload 为 2 B 序号加 1..1021 B 数据块；当前上位机通常按 512 B 分片，最后一片可更短。
 1021 B 是独立于 `MAX_DATA_LENGTH=1536` 的兼容上限，不得因长帧能力自动增大。
@@ -196,6 +201,39 @@ AFD01 系列 `0.0.130_beta` 及更早版本曾返回 `OK`、`dup OK`、`OK, rebo
 上位机只在已认证解密的客户包、已注册 AFD01 系列身份且当前固件明确早于 `0.0.131_beta` 时，
 按当前 stop-and-wait 阶段解释这些精确文本。`0.0.131_beta` 是上下文响应合同的首个
 正式版本；该版本及以后、原始工程 BIN、未知型号或未知版本均只使用正式合同。
+
+#### 5.3.1 `MODEM_POWER` (0x14) — Modem 供电控制
+
+当前实现适用于在本次设备会话内报告 `modem_power_control=1` 的 AFD01B2/C/D App。
+上位机可发送 `REQUEST_PROFILE_SEMANTICS` 查询能力。该能力和请求独立于工程采集开关。
+
+请求 `DATA` 固定为 6 字节，依次为 `0x14`、`action` 和小端 `request_id`。请求编号范围为
+`1..0xFFFFFFFF`。动作 `1` 重启 Modem，`2` 上电，`3` 断电。
+
+设备使用 `COMMAND_RESPONSE (0x02)` 回复，`code` 见 §6。消息为 ASCII
+`MODEM_POWER=<request_id>,<action>,<phase>,<gpio>`，以 GPIO 字符结束。编号为 8 位大写
+十六进制，动作是十进制。格式错误的请求在可提取编号和动作时也携带上述上下文。
+
+| 阶段 | `code` | `gpio` | 含义 |
+| --- | --- | --- | --- |
+| `LOW` | `SUCCESS (0)` | `0` | 重启已读回 PD6 低电平，等待恢复上电。 |
+| `DONE` | `SUCCESS (0)` | 重启或上电为 `1`，断电为 `0` | 设备已执行请求并读回目标 PD6 电平。重启在保持低电平至少 5 秒后恢复。 |
+| `REJECTED` | `PARAM_ERROR (2)`、`BUSY (3)`、`NOT_SUPPORTED (5)`、`STATE_NOT_ALLOWED (6)` | `?` | 设备拒绝请求，GPIO 状态未知。 |
+| `FAILED` | `INTERNAL_ERROR (4)` | 实际读回的 `0` 或 `1`，无法读回为 `?` | 执行后读回电平与该步骤的目标不一致，或读回失败。 |
+
+示例请求 `AA 55 0D 03 06 00 14 01 EF CD AB 89 1B A3 EE` 发起编号 `89ABCDEF` 的重启。
+设备先回复 `MODEM_POWER=89ABCDEF,1,LOW,0`，恢复 PD6 后回复
+`MODEM_POWER=89ABCDEF,1,DONE,1`。
+
+设备在本次固件运行中保留进行中的操作和最近 8 个已受理的 DEBUG 请求结果。记录内的
+相同编号和动作沿用该操作，回复已产生的阶段或终态。记录内相同编号与不同动作返回
+`PARAM_ERROR`。运行中的重启和手工维护入口共享同一操作槽，冲突请求返回 `BUSY`。
+
+上位机按 UDP 端点、会话及设备身份代际、请求编号和动作关联回执。设备切换、断线或
+身份代际变更后，以新会话的能力报告重新准入。`LOW` 用于呈现复位进度，匹配的 `DONE`
+直接确认设备完成请求。回执沿用 AFD01 单逻辑上位机 DEBUG UDP
+回包路径。上位机在超时后显示结果待确认，后续请求由操作员主动发起。GPIO 读回证明 PD6
+电平。供电轨和 Modem 恢复通信分别以现场测量和通信证据确认。
 
 ### 5.4 `META_INFO` (0x04) — 元信息
 
@@ -378,9 +416,12 @@ capability[N]:
 |------|------|
 | channel | `gps_lat`, `gps_lon`, `gps_alt`, `gps_num_sv`, `gps_speed`, `gps_cog`, `gps_vel_n`, `gps_vel_e`, `gps_vel_d`, `gps_cog_std`, `roll`, `pitch`, `yaw`, `internal_ins_yaw`, `antenna_az`, `antenna_el`, `target_az`, `target_el`, `snr`, `pointing_error` |
 | state | `trace_mode`, `lock_flag`, `gps_fix`, `ins_status`, `ins_ready`, `internal_ins_state`, `internal_ins_yaw_reference`, `pll_locked`, `modem_connected` |
-| capability | `parameters`, `ota`, `sample_rate`, `user_mark`, `channel_enable_mask`, `gnss_sky_report`, `gnss_cnr_report` |
+| capability | `parameters`, `ota`, `sample_rate`, `user_mark`, `channel_enable_mask`, `gnss_sky_report`, `gnss_cnr_report`, `modem_power_control` |
 
 下位机只有在实际支持某控制子命令时，才应声明对应 `control_subcmd`；例如当前 debug core 尚未实现 `SET_TRACE_MODE` 时，应只声明 `trace_mode` role，不声明 control binding。
+
+`modem_power_control` 在每份报告中最多声明一次，`supported=1` 时表示固件支持 §5.3.1。
+上位机使用当前连接实际收到的能力声明。
 
 内部 INS 航向必须与业务绝对航向分开：
 
@@ -496,7 +537,7 @@ signal[N]:
   `LOCK` 与 `USED` 是两个独立维度，未参与解算的锁定信号仍应显示 C/N0。
 - 旧上位机把 0x0F/0x10 当 RawFrame 忽略；新上位机继续兼容 0x0D/0x0E 和旧 SDB。
 
-### 5.16 产品服务扩展 (0x20~0x2F)
+### 5.16 产品服务扩展 (0x20~0x2F / 0x33~0x35)
 
 **用途**：为客户工作台提供稳定的产品语义。该扩展复用 v2 帧包络，但不依赖动态
 `CHANNEL_DEFINE/STATE_DEFINE` 名称；工程 Debug 与产品服务可以同时存在。上位机当前登记
@@ -557,6 +598,8 @@ beam_az, beam_el, snr                  float32 x3, deg/deg/dB
 - `navigation_state`: `0=UNAVAILABLE, 1=INITIALIZING, 2=ALIGNING, 3=READY, 4=DEGRADED, 5=FAULT`。
 - `gnss_fix`: 与 §5.11 `gps_fix` role 一致：`0=NO_FIX, 1=2D, 2=3D, 3=RTK_FIXED,
   4=DGNSS, 5=RTK_FLOAT, 6=STALE`。
+
+UFD45 的 `yaw`（bit8）取 Tracking 发布的有效业务航向。RF 相对航向接收锁定且波束已写出时，可上报当前 RF 航向。融合航向生效时，上报有效的融合航向。组合导航状态继续使用 Locate 的独立判断，`ALIGNING` 可以和有效业务航向同时出现。上位机总览用 bit8 判断航向读数和三维姿态。
 
 #### 5.16.3 `SERVICE_SLOW_STATE` (0x22)
 
@@ -822,7 +865,7 @@ operation 5成功后，设备发布带新角度且`restart_required=1`的新0x2C
 
 #### 5.16.13 `SERVICE_RECEIVER_SIGNAL` (0x2D)
 
-UFD45 Product Service v9/v10 使用固定小端格式 `<BIIBBHf`，DATA 长度 17 B。
+UFD45 Product Service 从 v9 起使用固定小端格式 `<BIIBBHf`，DATA 长度 17 B。
 
 | 字段 | 类型 | 含义 |
 |---|---|---|
@@ -916,6 +959,45 @@ request_id, operation, result_code          u32, u8, u8
 `request_id=0` 时操作和结果均为 0。其他请求 ID 携带阵面 owner 完成的操作代码及结果。
 有效掩码置位且阵面值为 0 表示已写出关闭指令。阵面操作结果为成功时，对应开关指令已写出。
 射频页提供接收与发射阵列开关及写出状态。BUC 状态继续通过设备遥测报告。
+
+#### 5.16.16 `SERVICE_RX_BEAM_POLARIZATION` (0x33) 与 `SERVICE_TX_BEAM_POLARIZATION` (0x34)
+
+UFD45 可在 Product Service v11 订阅期间发送两路可选报告，沿用该会话的产品身份与代际。
+`0x33` 对应接收阵面，`0x34` 对应发射阵面。各自的 DATA 均固定为 11 B，小端格式 `<BIIBB>`。
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `schema` | u8 | 固定 1 |
+| `timestamp_ms` | u32 | 本次报告时设备 uptime，单位毫秒 |
+| `sent_ms` | u32 | 对应阵面波束完成 SPI 写出时设备 uptime，单位毫秒 |
+| `valid` | u8 | `1` 为当前写出证据有效，`0` 为当前无有效证据 |
+| `native_code` | u8 | `0..179` 为线极化整数度，`254` 为左旋圆极化，`255` 为右旋圆极化 |
+
+`valid=0` 时 `sent_ms` 与 `native_code` 均为 0。`valid=1` 时两个 uptime 均允许值 0。
+KuDP 原生 180° 以等效的 0° 上报。线极化在总览按 `(native_code + 90) % 180 - 90`
+归一到 `[-90°, 90°)`。圆极化显示对应旋向。
+
+固件随快速状态同频报告当前有效的成功写出结果。手动保持同一波束或等待新跟踪目标时，接收阵面仍保持原写出值的报告保留原 `sent_ms`；当前目标的指向和轨迹有效性继续由 0x21 报告。
+发射阵面在当前启用期间具有有效波束写出证据时才置位。单独启用阵面后等待本次启用的波束写出。
+上位机分别按报告时间拒绝两路重复和逆序帧，每路一秒未收到新报告后将其标为陈旧。各路数据保留
+`sent_ms` 作为硬件写出时间。缺少某路报告的旧固件在该路显示不支持。收到有效性为 0 的当前报告后，对应路显示待取得有效证据。
+自动跟踪、手动波束和工程采集均复用同一阵面写出来源。目标配置极化继续由现有字段报告，
+实际 RF 极化效果由现场独立核对。旧上位机可按未知帧忽略新增命令。
+
+#### 5.16.17 `SERVICE_GLOBAL_SWEEP` (0x35)
+
+AFD01 系列与 UFD45 在 Product Service 接入时及每秒可发送 360° GLOBAL 名义扫描时长。DATA 固定为 9 B，
+小端格式 `<BII>`。旧上位机可忽略该可选命令。
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `schema` | u8 | 固定 1 |
+| `timestamp_ms` | u32 | 本次报告时设备 uptime，单位毫秒 |
+| `global_sweep_ms` | u32 | 当前跟踪画像的 360° GLOBAL 名义时长，单位毫秒，0 表示当前不可用 |
+
+设备按当前 GLOBAL 采样点数和实际调度周期计算名义时长。实际扫描时长仍取决于捕获、波束和接收链状态。
+总览使用新鲜有效的时长设定 1.5 倍的波束轨迹窗口。设备或遥测代际变更后重新获取此报告，
+缺少有效报告时使用原有轨迹规则。
 
 ### 5.17 Orbit/TLE 扩展 (0x30~0x31)
 

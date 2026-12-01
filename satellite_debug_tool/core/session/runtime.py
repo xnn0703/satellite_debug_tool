@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 import hashlib
 import itertools
@@ -21,8 +21,15 @@ from satellite_debug_tool.core.comm import (
     normalize_endpoint,
 )
 from satellite_debug_tool.core.product import verified_device_uid, verified_identity_text
-from satellite_debug_tool.core.protocol import MetaInfo, ServiceHardwareIdentity, ServiceIdentity
-from satellite_debug_tool.core.protocol import RawFrame
+from satellite_debug_tool.core.protocol import (
+    MetaInfo,
+    ProfileSemanticsReport,
+    RawFrame,
+    ServiceCapabilities,
+    ServiceHardwareIdentity,
+    ServiceIdentity,
+)
+from satellite_debug_tool.core.protocol.codec_v2 import service_control_request_opcode
 from satellite_debug_tool.core.protocol.handshake import Handshake
 
 from .command_sender import (
@@ -33,7 +40,7 @@ from .command_sender import (
     SessionRecorderLease,
 )
 from .device_session import DeviceSessionCore
-from .product_controller import ProductSubscriptionController
+from .product_controller import ProductSubscriptionController, UFD45_RF_CONTROL_OPS
 
 
 class RuntimeLeaseError(RuntimeError):
@@ -131,6 +138,10 @@ class _RecorderOwner:
     owner: object
     capability_token: int
     kind: SessionRecorderKind
+    ufd45_rf_ready: bool = False
+
+
+_UFD45_RF_OPERATION = SessionOperationClass.UFD45_RF_CONTROL
 
 
 class RuntimeOperationGate(QObject):
@@ -346,6 +357,15 @@ class RuntimeRecorderLease(SessionRecorderLease):
     def released(self) -> bool:
         return self._released
 
+    @property
+    def ufd45_rf_in_flight(self) -> bool:
+        gate = self.runtime.operation_gate
+        return (
+            not self._released
+            and gate.capability_token == self.capability_token
+            and gate.allowed_operations == {_UFD45_RF_OPERATION}
+        )
+
     def release(self) -> bool:
         if self._released:
             return True
@@ -353,6 +373,10 @@ class RuntimeRecorderLease(SessionRecorderLease):
             return False
         self._released = True
         return True
+
+    def set_ufd45_rf_ready(self, ready: bool) -> None:
+        if not self._released:
+            self.runtime._set_recording_rf_ready(self.token, ready)
 
     def __enter__(self):
         return self
@@ -401,14 +425,18 @@ class RuntimeOperationGateway(SessionOperationGateway):
         self.capability = capability
         self._gate_owner: object | None = None
 
-    def operation_available(self, owner: object | None = None) -> bool:
+    def operation_available(
+        self,
+        owner: object | None = None,
+        *,
+        operation: SessionOperationClass = SessionOperationClass.MUTATING,
+    ) -> bool:
         gate = self._runtime.operation_gate
-        return bool(
+        return self._runtime._recorders_allow_operation(
+            self.capability, owner, operation=operation,
+        ) and (
             gate.state is RuntimeOperationGateState.IDLE
-            or (
-                gate.capability_token == self.capability.token
-                and _owners_equal(gate.owner, owner)
-            )
+            or (gate.capability_token == self.capability.token and _owners_equal(gate.owner, owner))
         )
 
     def allows_unconfirmed_mutation(self) -> bool:
@@ -727,6 +755,7 @@ class EndpointSessionRuntime(QObject):
     datagram_received = Signal(object)
     records_received = Signal(object, object)
     presence_changed = Signal(object)
+    debug_profile_changed = Signal()
     identity_authorization_changed = Signal(object)
     transport_changed = Signal(bool)
     datagram_sent = Signal(object)
@@ -776,6 +805,9 @@ class EndpointSessionRuntime(QObject):
             raise ValueError("presence timeout must be positive")
         self._presence_phase = RuntimePresencePhase.DORMANT
         self._presence_epoch = 0
+        self._product_capabilities_received = False
+        self._debug_profile_identity: tuple[int, str, str, str] | None = None
+        self._debug_capabilities: frozenset[str] | None = None
         self._last_valid_record_at: float | None = None
         self._identity_sources: dict[str, str] = {}
         self._identity_source_cursors: dict[str, int] = {}
@@ -818,6 +850,12 @@ class EndpointSessionRuntime(QObject):
     @property
     def presence_epoch(self) -> int:
         return self._presence_epoch
+
+    def debug_capability(self, name: str) -> bool | None:
+        """Read a live capability from this presence epoch, independent of disk profiles."""
+        if self._presence_phase is RuntimePresencePhase.ONLINE and self._debug_capabilities is not None:
+            return name in self._debug_capabilities
+        return None
 
     @property
     def last_valid_record_at(self) -> float | None:
@@ -1180,6 +1218,13 @@ class EndpointSessionRuntime(QObject):
         scope = self._identity_authorization_scope
         return bool(state is not None and scope is not None and state.promoted_scope == scope)
 
+    def capture_profile_evidence_ready(self, capability: EndpointSendCapability) -> bool:
+        return (
+            self._product_capabilities_received
+            and "product_sn" in self._identity_source_cursors
+            and self.capability_identity_ready(capability)
+        )
+
     def acquire_recorder(
         self,
         capability: EndpointSendCapability,
@@ -1230,6 +1275,7 @@ class EndpointSessionRuntime(QObject):
             capability.token,
             normalized_kind,
         )
+        self.core.operation_availability_changed.emit()
         self.lease_changed.emit()
         return RuntimeRecorderLease(
             self,
@@ -1251,30 +1297,19 @@ class EndpointSessionRuntime(QObject):
         self._assert_owner_thread()
         state = self._valid_capability_state(capability)
         scope = self._identity_authorization_scope
+        operations = frozenset(allowed_operations)
+        operation = (
+            _UFD45_RF_OPERATION if operations == {_UFD45_RF_OPERATION} else SessionOperationClass.MUTATING
+        )
         if (
             state is None
             or (not capability.wire_send_allowed and not production_freeze)
             or scope is None
             or state.promoted_scope != scope
             or (production_freeze and capability.facet != "production")
-        ):
-            return False
-        if production_freeze and any(
-            recorder.kind is SessionRecorderKind.CUSTOMER_RECORDING
-            or (
-                recorder.kind is SessionRecorderKind.PRODUCTION_EVIDENCE
-                and recorder.capability_token != capability.token
+            or not self._recorders_allow_operation(
+                capability, owner, production_freeze=production_freeze, operation=operation
             )
-            for recorder in self._recorders.values()
-        ):
-            return False
-        if not production_freeze and any(
-            recorder.kind is SessionRecorderKind.CUSTOMER_RECORDING
-            and not (
-                recorder.capability_token == capability.token
-                and _owners_equal(recorder.owner, owner)
-            )
-            for recorder in self._recorders.values()
         ):
             return False
         return self.operation_gate.try_acquire(
@@ -1283,7 +1318,48 @@ class EndpointSessionRuntime(QObject):
             purpose=purpose,
             identity_scope=scope,
             production_freeze=production_freeze,
-            allowed_operations=allowed_operations,
+            allowed_operations=operations,
+        )
+
+    def _recorders_allow_operation(
+        self,
+        capability: EndpointSendCapability,
+        owner: object | None,
+        *,
+        production_freeze: bool = False,
+        operation: SessionOperationClass = SessionOperationClass.MUTATING,
+    ) -> bool:
+        if production_freeze:
+            return all(
+                recorder.kind is not SessionRecorderKind.CUSTOMER_RECORDING
+                and (
+                    recorder.kind is not SessionRecorderKind.PRODUCTION_EVIDENCE
+                    or recorder.capability_token == capability.token
+                )
+                for recorder in self._recorders.values()
+            )
+        if operation is _UFD45_RF_OPERATION and not self._is_ufd45_rf_capability(capability):
+            return False
+        return all(
+            recorder.kind is not SessionRecorderKind.CUSTOMER_RECORDING
+            or (
+                recorder.capability_token == capability.token
+                and (
+                    _owners_equal(recorder.owner, owner)
+                    or (operation is _UFD45_RF_OPERATION and recorder.ufd45_rf_ready)
+                )
+            )
+            for recorder in self._recorders.values()
+        )
+
+    def _is_ufd45_rf_capability(self, capability: EndpointSendCapability) -> bool:
+        product = self.core.product_store
+        return bool(
+            capability.facet == "customer"
+            and capability.attachment_scope is not None
+            and "product_sn" in self._identity_source_cursors
+            and product.is_ufd45_v11
+            and self.capability_identity_ready(capability)
         )
 
     def update_production_allowlist(
@@ -1426,6 +1502,13 @@ class EndpointSessionRuntime(QObject):
         operation = SessionOperationClass(operation)
         if operation not in capability.allowed_operations:
             return False
+        scoped_rf = self.operation_gate.allowed_operations == {_UFD45_RF_OPERATION}
+        if operation is _UFD45_RF_OPERATION and (
+            not scoped_rf
+            or service_control_request_opcode(frame) not in UFD45_RF_CONTROL_OPS
+            or not self._recorders_allow_operation(capability, gate_owner, operation=operation)
+        ):
+            return False
         if operation is SessionOperationClass.TERMINAL:
             if not self._terminal_send_allowed(capability, gate_owner):
                 return False
@@ -1443,9 +1526,10 @@ class EndpointSessionRuntime(QObject):
             SessionOperationClass.READ_ONLY_QUERY,
         }:
             pass
-        elif operation is SessionOperationClass.MUTATING:
+        elif operation in {SessionOperationClass.MUTATING, _UFD45_RF_OPERATION}:
             if (
-                state.promoted_scope is None
+                (scoped_rf and operation is not _UFD45_RF_OPERATION)
+                or state.promoted_scope is None
                 or state.promoted_scope != self._identity_authorization_scope
                 or self.operation_gate.state is not RuntimeOperationGateState.MUTATING
                 or not _owners_equal(self.operation_gate.owner, gate_owner)
@@ -1511,6 +1595,7 @@ class EndpointSessionRuntime(QObject):
             return
         self._set_presence(RuntimePresencePhase.STALE)
         self._revoke_identity_authorization()
+        self.core.product_store.invalidate_beam_polarization()
         self._begin_active_operation_termination("presence became stale")
 
     def set_directory_identity_conflict(self, conflicted: bool) -> None:
@@ -1545,18 +1630,49 @@ class EndpointSessionRuntime(QObject):
             RuntimePresencePhase.WAITING,
             RuntimePresencePhase.STALE,
         }:
-            self._begin_presence_epoch()
+            self._begin_presence_epoch(refresh_handshake=self._presence_phase is RuntimePresencePhase.STALE)
         self._last_valid_record_at = received
         self._set_presence(RuntimePresencePhase.ONLINE)
         handshake = self._handshake
         if handshake is not None:
             for record in typed_records:
                 handshake.feed(record)
+        previous_capabilities = self._debug_capabilities
+        product_capabilities_received = self._product_capabilities_received
+        product_identity_received = "product_sn" in self._identity_source_cursors
+        identity_scope = self._identity_authorization_scope
         for record in typed_records:
+            self._observe_debug_profile(record)
             self._observe_identity_record(record)
+            if isinstance(record, ServiceCapabilities):
+                self._product_capabilities_received = True
         self._evaluate_identity_authorization()
+        if previous_capabilities != self._debug_capabilities:
+            self.debug_profile_changed.emit()
+        if (
+            product_capabilities_received != self._product_capabilities_received
+            or product_identity_received != ("product_sn" in self._identity_source_cursors)
+            or identity_scope != self._identity_authorization_scope
+        ):
+            self.core.operation_availability_changed.emit()
         self.records_received.emit(datagram, records)
         return records
+
+    def _observe_debug_profile(self, record: object) -> None:
+        if isinstance(record, MetaInfo):
+            identity = (record.protocol_ver, record.hw_type, record.fw_ver, record.device_sn)
+            if identity != self._debug_profile_identity:
+                self._debug_profile_identity = identity
+                self._debug_capabilities = None
+        elif (
+            isinstance(record, ProfileSemanticsReport)
+            and record.table_ver == 1
+            and self._debug_profile_identity is not None
+            and self._debug_profile_identity[0] == 2
+        ):
+            enabled = {capability.name for capability in record.capabilities if capability.supported}
+            disabled = {capability.name for capability in record.capabilities if not capability.supported}
+            self._debug_capabilities = frozenset(enabled - disabled)
 
     def _claim_datagram(self, datagram: EndpointDatagram) -> bool:
         signature = (
@@ -1666,6 +1782,8 @@ class EndpointSessionRuntime(QObject):
         self._identity_authorization_scope = None
         for state in self._capabilities.values():
             state.promoted_scope = None
+        if self.operation_gate.allowed_operations == {_UFD45_RF_OPERATION}:
+            self.core.operation_authority_lost.emit(_UFD45_RF_OPERATION)
         self.identity_authorization_changed.emit(None)
         self._begin_active_operation_termination(
             "identity authorization was revoked"
@@ -1689,22 +1807,34 @@ class EndpointSessionRuntime(QObject):
 
     @Slot(int, object)
     def _on_telemetry_epoch_changed(self, _epoch: int, _endpoint: object) -> None:
-        self._begin_presence_epoch()
+        self._begin_presence_epoch(refresh_handshake=True)
 
-    def _begin_presence_epoch(self) -> None:
+    def _begin_presence_epoch(self, *, refresh_handshake: bool = False) -> None:
         self._presence_epoch += 1
+        self._product_capabilities_received = False
+        self._reset_debug_profile()
         self._identity_sources.clear()
         self._identity_source_cursors.clear()
         self._identity_conflicted = False
         self._revoke_identity_authorization()
+        if refresh_handshake and self._handshake is not None:
+            self._handshake.start()
 
     def _begin_waiting(self) -> None:
         self._last_valid_record_at = None
+        self._product_capabilities_received = False
+        self._reset_debug_profile()
         self._identity_sources.clear()
         self._identity_source_cursors.clear()
         self._identity_conflicted = False
         self._revoke_identity_authorization()
         self._set_presence(RuntimePresencePhase.WAITING)
+
+    def _reset_debug_profile(self) -> None:
+        self._debug_profile_identity = None
+        if self._debug_capabilities is not None:
+            self._debug_capabilities = None
+            self.debug_profile_changed.emit()
 
     def _set_presence(self, phase: RuntimePresencePhase) -> None:
         if self._presence_phase is phase:
@@ -1992,8 +2122,21 @@ class EndpointSessionRuntime(QObject):
         if int(token) not in self._recorders:
             return True
         self._recorders.pop(int(token), None)
+        self.core.operation_availability_changed.emit()
         self.lease_changed.emit()
         return True
+
+    def _set_recording_rf_ready(self, token: int, ready: bool) -> None:
+        self._assert_owner_thread()
+        recorder = self._recorders.get(token)
+        ready = bool(ready)
+        if (
+            recorder is not None
+            and recorder.kind is SessionRecorderKind.CUSTOMER_RECORDING
+            and recorder.ufd45_rf_ready != ready
+        ):
+            self._recorders[token] = replace(recorder, ufd45_rf_ready=ready)
+            self.core.operation_availability_changed.emit()
 
     @Slot(object)
     def _on_gate_changed(self, _state: RuntimeOperationGateState) -> None:

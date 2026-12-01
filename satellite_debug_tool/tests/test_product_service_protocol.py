@@ -761,6 +761,13 @@ def test_ufd45_link_reports_a_modem_target_independently_of_catalog(qapplication
     assert store.snapshot(now_monotonic=5).operation.satellite_target_source.value is None
 
 
+def _ufd45_beam_report(timestamp: int, az: float) -> ServiceFastState:
+    return ServiceFastState(
+        1, timestamp, 0x600, 0, 0, False, 0, 0, False,
+        0.0, 0.0, 0.0, az, 25.0, 0.0,
+    )
+
+
 def test_ufd45_beam_command_trail_rolls_over_device_ticks_and_clears_when_stale(qapplication_session, monkeypatch):
     from satellite_debug_tool.core.product import service_store
 
@@ -769,23 +776,43 @@ def test_ufd45_beam_command_trail_rolls_over_device_ticks_and_clears_when_stale(
     monkeypatch.setattr(service_store.time, "monotonic", lambda: now)
     store.feed(ServiceIdentity(1, 100, 0x17, "UFD45", "", "", "", 9))
 
-    def report(timestamp, az):
-        return store.feed(ServiceFastState(
-            1, timestamp, 0x600, 0, 0, False, 0, 0, False,
-            0.0, 0.0, 0.0, az, 25.0, 0.0,
-        ))
-
     start_ms = 0xFFFFFF00
     for i in range(12):
         now += 0.5
-        assert report((start_ms + i * 500) & 0xFFFFFFFF, float(i))
+        assert store.feed(_ufd45_beam_report((start_ms + i * 500) & 0xFFFFFFFF, float(i)))
     # The first point is older than the 5 s trail window.
     assert store.beam_trail() == tuple((float(i), 25.0) for i in range(1, 12))
     now += 1.1
     assert not store.beam_trail()
     # Resume with a fresh pair and no line crossing the host receive gap.
-    assert report((start_ms + 12 * 500) & 0xFFFFFFFF, 12.0)
+    assert store.feed(_ufd45_beam_report((start_ms + 12 * 500) & 0xFFFFFFFF, 12.0))
     assert store.beam_trail() == ((12.0, 25.0),)
+
+
+def test_ufd45_beam_command_trail_keeps_recent_repeated_direction(qapplication_session):
+    store = ProductServiceStore(enforce_stale=False)
+    store.feed(ServiceIdentity(1, 0, 0x11, "UFD45", "", "", "", 11))
+    for timestamp in range(0, 10101, 100):
+        assert store.feed(_ufd45_beam_report(timestamp, 180.0))
+    assert store.beam_trail() == ((180.0, 25.0),)
+
+    assert store.feed(_ufd45_beam_report(10200, 190.0))
+    assert store.beam_trail() == ((180.0, 25.0), (190.0, 25.0))
+
+
+@pytest.mark.parametrize("interval_ms", [1, 11])
+def test_ufd45_beam_command_trail_keeps_full_five_seconds_at_high_rate(qapplication_session, interval_ms: int):
+    store = ProductServiceStore(enforce_stale=False)
+    store.feed(ServiceIdentity(1, 0, 0x11, "UFD45", "", "", "", 11))
+    timestamps = range(0, 5001 + interval_ms, interval_ms)
+    samples = [(timestamp, timestamp / 100.0) for timestamp in timestamps]
+    for timestamp, az in samples:
+        assert store.feed(_ufd45_beam_report(timestamp, az))
+
+    cutoff = timestamps[-1] - 5000
+    expected = tuple((az, 25.0) for timestamp, az in samples if timestamp >= cutoff)
+    assert len(store.beam_trail()) == len(expected)
+    assert store.beam_trail() == expected
 
 
 def test_rf_actuation_wire_and_stale_owner_completion() -> None:
@@ -802,5 +829,147 @@ def test_rf_actuation_wire_and_stale_owner_completion() -> None:
 
     with pytest.raises(CodecError):
         protocol.decode_service_rf_actuation(bytes.fromhex("01 e8030000 01 02 44332211 08 00"))
+
+
+def test_ufd45_rx_beam_polarization_wire_decodes_through_product_domain() -> None:
+    payload = bytes.fromhex("01 32000000 feffffff 01 00")
+    record = _decode(0x33, payload)
+    assert record == protocol.ServiceRxBeamPolarization(1, 50, 0xFFFFFFFE, True, 0)
+    held = _decode(0x33, struct.pack("<BIIBB", 1, 0x90000000, 7, 1, 139))
+    assert held == protocol.ServiceRxBeamPolarization(1, 0x90000000, 7, True, 139)
+
+
+@pytest.mark.parametrize("native_code", [0, 89, 90, 179, 254, 255])
+@pytest.mark.parametrize(("command", "record_type"), [
+    (CmdType.SERVICE_RX_BEAM_POLARIZATION, protocol.ServiceRxBeamPolarization),
+    (CmdType.SERVICE_TX_BEAM_POLARIZATION, protocol.ServiceTxBeamPolarization),
+])
+def test_ufd45_beam_polarization_native_codes_include_zero_and_circular(command, record_type, native_code: int) -> None:
+    payload = struct.pack("<BIIBB", 1, 0, 0, 1, native_code)
+    assert _decode(command, payload) == record_type(1, 0, 0, True, native_code)
+
+
+@pytest.mark.parametrize("payload", [
+    bytes.fromhex("01 32000000 00000000 00"),
+    bytes.fromhex("01 32000000 00000000 00 00 00"),
+    struct.pack("<BIIBB", 2, 50, 20, 1, 0),
+    struct.pack("<BIIBB", 1, 50, 0, 2, 0),
+    struct.pack("<BIIBB", 1, 50, 1, 0, 0),
+    struct.pack("<BIIBB", 1, 50, 0, 0, 1),
+    struct.pack("<BIIBB", 1, 50, 20, 1, 180),
+    struct.pack("<BIIBB", 1, 50, 20, 1, 253),
+])
+@pytest.mark.parametrize("decode", [
+    protocol.decode_service_rx_beam_polarization,
+    protocol.decode_service_tx_beam_polarization,
+])
+def test_ufd45_beam_polarization_rejects_malformed_report(decode, payload: bytes) -> None:
+    with pytest.raises(CodecError, match="SERVICE_(RX|TX)_BEAM_POLARIZATION"):
+        decode(payload)
+
+
+def test_ufd45_rx_beam_polarization_is_current_session_spi_evidence(qapplication_session) -> None:
+    store = ProductServiceStore()
+    store.feed(ServiceIdentity(1, 100, 0x11, "UFD45", "", "", "", 11))
+    store.feed(ServiceSlowState(1, 110, 0x60, 0, 0, 0, 0, 0, 2, 3, False), received_monotonic=1.0)
+
+    def polarization(now: float):
+        operation = store.snapshot(now_monotonic=now).operation
+        return operation.rx_beam_polarization_code
+
+    assert polarization(1.0).availability is Availability.UNSUPPORTED
+    assert store.feed(protocol.ServiceRxBeamPolarization(1, 200, 0, False, 0), received_monotonic=1.0)
+    assert polarization(1.0).availability is Availability.PENDING
+    assert polarization(1.0).value is None
+
+    report = protocol.ServiceRxBeamPolarization(1, 250, 240, True, 0)
+    assert store.feed(report, received_monotonic=1.05)
+    assert polarization(1.05).availability is Availability.VALID
+    assert polarization(1.05).value == 0
+    assert polarization(1.05).device_timestamp_ms == 240
+    assert polarization(1.05).received_monotonic_s == 1.05
+    assert not store.feed(report, received_monotonic=2.0)
+    assert polarization(2.1).availability is Availability.STALE
+    assert polarization(2.1).value == 0
+
+    assert store.feed(protocol.ServiceRxBeamPolarization(1, 1300, 240, True, 0), received_monotonic=2.1)
+    assert polarization(2.1).availability is Availability.VALID
+    assert store.feed(protocol.ServiceRxBeamPolarization(1, 1350, 0, False, 0), received_monotonic=2.15)
+    assert not store.feed(report, received_monotonic=2.16)
+    assert polarization(2.16).availability is Availability.PENDING
+    assert polarization(2.16).value is None
+
+    store.begin_telemetry_epoch()
+    assert polarization(2.2).availability is Availability.UNSUPPORTED
+    assert store.feed(protocol.ServiceRxBeamPolarization(1, 4, 2, True, 255), received_monotonic=2.3)
+    assert polarization(2.3).value == 255
+
+
+def test_ufd45_rx_beam_polarization_does_not_follow_replacement_identity(qapplication_session) -> None:
+    store = ProductServiceStore(enforce_stale=False)
+    original = ServiceIdentity(1, 1, 0x17, "UFD45", "DUT-A", "0.0.27", "", 11)
+    report = protocol.ServiceRxBeamPolarization(1, 100, 90, True, 47)
+    store.feed(original)
+    assert store.feed(report)
+    assert store.snapshot().operation.rx_beam_polarization_code.value == 47
+    store.feed(ServiceIdentity(1, 2, 0x17, "UFD45", "DUT-B", "0.0.27", "", 11))
+    assert store.snapshot().operation.rx_beam_polarization_code.availability is Availability.UNSUPPORTED
+    assert store.feed(report)
+    store.invalidate_beam_polarization()
+    assert not store.feed(report)
+    assert store.snapshot().operation.rx_beam_polarization_code.availability is Availability.UNSUPPORTED
+    store.feed(original)
+    assert store.feed(report)
+    assert store.snapshot().operation.rx_beam_polarization_code.value == 47
+
+
+def test_ufd45_rx_and_tx_beam_polarization_have_independent_evidence(qapplication_session) -> None:
+    store = ProductServiceStore()
+    store.feed(ServiceIdentity(1, 100, 0x11, "UFD45", "", "0.0.28", "", 11))
+    rx = protocol.ServiceRxBeamPolarization(1, 200, 180, True, 254)
+    assert store.feed(rx, received_monotonic=1.0)
+    operation = store.snapshot(now_monotonic=1.0).operation
+    assert operation.rx_beam_polarization_code.value == 254
+    assert operation.tx_beam_polarization_code.availability is Availability.UNSUPPORTED
+
+    assert store.feed(protocol.ServiceTxBeamPolarization(1, 200, 0, False, 0), received_monotonic=1.0)
+    operation = store.snapshot(now_monotonic=1.0).operation
+    assert operation.rx_beam_polarization_code.availability is Availability.VALID
+    assert operation.tx_beam_polarization_code.availability is Availability.PENDING
+
+    tx = protocol.ServiceTxBeamPolarization(1, 250, 245, True, 0)
+    assert store.feed(tx, received_monotonic=1.4)
+    assert not store.feed(rx, received_monotonic=1.5)
+    operation = store.snapshot(now_monotonic=2.1).operation
+    assert operation.rx_beam_polarization_code.availability is Availability.STALE
+    assert operation.tx_beam_polarization_code.availability is Availability.VALID
+    assert operation.tx_beam_polarization_code.value == 0
+    assert operation.tx_beam_polarization_code.device_timestamp_ms == 245
+
+    store.begin_telemetry_epoch()
+    operation = store.snapshot().operation
+    assert operation.rx_beam_polarization_code.availability is Availability.UNSUPPORTED
+    assert operation.tx_beam_polarization_code.availability is Availability.UNSUPPORTED
+    assert store.feed(tx)
+    store.invalidate_beam_polarization()
+    assert not store.feed(tx)
+    operation = store.snapshot().operation
+    assert operation.rx_beam_polarization_code.availability is Availability.UNSUPPORTED
+    assert operation.tx_beam_polarization_code.availability is Availability.UNSUPPORTED
+
+
+def test_ufd45_rx_beam_polarization_requires_current_product_identity(qapplication_session) -> None:
+    store = ProductServiceStore(enforce_stale=False)
+    store.feed(protocol.ServiceRxBeamPolarization(1, 100, 90, True, 254))
+    assert store.snapshot().operation.rx_beam_polarization_code.availability is Availability.UNSUPPORTED
+    store.feed(ServiceIdentity(1, 110, 0x11, "UFD45", "", "", "", 11))
+    assert store.snapshot().operation.rx_beam_polarization_code.value == 254
+    store.feed(ServiceIdentity(1, 120, 0x11, "UFD45", "", "", "", 10))
+    store.feed(protocol.ServiceRxBeamPolarization(1, 130, 125, True, 255))
+    assert store.snapshot().operation.rx_beam_polarization_code.availability is Availability.UNSUPPORTED
+    store.feed(ServiceIdentity(1, 140, 0x11, "UFD45", "", "", "", 11))
+    assert store.snapshot().operation.rx_beam_polarization_code.availability is Availability.UNSUPPORTED
+    store.feed(ServiceIdentity(1, 150, 0x11, "AFD01B2", "", "", "", 8))
+    assert store.snapshot().operation.rx_beam_polarization_code.availability is Availability.UNSUPPORTED
     with pytest.raises(CodecError):
         protocol.decode_service_rf_actuation(bytes.fromhex("01 e8030000 03 01 00000000 08 00"))

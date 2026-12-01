@@ -18,6 +18,7 @@ from satellite_debug_tool.core.protocol import (
     ServiceControlResponse,
     ServiceExternalInsDiagnostics,
     ServiceFastState,
+    ServiceGlobalSweep,
     ServiceReceiverSignal,
     ReceiverSignalMetric,
     ReceiverSignalQuality,
@@ -29,7 +30,9 @@ from satellite_debug_tool.core.protocol import (
     ServiceNavigationSourceInfo,
     ServiceRfLockStatus,
     ServiceRfActuation,
+    ServiceRxBeamPolarization,
     ServiceSlowState,
+    ServiceTxBeamPolarization,
 )
 
 from .models import (
@@ -104,6 +107,8 @@ _SNR_MAX_RATE_HZ = 20
 _SNR_HISTORY_CAPACITY = int(_SNR_HISTORY_SECONDS * _SNR_MAX_RATE_HZ) + _SNR_MAX_RATE_HZ
 _BEAM_TRAIL_WINDOW_MS = 5000
 _BEAM_ANGLE_MASK = (1 << 9) | (1 << 10)
+_BEAM_POSE_MASK = (1 << 6) | (1 << 7) | (1 << 8)
+_AFD01_MODELS = {"afd01", "afd01a", "afd01b", "afd01b2", "afd01c", "afd01d"}
 
 COMPONENT_TEMPERATURE_HISTORY_SECONDS = 30.0 * 60.0
 _COMPONENT_HEALTH_MAX_RATE_HZ = 2
@@ -153,6 +158,8 @@ class ProductServiceStore(QObject):
         self._rf_lock_status: Optional[ServiceRfLockStatus] = None
         self._rf_actuation: Optional[ServiceRfActuation] = None
         self._rf_actuation_generation = 0
+        self._beam_polarizations: dict[str, ServiceRxBeamPolarization | ServiceTxBeamPolarization] = {}
+        self._beam_polarization_identity_floor = -1
         self._components: Optional[ServiceComponentHealth] = None
         self._capabilities: Optional[ServiceCapabilities] = None
         self._manual_geo_status: Optional[ServiceManualGeoStatus] = None
@@ -170,9 +177,9 @@ class ProductServiceStore(QObject):
             maxlen=_SNR_HISTORY_CAPACITY
         )
         self._snr_timestamp = U32UptimeUnwrapper()
-        self._beam_trail: deque[tuple[int, float, float]] = deque(
-            maxlen=1 + _BEAM_TRAIL_WINDOW_MS * _SNR_MAX_RATE_HZ // 1000
-        )
+        self._beam_trail: deque[tuple[int, tuple[float, ...]]] = deque()
+        self._beam_timestamp = U32UptimeUnwrapper()
+        self._global_sweep: Optional[ServiceGlobalSweep] = None
         self._receiver_signal: Optional[ServiceReceiverSignal] = None
         self._receiver_history: deque[tuple[int, float]] = deque(maxlen=_SNR_HISTORY_CAPACITY)
         self._receiver_clock = U32UptimeUnwrapper()
@@ -303,6 +310,10 @@ class ProductServiceStore(QObject):
         return model or None
 
     @property
+    def is_ufd45_v11(self) -> bool:
+        return self.service_protocol == 11 and (self.product_identity or "").casefold() == "ufd45"
+
+    @property
     def has_snr_stream(self) -> bool:
         return bool(self._snr_history)
 
@@ -379,6 +390,7 @@ class ProductServiceStore(QObject):
         self._link_detail = None
         self._rf_lock_status = None
         self._rf_actuation = None
+        self._clear_beam_polarizations()
         self._components = None
         self._manual_geo_status = None
         self._mount_status = None
@@ -389,7 +401,7 @@ class ProductServiceStore(QObject):
             self._received.pop(key, None)
         self._snr_history.clear()
         self._snr_timestamp.reset()
-        self._beam_trail.clear()
+        self._reset_beam_trail()
         self._receiver_signal = None
         self._receiver_history.clear()
         self._receiver_clock.reset()
@@ -411,6 +423,25 @@ class ProductServiceStore(QObject):
             history.clear()
         self.updated.emit()
 
+    def _reset_beam_trail(self) -> None:
+        """Drop beam and timing reports from a previous device or telemetry epoch."""
+        self._beam_trail.clear()
+        self._beam_timestamp.reset()
+        self._global_sweep = None
+        self._received.pop("global_sweep", None)
+
+    def _clear_beam_polarizations(self) -> None:
+        for key in self._beam_polarizations:
+            self._received.pop(key, None)
+        self._beam_polarizations.clear()
+
+    def invalidate_beam_polarization(self) -> None:
+        """Require a new Product identity after the current presence ends."""
+        self._beam_polarization_identity_floor = self._identity_generation
+        if self._beam_polarizations:
+            self._clear_beam_polarizations()
+            self.updated.emit()
+
     def feed(self, record, *, received_monotonic: Optional[float] = None) -> bool:
         received = (
             time.monotonic()
@@ -419,12 +450,22 @@ class ProductServiceStore(QObject):
         )
         key = ""
         if isinstance(record, ServiceIdentity):
-            if self._identity is not None and self._identity.model != record.model:
-                self._beam_trail.clear()
+            previous = self._identity
+            if previous is not None and (
+                previous.model != record.model
+                or previous.protocol_version != record.protocol_version
+                or previous.serial_number != record.serial_number
+                or previous.main_firmware != record.main_firmware
+            ):
+                self._clear_beam_polarizations()
+                self._reset_beam_trail()
             self._identity = record
             self._identity_generation += 1
             key = "identity"
         elif isinstance(record, ServiceHardwareIdentity):
+            previous = self._hardware_identity
+            if previous is not None and (previous.valid_mask & record.valid_mask & 1) and previous.uid_words != record.uid_words:
+                self._reset_beam_trail()
             self._hardware_identity = record
             self._hardware_identity_generation += 1
             key = "hardware_identity"
@@ -436,14 +477,13 @@ class ProductServiceStore(QObject):
             self._external_ins = record
             key = "external_ins"
         elif isinstance(record, ServiceFastState):
-            if (self.product_identity or "").casefold() == "ufd45":
-                if self._fast is not None:
-                    delta = (record.timestamp - self._fast.timestamp) % U32_MODULUS
-                    if not 0 < delta < U32_HALF_RANGE:
-                        return False
-                    if delta > PRODUCT_FAST_STATE_STALE_SECONDS * 1000.0:
-                        self._beam_trail.clear()
-                self._cache_beam_command(record, received)
+            product = (self.product_identity or "").casefold()
+            if product == "ufd45" and self._fast is not None:
+                delta = (record.timestamp - self._fast.timestamp) % U32_MODULUS
+                if not 0 < delta < U32_HALF_RANGE:
+                    return False
+            if product == "ufd45" or product in _AFD01_MODELS:
+                self._cache_beam_command(record, received, include_pose=product in _AFD01_MODELS)
             self._fast = record
             key = "fast"
             self._fast_telemetry_generation += 1
@@ -493,6 +533,24 @@ class ProductServiceStore(QObject):
             self._rf_actuation = record
             self._rf_actuation_generation += 1
             key = "rf_actuation"
+        elif isinstance(record, (ServiceRxBeamPolarization, ServiceTxBeamPolarization)):
+            if self._identity_generation <= self._beam_polarization_identity_floor:
+                return False
+            key = "rx_beam_polarization" if isinstance(record, ServiceRxBeamPolarization) else "tx_beam_polarization"
+            previous = self._beam_polarizations.get(key)
+            if previous is not None:
+                delta = (record.timestamp - previous.timestamp) % U32_MODULUS
+                if not 0 < delta < U32_HALF_RANGE:
+                    return False
+            self._beam_polarizations[key] = record
+        elif isinstance(record, ServiceGlobalSweep):
+            previous = self._global_sweep
+            if previous is not None:
+                delta = (record.timestamp - previous.timestamp) % U32_MODULUS
+                if not 0 < delta < U32_HALF_RANGE:
+                    return False
+            self._global_sweep = record
+            key = "global_sweep"
         elif isinstance(record, ServiceMountStatus):
             self._mount_status = record
             self._mount_status_generation += 1
@@ -503,6 +561,8 @@ class ProductServiceStore(QObject):
         else:
             return False
         self._received[key] = received
+        if key == "global_sweep" and self._beam_trail:
+            self._trim_beam_trail(self._beam_trail[-1][0], self._beam_window_ms(received))
         self.updated.emit()
         return True
 
@@ -533,28 +593,66 @@ class ProductServiceStore(QObject):
         )
         return stamp_snapshot_source(snapshot, ProductSource.PRODUCT_SERVICE)
 
-    def _cache_beam_command(self, record: ServiceFastState, received: float) -> None:
-        """Append ordered, distinct UFD45 beam commands reported as sent."""
-        az, off_axis = record.beam_az_deg, record.beam_el_deg
-        if (record.valid_mask & _BEAM_ANGLE_MASK) != _BEAM_ANGLE_MASK or not (
-            math.isfinite(az) and math.isfinite(off_axis) and abs(off_axis) <= 90.0
+    def _beam_window_ms(self, now: float) -> Optional[int]:
+        """Return the current device-time window model supported by this product."""
+        product = (self.product_identity or "").casefold()
+        sweep = self._global_sweep
+        if (
+            sweep is not None and sweep.global_sweep_ms > 0
+            and (product == "ufd45" or product in _AFD01_MODELS)
+            and not self._is_stale("global_sweep", now, 3.0)
+        ):
+            return sweep.global_sweep_ms * 3 // 2
+        return _BEAM_TRAIL_WINDOW_MS if product == "ufd45" else None
+
+    def _trim_beam_trail(self, timestamp: int, window_ms: Optional[int]) -> None:
+        if window_ms is None:
+            self._beam_trail.clear()
+        else:
+            while self._beam_trail and self._beam_trail[0][0] < timestamp - window_ms:
+                self._beam_trail.popleft()
+
+    def _cache_beam_command(self, record: ServiceFastState, received: float, *, include_pose: bool) -> None:
+        """Append ordered native beam commands and the AFD01 pose at each point."""
+        timestamp = self._beam_timestamp.add(record.timestamp)
+        if timestamp is None or (self._beam_trail and timestamp <= self._beam_trail[-1][0]):
+            return
+        window_ms = self._beam_window_ms(received)
+        angles = (record.beam_az_deg, record.beam_el_deg)
+        mask = _BEAM_ANGLE_MASK
+        if include_pose:
+            angles += (record.roll_deg, record.pitch_deg, record.yaw_deg)
+            mask |= _BEAM_POSE_MASK
+        if (
+            window_ms is None or (record.valid_mask & mask) != mask
+            or abs(record.beam_el_deg) > 90.0 or not all(map(math.isfinite, angles))
         ):
             self._beam_trail.clear()
             return
-        if self._is_stale("fast", received, PRODUCT_FAST_STATE_STALE_SECONDS):
-            self._beam_trail.clear()
-        while self._beam_trail and (
-            (record.timestamp - self._beam_trail[0][0]) % U32_MODULUS > _BEAM_TRAIL_WINDOW_MS
+        if self._beam_trail and (
+            timestamp - self._beam_trail[-1][0] > PRODUCT_FAST_STATE_STALE_SECONDS * 1000.0
+            or self._is_stale("fast", received, PRODUCT_FAST_STATE_STALE_SECONDS)
         ):
-            self._beam_trail.popleft()
-        if not self._beam_trail or self._beam_trail[-1][1:] != (az, off_axis):
-            self._beam_trail.append((record.timestamp, az, off_axis))
+            self._beam_trail.clear()
+        self._trim_beam_trail(timestamp, window_ms)
+        point = (timestamp, angles)
+        if self._beam_trail and self._beam_trail[-1][1] == angles:
+            self._beam_trail[-1] = point
+        else:
+            self._beam_trail.append(point)
 
-    def beam_trail(self) -> tuple[tuple[float, float], ...]:
-        """Return recent sent beam commands while the FAST_STATE stream is fresh."""
-        if self._is_stale("fast", time.monotonic(), PRODUCT_FAST_STATE_STALE_SECONDS):
+    def beam_trail(self) -> Optional[tuple[tuple[float, ...], ...]]:
+        """Return ordered points for the active time window, or None for legacy rendering."""
+        now = time.monotonic()
+        window_ms = self._beam_window_ms(now)
+        if window_ms is None:
+            self._beam_trail.clear()
+            return None
+        if self._is_stale("fast", now, PRODUCT_FAST_STATE_STALE_SECONDS):
             return ()
-        return tuple((az, off_axis) for _, az, off_axis in self._beam_trail)
+        if self._beam_trail:
+            self._trim_beam_trail(self._beam_trail[-1][0], window_ms)
+        return tuple(angles for _, angles in self._beam_trail)
 
     def _feed_receiver_signal(self, record: ServiceReceiverSignal) -> bool:
         """Accept one ordered report and append only new physical samples."""
@@ -859,7 +957,24 @@ class ProductServiceStore(QObject):
                 operation,
                 self._received.get("rf_lock_status"),
             )
+        if self.is_ufd45_v11:
+            operation = replace(
+                operation,
+                rx_beam_polarization_code=self._beam_polarization_value("rx_beam_polarization", now),
+                tx_beam_polarization_code=self._beam_polarization_value("tx_beam_polarization", now),
+            )
         return operation
+
+    def _beam_polarization_value(self, key: str, now: float) -> ProductValue[int]:
+        record = self._beam_polarizations.get(key)
+        if record is None:
+            return ProductValue.unsupported()
+        stale = self._is_stale(key, now, PRODUCT_FAST_STATE_STALE_SECONDS)
+        received = self._received.get(key)
+        if not record.valid:
+            return ProductValue.stale(received_monotonic_s=received) if stale else ProductValue.pending()
+        value = ProductValue.stale if stale else ProductValue.valid
+        return value(record.native_code, record.sent_ms, received_monotonic_s=received)
 
     def _component_snapshot(
         self, fallback: ProductSnapshot, now: float

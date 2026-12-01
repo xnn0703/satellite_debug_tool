@@ -6,7 +6,7 @@ DEBUG 协议 v2 — 常量与数据类。
 """
 
 from dataclasses import dataclass, field
-from enum import IntEnum
+from enum import Enum, IntEnum
 from typing import List, Optional, Union
 
 
@@ -44,6 +44,8 @@ EVENT_ID_USER_MARK = 0xFFFF  # 规范 §8.1：上位机 USER_MARK 保留事件
 DATA_REPORT_MAX_CHANNELS = 64
 # EVENT_REPORT payload 上限（§5.9）
 EVENT_PAYLOAD_MAX = 200
+
+MODEM_POWER_CAPABILITY = "modem_power_control"
 
 # Product Service v8 device-mount capability, persistence proof and status masks.
 # ``imu_mount_rotation`` remains an internal raw-IMU diagnostic.  It is never
@@ -112,6 +114,9 @@ class CmdType(IntEnum):
     # independent from continuous engineering telemetry and product service.
     ORBIT_REQUEST = 0x30
     ORBIT_REPORT = 0x31
+    SERVICE_RX_BEAM_POLARIZATION = 0x33
+    SERVICE_TX_BEAM_POLARIZATION = 0x34
+    SERVICE_GLOBAL_SWEEP = 0x35
 
 
 class SubCmd(IntEnum):
@@ -137,6 +142,7 @@ class SubCmd(IntEnum):
     OTA_ABORT = 0x11
     DEVICE_REBOOT = 0x12
     REQUEST_PROFILE_SEMANTICS = 0x13
+    MODEM_POWER = 0x14
 
 
 class RespCode(IntEnum):
@@ -150,6 +156,19 @@ class RespCode(IntEnum):
     NOT_SUPPORTED = 5
     STATE_NOT_ALLOWED = 6
     OUT_OF_RANGE = 7
+
+
+class ModemPowerAction(IntEnum):
+    RESET = 1
+    POWER_ON = 2
+    POWER_OFF = 3
+
+
+class ModemPowerPhase(str, Enum):
+    LOW = "LOW"
+    DONE = "DONE"
+    REJECTED = "REJECTED"
+    FAILED = "FAILED"
 
 
 class DataType(IntEnum):
@@ -419,6 +438,17 @@ class CommandResponse:
 
     code: int
     msg: str = ""
+
+
+@dataclass(frozen=True)
+class ModemPowerResponse:
+    """MODEM_POWER 的类型化 COMMAND_RESPONSE 上下文。"""
+
+    request_id: int
+    action: ModemPowerAction
+    phase: ModemPowerPhase
+    gpio: Optional[int]
+    code: RespCode
 
 
 @dataclass
@@ -854,6 +884,37 @@ class ServiceRfActuation:
 
 
 @dataclass(frozen=True)
+class ServiceRxBeamPolarization:
+    """UFD45 接收阵面的 SPI 波束极化写出报告。"""
+
+    schema: int
+    timestamp: int
+    sent_ms: int
+    valid: bool
+    native_code: int
+
+
+@dataclass(frozen=True)
+class ServiceTxBeamPolarization:
+    """UFD45 发射阵面的 SPI 波束极化写出报告。"""
+
+    schema: int
+    timestamp: int
+    sent_ms: int
+    valid: bool
+    native_code: int
+
+
+@dataclass(frozen=True)
+class ServiceGlobalSweep:
+    """Product report of the nominal full GLOBAL sweep duration in milliseconds."""
+
+    schema: int
+    timestamp: int
+    global_sweep_ms: int
+
+
+@dataclass(frozen=True)
 class ServiceManualGeoStatus:
     """Connection-scoped, device-reported evidence for the active manual GEO."""
 
@@ -1150,6 +1211,9 @@ FrameV2Record = Union[
     ServiceReceiverSignal,
     ServiceManualGeoStatus,
     ServiceRfActuation,
+    ServiceRxBeamPolarization,
+    ServiceTxBeamPolarization,
+    ServiceGlobalSweep,
     ServiceSlowState,
     ServiceLinkDetail,
     ServiceRfLockStatus,
@@ -1186,6 +1250,7 @@ __all__ = [
     "CHANNEL_ID_MAX", "STATE_ID_MAX",
     "EVENT_ID_MIN", "EVENT_ID_MAX", "EVENT_ID_USER_MARK",
     "DATA_REPORT_MAX_CHANNELS", "EVENT_PAYLOAD_MAX",
+    "MODEM_POWER_CAPABILITY",
     "SERVICE_FEATURE_DEVICE_MOUNT", "SERVICE_PERSISTED_DEVICE_MOUNT",
     "SERVICE_FEATURE_MANUAL_GEO", "SERVICE_CAPABILITY_MANUAL_GEO",
     "SERVICE_CAPABILITY_RF_CONTROLS", "SERVICE_CAPABILITY_MANUAL_RX_BEAM",
@@ -1201,6 +1266,7 @@ __all__ = [
     "PARA_FLAG_REQUIRES_REBOOT", "PARA_FLAG_READ_ONLY",
     # enums
     "CmdType", "SubCmd", "RespCode", "DataType", "StateType", "Level", "ParaType",
+    "ModemPowerAction", "ModemPowerPhase",
     "ServiceControlOp", "ServiceResultCode", "OrbitOperation", "OrbitStatus", "OrbitUploadMode",
     # dataclasses
     "MetaInfo",
@@ -1210,6 +1276,7 @@ __all__ = [
     "ChannelSample", "DataReport",
     "StateSample", "StateReport",
     "EventReport", "Heartbeat", "CommandResponse", "InsTraceRecord",
+    "ModemPowerResponse",
     "ParaEntry", "ParaTableReport",
     "ProfileSemanticChannelEntry", "ProfileSemanticStateEntry",
     "ProfileSemanticCapabilityEntry", "ProfileSemanticsReport",
@@ -1222,6 +1289,9 @@ __all__ = [
     "ServiceFastState", "ServiceSlowState", "ServiceLinkDetail",
     "ServiceReceiverSignal", "ReceiverSignalMetric", "ReceiverSignalQuality",
     "ServiceManualGeoStatus", "ManualGeoConfig", "ManualGeoMode", "ServiceRfActuation",
+    "ServiceRxBeamPolarization",
+    "ServiceTxBeamPolarization",
+    "ServiceGlobalSweep",
     "ServiceRfLockStatus",
     "ServiceComponentValue", "ServiceComponentHealth",
     "ServiceCapabilities", "ServiceMountStatus", "ServiceControlResponse",

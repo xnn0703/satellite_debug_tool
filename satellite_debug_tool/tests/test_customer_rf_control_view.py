@@ -10,6 +10,7 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
+from satellite_debug_tool.core.comm import EndpointDatagram, UdpEndpointBroker
 from satellite_debug_tool.core.product import ControlMode
 from satellite_debug_tool.core.profile import ProfileStore
 from satellite_debug_tool.i18n import tr
@@ -35,11 +36,17 @@ from satellite_debug_tool.core.protocol import (
     ServiceRfActuation,
     ServiceSlowState,
     build_service_apply_manual_geo,
+    build_frame,
     build_service_set_array_enabled,
     build_service_set_control_mode,
     build_service_set_manual_beam,
 )
-from satellite_debug_tool.core.session import DeviceSessionCore
+from satellite_debug_tool.core.session import (
+    CustomerAttachmentScope,
+    DeviceSessionCore,
+    EndpointSessionDirectory,
+    SessionRecorderKind,
+)
 from satellite_debug_tool.ui.customer_rf_control_view import CustomerRfControlView
 
 
@@ -471,6 +478,168 @@ def test_ufd45_v10_applies_geo_directly_from_baseband_source(app) -> None:
 
     live._products.feed(ServiceFastState(1, 4, 1, 1, 0, False, 0, 0, False, 0, 0, 0, 0, 0, 0))
     assert not view._manual_btn.isChecked()
+
+
+@pytest.mark.parametrize(
+    ("field_name", "draft"),
+    [
+        ("_geo_lon", "135"),
+        ("_geo_rf", "11405.5"),
+        ("_geo_symbol", "19500"),
+        ("_geo_search", "210"),
+        ("_geo_roll", "32"),
+        ("_geo_tx_rf", "14001"),
+    ],
+)
+def test_ufd45_geo_telemetry_preserves_uncommitted_number(app, field_name, draft) -> None:
+    live = _LiveDouble(hardware_type="ufd45")
+    _seed_service(
+        live, service_protocol=11,
+        capabilities_valid_mask=SERVICE_CAPABILITY_MANUAL_GEO | SERVICE_CAPABILITY_RF_CONTROLS,
+        feature_flags=SERVICE_FEATURE_MANUAL_GEO,
+    )
+    view = CustomerRfControlView(live)
+    view.show()
+    view.activate_view()
+    try:
+        store = live.product_store()
+        config = ManualGeoConfig(
+            134, 11404500, 9750, 0, ManualGeoMode.DETECTOR, 19000000, 200, 35,
+            14000000, 12800, 0,
+        )
+        previous = ServiceManualGeoStatus(1, 2, 4, config, 20, True, True, True, False, True)
+        assert store.feed(previous)
+        field = getattr(view, field_name)
+        editor = field.lineEdit()
+        field.setFocus()
+        field.selectAll()
+        value = field.value()
+        QTest.keyClicks(editor, draft)
+        draft_text = editor.text()
+        assert draft in draft_text
+        assert field.value() == value
+
+        assert store.feed(replace(previous, timestamp=3, locked=True))
+        assert tr("Tracking locked") in view._geo_evidence.text()
+        assert editor.text() == draft_text
+    finally:
+        view.close()
+
+
+def test_ufd45_rf_view_applies_new_geo_while_customer_recorder_is_ready(app, monkeypatch) -> None:
+    endpoint = ("192.168.1.45", 4004)
+    sent: list[bytes] = []
+    broker = UdpEndpointBroker(local_port=0)
+    monkeypatch.setattr(broker, "start_broker", lambda: True)
+    monkeypatch.setattr(broker, "send_to", lambda _endpoint, frame: not sent.append(bytes(frame)))
+    directory = EndpointSessionDirectory(broker)
+    attachment = directory.acquire_customer_attachment(
+        endpoint, "customer-rf", CustomerAttachmentScope(endpoint, 1)
+    )
+    runtime = attachment.runtime
+    meta = bytes([2])
+    for value in (b"0.0.130", b"ufd45", b"AFD01-TEST"):
+        meta += bytes([len(value)]) + value
+    runtime.feed_datagram(EndpointDatagram(endpoint, build_frame(CmdType.META_INFO, meta), 1, 1_000_000_000))
+    live = _LiveDouble(hardware_type="ufd45")
+    live._session = runtime.core
+    live._products = runtime.core.product_store
+    _seed_service(
+        live, manual=True, service_protocol=11,
+        capabilities_valid_mask=(
+            SERVICE_CAPABILITY_MANUAL_GEO | SERVICE_CAPABILITY_RF_CONTROLS
+            | SERVICE_CAPABILITY_MANUAL_RX_BEAM | SERVICE_CAPABILITY_RX_ARRAY_SWITCH
+        ),
+        feature_flags=SERVICE_FEATURE_MANUAL_GEO,
+    )
+    view = CustomerRfControlView(live, operation_gateway_factory=attachment.new_operation_gateway)
+    store = live.product_store()
+    runtime.feed_decoded_datagram(
+        EndpointDatagram(endpoint, b"UFD45 Product identity", 2, 1_010_000_000),
+        (ServiceIdentity(1, 1, 0x17, "UFD45", "AFD01-TEST", "0.0.130", "", 11),),
+    )
+    config = ManualGeoConfig(134, 11404500, 9750, 0, ManualGeoMode.DVB, 19000000, 0, 0)
+    assert store.feed(ServiceManualGeoStatus(1, 2, 17, config, 20, True, True, True, True))
+    assert store.feed(ServiceRfActuation(2, 0x01, 0x01, 0, 0, 0))
+    view.activate_view()
+    assert view._geo_apply.isEnabled()
+    assert view._auto_btn.isEnabled()
+    assert view._beam_apply.isEnabled()
+    assert view._array_switches[0].isEnabled()
+    recorder = attachment.new_operation_gateway().acquire_recorder(
+        object(), kind=SessionRecorderKind.CUSTOMER_RECORDING,
+    )
+    assert recorder is not None
+    try:
+        assert not view._geo_apply.isEnabled()
+        assert not view._auto_btn.isEnabled()
+        assert not view._beam_apply.isEnabled()
+        recorder.set_ufd45_rf_ready(True)
+        assert view._geo_apply.isEnabled()
+        assert view._auto_btn.isEnabled()
+        assert view._beam_apply.isEnabled()
+        assert not view._array_switches[0].isEnabled()
+        view._geo_lon.setValue(135)
+        view._geo_apply.click()
+        request_id = view._pending.request_id
+        updated = replace(config, sat_lon_deg=135)
+        assert sent[-1] == build_service_apply_manual_geo(request_id, updated)
+        assert not view._geo_apply.isEnabled()
+        assert not view._auto_btn.isEnabled()
+        assert not view._beam_apply.isEnabled()
+        store.feed(
+            ServiceControlResponse(1, request_id, ServiceControlOp.APPLY_MANUAL_GEO, 0, 0, 0, 0, 0, 0, 0, False)
+        )
+        store.feed(ServiceManualGeoStatus(1, 3, request_id, updated, 20, True, True, True, True))
+        assert view._pending is None
+        assert view._geo_apply.isEnabled()
+        assert runtime.recorder_count == 1
+
+        mode = ServiceFastState(1, 2, 1, 0, 0, False, 0, 0, False, 0, 0, 0, 0, 0, 0)
+        for button, mode_code, timestamp in ((view._auto_btn, 0, 2), (view._manual_btn, 1, 3)):
+            button.click()
+            mode_id = view._pending.request_id
+            assert sent[-1] == build_service_set_control_mode(mode_id, mode_code)
+            store.feed(ServiceControlResponse(
+                1, mode_id, ServiceControlOp.SET_CONTROL_MODE, 0, 1, mode_code,
+                0, 0, 0, 0, False,
+            ))
+            assert not view._beam_apply.isEnabled()
+            assert store.feed(replace(mode, timestamp=timestamp, control_mode=mode_code))
+            assert view._pending is None
+            assert view._beam_apply.isEnabled() == (mode_code == 1)
+
+        beam_ids = []
+        for timestamp, theta, phi in ((3, -32.25, -286.5), (4, 14.0, 123.5)):
+            view._beam_theta.setValue(theta)
+            view._beam_phi.setValue(phi)
+            view._beam_apply.click()
+            beam_id = view._pending.request_id
+            beam_ids.append(beam_id)
+            assert sent[-1] == build_service_set_manual_beam(beam_id, 0, theta, phi)
+            store.feed(ServiceControlResponse(
+                1, beam_id, ServiceControlOp.SET_MANUAL_BEAM, 0, 0, 0,
+                0, 0, 0, 0, False,
+            ))
+            assert view._pending is not None
+            assert not view._beam_apply.isEnabled()
+            assert store.feed(ServiceRfActuation(
+                timestamp, 0x01, 0x01, beam_id, ServiceControlOp.SET_MANUAL_BEAM, 0,
+            ))
+            assert view._pending is None
+            assert view._beam_apply.isEnabled()
+            assert runtime.recorder_count == 1
+        assert beam_ids[0] != beam_ids[1]
+
+        recorder.set_ufd45_rf_ready(False)
+        assert not view._geo_apply.isEnabled()
+        assert not view._auto_btn.isEnabled()
+        assert not view._beam_apply.isEnabled()
+    finally:
+        recorder.release()
+        attachment.release()
+        broker.stop_broker()
+        view.close()
 
 
 def test_ufd45_v9_target_source_readback_expires(app) -> None:
