@@ -6,8 +6,29 @@ from dataclasses import dataclass, field, fields, is_dataclass, replace
 from enum import Enum
 from typing import Generic, Optional, TypeVar
 
+from satellite_debug_tool.core.protocol.frame_v2 import (
+    ReceiverSignalMetric,
+    ReceiverSignalQuality,
+    ServiceReceiverSignal,
+)
+
 
 T = TypeVar("T")
+RECEIVER_SIGNAL_FRESHNESS_MS = 1000
+
+
+def receiver_signal_sample(record: ServiceReceiverSignal, report_ms: int) -> Optional[tuple[int, float]]:
+    """Return the source time and customer curve value of a fresh receiver sample."""
+    if record.sample_age_ms == 0xFFFF:
+        return None
+    if record.quality == ReceiverSignalQuality.VALID:
+        return report_ms - record.sample_age_ms, record.value
+    if record.quality == ReceiverSignalQuality.UNLOCKED:
+        if record.metric == ReceiverSignalMetric.DVB_CNR:
+            return report_ms - record.sample_age_ms, -10.0
+        if record.metric == ReceiverSignalMetric.DEMOD_POWER:
+            return report_ms - record.sample_age_ms, -120.0
+    return None
 
 
 class Availability(str, Enum):

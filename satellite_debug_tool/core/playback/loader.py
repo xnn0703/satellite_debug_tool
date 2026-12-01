@@ -190,13 +190,13 @@ def build_customer_playback(
                 product_aligner.begin_epoch()
                 legacy_aligner.begin_epoch()
             if isinstance(record, (ServiceFastState, ServiceSlowState, ServiceReceiverSignal)):
-                report = product_projector.project(record)
-                if report is not None:
+                reports = product_projector.project(record)
+                for report in reports:
                     product_provider.append_report(report)
-                    product_aligner.add_anchor(host_ns, report.timestamp)
+                if reports and (reports[-1].timestamp & 0xFFFFFFFF) == record.timestamp:
+                    product_aligner.add_anchor(host_ns, reports[-1].timestamp)
             elif isinstance(record, DataReport):
-                report = legacy_projector.project(record)
-                if report is not None:
+                for report in legacy_projector.project(record):
                     legacy_provider.append_report(report)
                     legacy_aligner.add_anchor(host_ns, report.timestamp)
             elif isinstance(record, ServiceIdentity):

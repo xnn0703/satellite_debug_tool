@@ -722,25 +722,53 @@ def test_ufd45_receiver_signal_wire_history_and_playback_quality(qapplication_se
     assert store.feed(valid, received_monotonic=5.0)
     kind, state, reading = store.receiver_signal(now_monotonic=5.0)
     assert (kind, state, reading.value, reading.device_timestamp_ms) == (metric.DVB_CNR, quality.VALID, 12.5, 980)
-    assert projector.project(valid).samples[0].channel_id == CustomerPlaybackChannel.DVB_CNR
+    assert projector.project(valid)[0].samples[0].channel_id == CustomerPlaybackChannel.DVB_CNR
 
     repeated = record(1020, 1, metric.DVB_CNR, quality.VALID, 40, 12.5)
     assert store.feed(repeated, received_monotonic=5.02)
     assert list(store.receiver_signal_history()[1]) == [12.5]
-    assert projector.project(repeated) is None
+    assert projector.project(repeated) == ()
 
-    unlocked = record(1050, 1, metric.DVB_CNR, quality.UNLOCKED, 0xFFFF, 0)
+    unlocked = record(1050, 1, metric.DVB_CNR, quality.UNLOCKED, 10, 0)
     assert store.feed(unlocked, received_monotonic=5.05)
-    assert math.isnan(store.receiver_signal_history()[1][-1])
-    assert math.isnan(projector.project(unlocked).samples[0].value)
-    assert not store.feed(valid, received_monotonic=5.1)
-    assert projector.project(valid) is None
+    kind, state, reading = store.receiver_signal(now_monotonic=5.05)
+    assert (kind, state, reading.value, reading.device_timestamp_ms) == (metric.DVB_CNR, quality.UNLOCKED, -10.0, 1040)
+    assert list(store.receiver_signal_history()[1]) == [12.5, -10.0]
+    assert projector.project(unlocked)[0].samples[0].value == -10.0
 
-    beacon = record(2000, 2, metric.BEACON_POWER, quality.VALID, 5, -82)
-    assert store.feed(beacon, received_monotonic=6.0)
+    repeated_unlock = record(1090, 1, metric.DVB_CNR, quality.UNLOCKED, 50, -10)
+    assert store.feed(repeated_unlock, received_monotonic=5.09)
+    assert list(store.receiver_signal_history()[1]) == [12.5, -10.0]
+    assert projector.project(repeated_unlock) == ()
+
+    unknown = record(1100, 1, metric.DVB_CNR, quality.UNLOCKED, 0xFFFF, 0)
+    assert store.feed(unknown, received_monotonic=5.1)
+    assert store.receiver_signal(now_monotonic=5.1)[2].value is None
+    assert math.isnan(store.receiver_signal_history()[1][-1])
+    assert math.isnan(projector.project(unknown)[0].samples[0].value)
+    assert not store.feed(valid, received_monotonic=5.1)
+    assert projector.project(valid) == ()
+
+    relock = record(1200, 1, metric.DVB_CNR, quality.VALID, 10, 16.0)
+    assert store.feed(relock, received_monotonic=5.2)
+    assert projector.project(relock)[0].samples[0].value == 16.0
+    assert store.receiver_signal(now_monotonic=6.21)[1] == quality.STALE
+    resumed = record(2600, 1, metric.DVB_CNR, quality.UNLOCKED, 10, -10)
+    assert store.feed(resumed, received_monotonic=6.6)
+    times, values = store.receiver_signal_history()
+    assert times.tolist() == pytest.approx([0.980, 1.040, 1.100, 1.190, 2.200, 2.590])
+    assert values.tolist() == pytest.approx([12.5, -10.0, math.nan, 16.0, math.nan, -10.0], nan_ok=True)
+    gap, fresh = projector.project(resumed)
+    assert gap.timestamp == 2200 and math.isnan(gap.samples[0].value)
+    assert fresh.timestamp == 2600 and fresh.samples[0].value == -10.0
+
+    beacon = record(2800, 2, metric.BEACON_POWER, quality.VALID, 5, -82)
+    assert store.feed(beacon, received_monotonic=6.8)
     assert list(store.receiver_signal_history()[1]) == [-82.0]
-    assert [sample.channel_id for sample in projector.project(beacon).samples] == [CustomerPlaybackChannel.BEACON_POWER]
-    assert store.receiver_signal(now_monotonic=7.1)[1] == quality.STALE
+    assert [sample.channel_id for sample in projector.project(beacon)[0].samples] == [
+        CustomerPlaybackChannel.DVB_CNR, CustomerPlaybackChannel.BEACON_POWER,
+    ]
+    assert store.receiver_signal(now_monotonic=7.9)[1] == quality.STALE
     store.begin_telemetry_epoch()
     assert store.receiver_signal()[0] == metric.UNKNOWN
 

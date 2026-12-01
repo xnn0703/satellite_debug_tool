@@ -7,6 +7,7 @@ from functools import partial
 import math
 from typing import Callable, Optional
 
+import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QResizeEvent
@@ -48,6 +49,7 @@ from satellite_debug_tool.ui.component_temperature_window import (
     ComponentTemperatureWindow,
 )
 from satellite_debug_tool.ui.semantic_style import (
+    refresh_semantic_style,
     set_semantic_properties,
     set_semantic_property,
 )
@@ -604,8 +606,10 @@ class CustomerOverviewView(QWidget):
         self._signal_body_layout.setSpacing(10)
         self._snr_readout = _MetricValue(tr_source("SNR"), "dB")
         self._snr_readout.setObjectName("customerSnrReadout")
+        self._snr_readout.value.setSizePolicy(
+            QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred
+        )
         self._snr_readout.setMinimumWidth(150)
-        self._snr_readout.setMaximumWidth(220)
         self._snr_readout.setFixedHeight(150)
         self._signal_body_layout.addWidget(
             self._snr_readout, 0, Qt.AlignmentFlag.AlignTop
@@ -891,6 +895,8 @@ class CustomerOverviewView(QWidget):
         for metric in self._beam_values.values():
             metric.set_density(density)
         self._snr_readout.set_density(density)
+        for label in (self._snr_readout.title, self._snr_readout.value):
+            refresh_semantic_style(label)
 
         signal_height, readout_height, plot_height, component_height = config["lower"]
         self._signal_panel.setFixedHeight(signal_height)
@@ -914,9 +920,6 @@ class CustomerOverviewView(QWidget):
         self._snr_readout.setFixedHeight(readout_height)
         self._snr_readout.setMinimumWidth(
             150 if density == "regular" else 122 if density == "compact" else 94
-        )
-        self._snr_readout.setMaximumWidth(
-            220 if density == "regular" else 170 if density == "compact" else 128
         )
         self._snr_plot.setMinimumHeight(plot_height)
 
@@ -1503,10 +1506,18 @@ class CustomerOverviewView(QWidget):
             else:
                 times, values = self._projector.channel_history(CHANNEL_ROLE_SNR, window_s=300.0)
         self._snr_curve.setData(times, values)
-        finite_values = [float(value) for value in values if math.isfinite(float(value))]
-        if finite_values:
-            minimum = min(finite_values)
-            maximum = max(finite_values)
+        if report_time is not None:
+            end = max(1.0, report_time)
+        else:
+            end = max(300.0, float(times[-1])) if times.size else 300.0
+        start = max(0.0, end - 300.0)
+        finite = np.isfinite(values)
+        if report_time is not None:
+            finite &= (times >= start) & (times <= end)
+        finite_values = values[finite]
+        if finite_values.size:
+            minimum = float(finite_values.min())
+            maximum = float(finite_values.max())
             spread = maximum - minimum
             if spread < 2.0:
                 center = (minimum + maximum) / 2.0
@@ -1519,11 +1530,7 @@ class CustomerOverviewView(QWidget):
             self._snr_plot.setYRange(minimum, maximum, padding=0.0)
         else:
             self._snr_plot.setYRange(-1.0, 1.0, padding=0.0)
-        if report_time is not None:
-            end = max(1.0, report_time)
-        else:
-            end = max(300.0, float(times[-1])) if times.size else 300.0
-        self._snr_plot.setXRange(max(0.0, end - 300.0), end, padding=0.0)
+        self._snr_plot.setXRange(start, end, padding=0.0)
 
     def _refresh_components(self, snapshot: ProductSnapshot) -> None:
         rows = (

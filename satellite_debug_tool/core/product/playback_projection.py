@@ -25,12 +25,12 @@ from satellite_debug_tool.core.protocol import (
     DataReport,
     DataType,
     ReceiverSignalMetric,
-    ReceiverSignalQuality,
     ServiceFastState,
     ServiceReceiverSignal,
     ServiceSlowState,
 )
 
+from .models import RECEIVER_SIGNAL_FRESHNESS_MS, receiver_signal_sample
 from .timestamps import U32UptimeMapper
 
 
@@ -206,16 +206,19 @@ class CustomerPlaybackProjector:
                 if entry is not None:
                     self._legacy_ids[entry.channel_id] = int(spec.channel)
 
-    def project(self, record: object) -> Optional[DataReport]:
-        if isinstance(record, ServiceFastState):
-            return self._project_fast(record)
+    def project(self, record: object) -> tuple[DataReport, ...]:
+        """Project a recorded frame and any preceding inferred signal gap."""
         if isinstance(record, ServiceReceiverSignal):
             return self._project_receiver_signal(record)
-        if isinstance(record, ServiceSlowState):
-            return self._project_slow(record)
-        if isinstance(record, DataReport) and not self._prefer_product_service:
-            return self._project_legacy(record)
-        return None
+        if isinstance(record, ServiceFastState):
+            report = self._project_fast(record)
+        elif isinstance(record, ServiceSlowState):
+            report = self._project_slow(record)
+        elif isinstance(record, DataReport) and not self._prefer_product_service:
+            report = self._project_legacy(record)
+        else:
+            report = None
+        return () if report is None else (report,)
 
     def begin_epoch(self) -> None:
         """Clear signal admission state at a recorded connection boundary."""
@@ -224,30 +227,39 @@ class CustomerPlaybackProjector:
         self._signal_report_ms = None
         self._signal_gap = False
 
-    def _project_receiver_signal(self, record: ServiceReceiverSignal) -> Optional[DataReport]:
+    def _project_receiver_signal(self, record: ServiceReceiverSignal) -> tuple[DataReport, ...]:
         report_ms = self._clock.add(record.timestamp)
-        if self._signal_report_ms is not None and report_ms <= self._signal_report_ms:
-            return None
+        previous_report_ms = self._signal_report_ms
+        if previous_report_ms is not None and report_ms <= previous_report_ms:
+            return ()
         self._signal_report_ms = report_ms
         channel = _SIGNAL_CHANNELS.get(record.metric)
         scope = None if channel is None else (record.mode_epoch, channel)
+        reports: list[DataReport] = []
         samples: list[ChannelSample] = []
-        valid = channel is not None and record.quality == ReceiverSignalQuality.VALID
+        sample = receiver_signal_sample(record, report_ms)
         scope_changed = self._signal_scope != scope
-        if (scope_changed or not valid) and not self._signal_gap:
-            if self._signal_scope is not None and self._signal_source_ms is not None:
-                samples.append(ChannelSample(int(self._signal_scope[1]), float("nan")))
+        expiry_ms = report_ms if previous_report_ms is None else previous_report_ms + RECEIVER_SIGNAL_FRESHNESS_MS
+        if self._signal_scope is not None and self._signal_source_ms is not None and not self._signal_gap:
+            gap = ChannelSample(int(self._signal_scope[1]), float("nan"))
+            if report_ms > expiry_ms:
+                reports.append(DataReport(expiry_ms, [gap]))
+                self._signal_gap = True
+            elif scope_changed or sample is None:
+                samples.append(gap)
                 self._signal_gap = True
         if scope_changed:
             self._signal_source_ms = None
         self._signal_scope = scope
-        if valid:
-            source_ms = report_ms - record.sample_age_ms
+        if channel is not None and sample is not None:
+            source_ms, value = sample
             if self._signal_source_ms is None or source_ms > self._signal_source_ms:
                 self._signal_source_ms = source_ms
                 self._signal_gap = False
-                samples.append(ChannelSample(int(channel), record.value))
-        return DataReport(report_ms, samples) if samples else None
+                samples.append(ChannelSample(int(channel), value))
+        if samples:
+            reports.append(DataReport(report_ms, samples))
+        return tuple(reports)
 
     def _report(
         self, timestamp: int, samples: list[ChannelSample]

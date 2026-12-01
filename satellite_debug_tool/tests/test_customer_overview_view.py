@@ -886,6 +886,56 @@ def test_customer_overview_density_controls_bottom_band_height(app) -> None:
     assert view._status_grid.getItemPosition(index) == (1, 3, 1, 1)
 
 
+@pytest.mark.parametrize(
+    ("size", "density"),
+    [((900, 620), "dense"), ((1140, 770), "compact"), ((1520, 970), "regular")],
+)
+def test_signal_card_fits_rendered_value_unit_and_quality(app, size, density):
+    from satellite_debug_tool.core.protocol import ReceiverSignalMetric, ReceiverSignalQuality, ServiceReceiverSignal
+
+    for model in ("UFD45", "AFD01C"):
+        live = _LiveDouble()
+        live.products.feed(ServiceIdentity(1, 100, 0x17, model, "", "0.0.32", "", 11))
+        view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=False)
+        view.resize(*size)
+        view.show()
+        try:
+            if model == "UFD45":
+                live.products.feed(ServiceReceiverSignal(
+                    1, 1000, 1, ReceiverSignalMetric.DEMOD_POWER, ReceiverSignalQuality.VALID, 5, -120.0,
+                ))
+                expected = "-120.00 dBm"
+            else:
+                live.products.feed(ServiceFastState(
+                    1, 1000, 1 << 11, 0, 0, False, 0, 0, False,
+                    0.0, 0.0, 0.0, 0.0, 0.0, -12.5,
+                ))
+                expected = "-12.50 dB"
+            view.refresh()
+            app.processEvents()
+            assert view._density == density
+            card = view._snr_readout
+            assert card.value.text() == expected
+            for label in (card.title, card.value):
+                assert label.contentsRect().width() >= label.fontMetrics().horizontalAdvance(label.text())
+            assert view._snr_plot.width() > card.width()
+
+            if model == "UFD45":
+                live.products.feed(ServiceReceiverSignal(
+                    1, 1100, 2, ReceiverSignalMetric.DVB_CNR, ReceiverSignalQuality.UNLOCKED, 5, 0.0,
+                ))
+                view.refresh()
+                app.processEvents()
+                assert card.value.text() == "-10.00 dB"
+                assert card.quality.text() == tr("Signal unlocked")
+                for label in (card.value, card.quality):
+                    assert label.contentsRect().width() >= label.fontMetrics().horizontalAdvance(label.text())
+        finally:
+            view.close()
+            view.deleteLater()
+            app.processEvents()
+
+
 def test_customer_overview_component_strip_is_last(app) -> None:
     view = CustomerOverviewView(_LiveDouble(), _SettingsDouble(), enable_3d=False)
 
@@ -1057,7 +1107,7 @@ def test_ufd45_overview_accumulates_3d_commands_and_displays_mode(app, service_p
         view.deleteLater()
 
 
-def test_ufd45_unlocked_dvb_advances_report_time_without_plotting_sentinel(app):
+def test_ufd45_dvb_baseline_gaps_and_y_range_follow_visible_window(app):
     import math
 
     from satellite_debug_tool.core.protocol import ReceiverSignalMetric, ReceiverSignalQuality, ServiceReceiverSignal
@@ -1078,14 +1128,26 @@ def test_ufd45_unlocked_dvb_advances_report_time_without_plotting_sentinel(app):
         assert view._snr_plot.viewRange()[0] == pytest.approx((0.0, 25.0))
         assert view._snr_curve.yData is None or not view._snr_curve.yData.size
 
-        report(26000, quality.VALID, 12.0, 100)
-        report(27000, quality.UNLOCKED, -10.0, 0xffff)
-        report(28000, quality.UNLOCKED, -10.0, 0xffff)
-        assert view._snr_plot.viewRange()[0] == pytest.approx((0.0, 28.0))
-        assert math.isnan(view._snr_curve.yData[-1])
+        report(25100, quality.UNLOCKED, 0.0, 5)
+        assert view._snr_readout.value.text() == "-10.00 dB"
+        assert view._snr_readout.quality.text() == tr("Signal unlocked")
+        assert view._snr_plot.viewRange()[1] == pytest.approx((-12.0, -8.0))
+        report(25500, quality.VALID, 42.0, 100)
+        report(26000, quality.UNLOCKED, -10.0, 10)
+        report(26100, quality.UNLOCKED, -10.0, 110)
+        assert view._snr_curve.yData.tolist() == [-10.0, 42.0, -10.0]
+        assert view._snr_plot.viewRange()[1] == pytest.approx((-15.2, 47.2))
 
-        report(329000, quality.UNLOCKED, -10.0, 0xffff)
+        report(26200, quality.WAITING, 0.0, 0xFFFF)
+        assert view._snr_readout.value.text() == "—"
+        assert math.isnan(view._snr_curve.yData[-1])
+        report(26300, quality.OFFLINE, 0.0, 0xFFFF)
+        report(26400, quality.STALE, 0.0, 1100)
+        assert view._snr_curve.yData.size == 4
+
+        report(329000, quality.UNLOCKED, -10.0, 5)
         assert view._snr_plot.viewRange()[0] == pytest.approx((29.0, 329.0))
-        assert view._snr_curve.yData is None or not view._snr_curve.yData.size
+        assert view._snr_plot.viewRange()[1] == pytest.approx((-12.0, -8.0))
+        assert view._snr_curve.yData.tolist() == [-10.0]
     finally:
         view.deleteLater()

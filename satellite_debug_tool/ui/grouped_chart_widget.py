@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 import numpy as np
 import pyqtgraph as pg
@@ -146,6 +146,7 @@ class GroupedChartWidget(QWidget):
         self._plot_norm_actions: Dict[int, QAction] = {}  # plot_key -> 右键菜单 action
         self._plot_titles: Dict[int, str] = {}            # plot_key -> 原始标题（加「·归一」标记用）
         self._plot_y_ranges: Dict[int, tuple] = {}   # plot_key -> (ymin, ymax)
+        self._window_y_channels: frozenset[int] = frozenset()
         # M12：legend [min..max] 文字节流 —— 数学映射每帧做，但文字 ≤1Hz 才改，
         # 避免每帧改 legend 触发图例重排导致卡顿
         self._legend_label_by_curve: Dict[int, object] = {}  # id(curve) -> LabelItem
@@ -330,6 +331,42 @@ class GroupedChartWidget(QWidget):
         first_plot = next(iter(self._plots.values()), None)
         if first_plot is not None:
             first_plot.setLabel("bottom", self._time_axis_text(), units="s")
+
+    def set_window_y_channels(self, channels: Iterable[int]) -> None:
+        """Select channels whose plots fit the finite samples in the visible X range."""
+        self._window_y_channels = frozenset(channels)
+
+    def _uses_window_y(self, plot_key: int) -> bool:
+        return any(
+            key == plot_key and channel in self._window_y_channels
+            for channel, (key, _curve, _entry) in self._curves.items()
+        )
+
+    def _fit_window_y(self, plot_key: int) -> None:
+        if self._is_plot_normalized(plot_key) or self._y_overridden.get(plot_key):
+            return
+        plot = self._plots[plot_key]
+        start, end = plot.viewRange()[0]
+        lower, upper = math.inf, -math.inf
+        for key, curve, _entry in self._curves.values():
+            if key != plot_key or not curve.isVisible():
+                continue
+            times, values = curve.getOriginalDataset()
+            if times is None or values is None:
+                continue
+            visible = values[(times >= start) & (times <= end) & np.isfinite(values)]
+            if visible.size:
+                lower = min(lower, float(visible.min()))
+                upper = max(upper, float(visible.max()))
+        if lower == math.inf:
+            lower, upper = -1.0, 1.0
+        elif upper - lower < 2.0:
+            center = (lower + upper) / 2.0
+            lower, upper = center - 2.0, center + 2.0
+        else:
+            padding = max(0.5, (upper - lower) * 0.1)
+            lower, upper = lower - padding, upper + padding
+        plot.setYRange(lower, upper, padding=0.0)
 
     def set_time_origin_ms(self, timestamp_ms: Optional[float]) -> None:
         """Set the stable recording origin used by windowed playback queries."""
@@ -523,10 +560,18 @@ class GroupedChartWidget(QWidget):
         """
         vb = plot.getViewBox()
         vb.sigRangeChangedManually.connect(
-            lambda _mask, pk=plot_key: self._on_user_y_override(pk)
+            lambda mask, pk=plot_key: self._on_user_y_override(pk, mask)
         )
+        if self._uses_window_y(plot_key):
+            vb.sigXRangeChanged.connect(lambda _view, _limits, pk=plot_key: self._fit_window_y(pk))
 
-    def _on_user_y_override(self, plot_key: int) -> None:
+    def _on_user_y_override(self, plot_key: int, axes: list[bool]) -> None:
+        if self._uses_window_y(plot_key):
+            if axes[0]:
+                self._fit_window_y(plot_key)
+                return
+            if not axes[1]:
+                return
         if self._y_overridden.get(plot_key):
             return
         self._y_overridden[plot_key] = True
@@ -538,14 +583,16 @@ class GroupedChartWidget(QWidget):
     def _on_y_auto_clicked(self) -> None:
         """复位所有子图 Y 到 display 范围（已归一化的子图复位到 [0,1]）。"""
         for plot_key, plot in self._plots.items():
+            self._y_overridden[plot_key] = False
             if self._is_plot_normalized(plot_key):
                 plot.setYRange(-0.05, 1.05, padding=0)
+            elif self._uses_window_y(plot_key):
+                self._fit_window_y(plot_key)
             else:
                 rng = self._plot_y_ranges.get(plot_key)
                 if rng is not None:
                     plot.setYRange(rng[0], rng[1], padding=0.05)
             # 清掉 override 标记，轴色恢复
-            self._y_overridden[plot_key] = False
             plot.getAxis("left").setTextPen(self._plot_axis_color())
 
     # ---- M10 F2：自定义分组读取 ----
@@ -647,6 +694,9 @@ class GroupedChartWidget(QWidget):
         for group_id, curves in plot_curves.items():
             plot = self._plots.get(group_id)
             if plot is None:
+                continue
+            if self._uses_window_y(group_id):
+                self._fit_window_y(group_id)
                 continue
             interesting_y: List[np.ndarray] = []
             fallback_y: List[np.ndarray] = []
@@ -767,6 +817,10 @@ class GroupedChartWidget(QWidget):
 
         if do_legend:
             self._last_legend_ts = now
+        if self._window_y_channels:
+            for key in self._plots:
+                if self._uses_window_y(key):
+                    self._fit_window_y(key)
 
         if latest_x is None or self._auto_range:
             return

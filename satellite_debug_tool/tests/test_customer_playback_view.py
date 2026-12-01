@@ -189,9 +189,18 @@ def test_ufd45_receiver_signals_keep_their_units_and_gaps_in_sdb(app, tmp_path: 
     rows = (
         (100, 1, metric.DVB_CNR, quality.VALID, 0, 12.5),
         (110, 1, metric.DVB_CNR, quality.VALID, 10, 12.5),
-        (150, 1, metric.DVB_CNR, quality.UNLOCKED, 0xFFFF, 0.0),
-        (200, 2, metric.BEACON_POWER, quality.VALID, 0, -80.0),
-        (250, 3, metric.DEMOD_POWER, quality.VALID, 0, -72.0),
+        (150, 1, metric.DVB_CNR, quality.UNLOCKED, 4, 0.0),
+        (200, 1, metric.DVB_CNR, quality.UNLOCKED, 54, 0.0),
+        (260, 1, metric.DVB_CNR, quality.VALID, 5, 35.0),
+        (1500, 1, metric.DVB_CNR, quality.UNLOCKED, 5, -10.0),
+        (1550, 1, metric.DVB_CNR, quality.UNLOCKED, 5, -10.0),
+        (1600, 1, metric.DVB_CNR, quality.WAITING, 0xFFFF, 0.0),
+        (1700, 2, metric.BEACON_POWER, quality.VALID, 0, -80.0),
+        (1750, 2, metric.BEACON_POWER, quality.UNLOCKED, 7, -120.0),
+        (1800, 3, metric.DEMOD_POWER, quality.VALID, 0, -72.0),
+        (1900, 3, metric.DEMOD_POWER, quality.UNLOCKED, 5, 0.0),
+        (2000, 3, metric.DEMOD_POWER, quality.UNLOCKED, 5, -120.0),
+        (2050, 3, metric.DEMOD_POWER, quality.WAITING, 0xFFFF, 0.0),
     )
     for timestamp, *fields in rows:
         packet = build_frame(CmdType.SERVICE_RECEIVER_SIGNAL, struct.pack("<BIIBBHf", 1, timestamp, *fields))
@@ -207,12 +216,22 @@ def test_ufd45_receiver_signals_keep_their_units_and_gaps_in_sdb(app, tmp_path: 
         profile = view._profile_store.get_profile(view._profile_store.current_hw_type())
         assert [profile.channels[channel].unit for channel in channel_types] == ["dB", "dBm", "dBm"]
         assert view.data_store.get_channel_by_id(channel_types[0]).get_values().tolist() == pytest.approx(
-            [12.5, float("nan")], nan_ok=True
+            [12.5, -10.0, 35.0, float("nan"), -10.0, -10.0, float("nan")], nan_ok=True
         )
         assert view.data_store.get_channel_by_id(channel_types[1]).get_values().tolist() == pytest.approx(
             [-80.0, float("nan")], nan_ok=True
         )
-        assert view.data_store.get_channel_by_id(channel_types[2]).get_values().tolist() == [-72.0]
+        assert view.data_store.get_channel_by_id(channel_types[2]).get_values().tolist() == pytest.approx(
+            [-72.0, -120.0, -120.0, float("nan")], nan_ok=True
+        )
+        dvb_plot, curve, _ = view.chart._curves[CustomerPlaybackChannel.DVB_CNR]
+        assert 1.260 in curve.xData
+        plot = view.chart._plots[dvb_plot]
+        assert plot.viewRange()[1] == pytest.approx((-14.5, 39.5))
+        view.chart.set_x_range_sec(1.45, 1.60)
+        assert plot.viewRange()[1] == pytest.approx((-12.0, -8.0))
+        view._on_range_changed(1.5, 1.7)
+        assert plot.viewRange()[1] == pytest.approx((-1.0, 1.0))
     finally:
         view.shutdown()
         view.deleteLater()

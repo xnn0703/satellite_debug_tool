@@ -36,6 +36,7 @@ from satellite_debug_tool.core.protocol import (
 )
 
 from .models import (
+    RECEIVER_SIGNAL_FRESHNESS_MS,
     ComponentHealth,
     ControlMode,
     DeviceIdentity,
@@ -50,6 +51,8 @@ from .models import (
     ProductValue,
     RfCapabilities,
     SatelliteMode,
+    ValueQuality,
+    receiver_signal_sample,
     tracking_phase_from_wire,
     stamp_snapshot_received,
     stamp_snapshot_source,
@@ -660,19 +663,26 @@ class ProductServiceStore(QObject):
         if report_ms is None or report_ms == self._receiver_report_ms:
             return False
         previous = self._receiver_signal
-        if previous is None or (previous.mode_epoch, previous.metric) != (record.mode_epoch, record.metric):
+        previous_report_ms = self._receiver_report_ms
+        sample = receiver_signal_sample(record, report_ms)
+        scope_changed = previous is None or (previous.mode_epoch, previous.metric) != (record.mode_epoch, record.metric)
+        if scope_changed:
             self._receiver_history.clear()
             self._receiver_sample_ms = None
-        elif previous.quality == ReceiverSignalQuality.VALID and record.quality != ReceiverSignalQuality.VALID:
-            self._receiver_history.append((report_ms, math.nan))
+        elif sample is not None and self._receiver_sample_ms is not None and sample[0] < self._receiver_sample_ms:
+            return False
         self._receiver_signal = record
         self._receiver_report_ms = report_ms
-        if record.quality == ReceiverSignalQuality.VALID:
-            sample_ms = report_ms - record.sample_age_ms
+        if self._receiver_history and math.isfinite(self._receiver_history[-1][1]):
+            expiry_ms = report_ms if previous_report_ms is None else previous_report_ms + RECEIVER_SIGNAL_FRESHNESS_MS
+            if sample is None or report_ms > expiry_ms:
+                self._receiver_history.append((min(expiry_ms, report_ms), math.nan))
+        if sample is not None:
+            sample_ms, value = sample
             if self._receiver_sample_ms is None or sample_ms > self._receiver_sample_ms:
                 latest_ms = None if not self._receiver_history else self._receiver_history[-1][0]
                 if latest_ms is None or sample_ms > latest_ms:
-                    self._receiver_history.append((sample_ms, record.value))
+                    self._receiver_history.append((sample_ms, value))
                 self._receiver_sample_ms = sample_ms
         cutoff = report_ms - int(_SNR_HISTORY_SECONDS * 1000)
         while self._receiver_history and self._receiver_history[0][0] < cutoff:
@@ -684,14 +694,18 @@ class ProductServiceStore(QObject):
     ) -> tuple[ReceiverSignalMetric, ReceiverSignalQuality, ProductValue[float]]:
         """Return the current receiver metric, quality and displayable value."""
         record = self._receiver_signal
-        if record is None:
+        report_ms = self._receiver_report_ms
+        if record is None or report_ms is None:
             return ReceiverSignalMetric.UNKNOWN, ReceiverSignalQuality.WAITING, ProductValue.pending()
         now = time.monotonic() if now_monotonic is None else float(now_monotonic)
-        if self._is_stale("receiver_signal", now, 1.0):
+        if self._is_stale("receiver_signal", now, RECEIVER_SIGNAL_FRESHNESS_MS / 1000.0):
             return record.metric, ReceiverSignalQuality.STALE, ProductValue.stale()
-        if record.quality != ReceiverSignalQuality.VALID:
+        sample = receiver_signal_sample(record, report_ms)
+        if sample is None:
             return record.metric, record.quality, ProductValue.pending()
-        value = ProductValue.valid(record.value, self._receiver_sample_ms, source=ProductSource.PRODUCT_SERVICE)
+        sample_ms, reading = sample
+        quality = ValueQuality.DERIVED if record.quality == ReceiverSignalQuality.UNLOCKED else ValueQuality.MEASURED
+        value = ProductValue.valid(reading, sample_ms, source=ProductSource.PRODUCT_SERVICE, quality=quality)
         return record.metric, record.quality, value
 
     @property

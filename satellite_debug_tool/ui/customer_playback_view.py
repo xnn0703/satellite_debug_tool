@@ -28,7 +28,7 @@ from satellite_debug_tool.core.playback import (
 )
 from satellite_debug_tool.core.product import (
     CUSTOMER_PLAYBACK_HW_TYPE,
-    CustomerPlaybackProjector,
+    CustomerPlaybackChannel,
     customer_channel_entries,
 )
 from satellite_debug_tool.core.profile import ProfileStore
@@ -181,11 +181,16 @@ class CustomerPlaybackView(QWidget):
         root.addWidget(self._chart, 1)
 
     def _refresh_customer_profile(self) -> None:
+        receiver_signals = self._identity_parts[0].strip().casefold() == "ufd45"
+        self._chart.set_window_y_channels(
+            (CustomerPlaybackChannel.DVB_CNR, CustomerPlaybackChannel.BEACON_POWER, CustomerPlaybackChannel.DEMOD_POWER)
+            if receiver_signals else ()
+        )
         self._profile_store.apply_meta(
             MetaInfo(2, "", CUSTOMER_PLAYBACK_HW_TYPE, "")
         )
         entries = customer_channel_entries(
-            _customer_channel_name, receiver_signals=self._identity_parts[0].strip().casefold() == "ufd45"
+            _customer_channel_name, receiver_signals=receiver_signals
         )
         if self._fixture_alignment.has_attitude:
             entries.extend(fixture_attitude_channel_entries(0, tr))
