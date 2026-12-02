@@ -143,7 +143,8 @@ with patch('pathlib.Path.home', return_value=Path(sys.argv[1])):
     overview = bundle._overview
     assert overview._root_layout.indexOf(overview._signal_panel) >= 0
     assert overview._root_layout.indexOf(overview._component_panel) == overview._root_layout.count() - 1
-    assert set(overview._component_widgets) == {'converter', 'tx_array', 'rx_array'}
+    assert not overview._component_widgets
+    assert overview._component_panel.isHidden()
     assert bundle._maintenance._ota_status.text() == '空闲'
     assert bundle._maintenance._mount_controller is None
     assert not hasattr(bundle._maintenance, '_mount_preview')

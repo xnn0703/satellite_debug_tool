@@ -7,6 +7,10 @@ from enum import Enum
 from typing import Generic, Optional, TypeVar
 
 from satellite_debug_tool.core.protocol.frame_v2 import (
+    MonitorFanMetric,
+    MonitorFanStatus,
+    MonitorTemperatureId,
+    MonitorTemperatureSource,
     ReceiverSignalMetric,
     ReceiverSignalQuality,
     ServiceReceiverSignal,
@@ -201,6 +205,46 @@ class ComponentHealth:
 
 
 @dataclass(frozen=True)
+class MonitorTemperature:
+    key: str
+    source: MonitorTemperatureSource
+    health: ComponentHealth = field(default_factory=ComponentHealth)
+
+
+@dataclass(frozen=True)
+class MonitorFan:
+    index: int
+    metric: MonitorFanMetric
+    status: MonitorFanStatus
+    value: ProductValue[float]
+
+
+@dataclass(frozen=True)
+class DeviceMonitoring:
+    temperatures: tuple[MonitorTemperature, ...] = ()
+    fans: tuple[MonitorFan, ...] = ()
+    waiting: bool = False
+
+
+LEGACY_COMPONENT_KEYS = tuple(channel.key for channel in MonitorTemperatureId if channel.legacy)
+_LEGACY_THERMAL_PRODUCTS = {"afd01", "afd01a", "afd01b2", "afd01c", "afd01d"}
+
+
+def legacy_device_monitoring(
+    model: str,
+    components: tuple[ComponentHealth, ...] = (),
+) -> DeviceMonitoring:
+    """Project the registered AFD01 three-slot contract before any 0x36 declaration."""
+    product = model.casefold()
+    if product in _LEGACY_THERMAL_PRODUCTS or (product == "esa01" and components):
+        return DeviceMonitoring(temperatures=tuple(
+            MonitorTemperature(key, MonitorTemperatureSource.LEGACY, health)
+            for key, health in zip(LEGACY_COMPONENT_KEYS, components or (ComponentHealth(),) * 3)
+        ))
+    return DeviceMonitoring(waiting=product == "ufd45")
+
+
+@dataclass(frozen=True)
 class RfCapabilities:
     rx_frequency_min_mhz: ProductValue[float] = field(default_factory=ProductValue.unsupported)
     rx_frequency_max_mhz: ProductValue[float] = field(default_factory=ProductValue.unsupported)
@@ -310,11 +354,14 @@ class ProductSnapshot:
     navigation_sources: NavigationSourceInfo = field(default_factory=NavigationSourceInfo)
     external_ins: ExternalInsDiagnostics = field(default_factory=ExternalInsDiagnostics)
     source: str = "none"
+    device_monitoring: DeviceMonitoring = field(default_factory=DeviceMonitoring)
 
 
 def _map_product_values(value, transform):
     if isinstance(value, ProductValue):
         return transform(value)
+    if isinstance(value, tuple):
+        return tuple(_map_product_values(item, transform) for item in value)
     if is_dataclass(value):
         return replace(
             value,

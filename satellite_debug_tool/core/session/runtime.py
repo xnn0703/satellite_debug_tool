@@ -1593,6 +1593,7 @@ class EndpointSessionRuntime(QObject):
         now = time.monotonic() if now_monotonic is None else float(now_monotonic)
         if now - last <= self._presence_timeout_s:
             return
+        self.core.gnss_store.clear_fusion_sample()
         self._set_presence(RuntimePresencePhase.STALE)
         self._revoke_identity_authorization()
         self.core.product_store.invalidate_beam_polarization()

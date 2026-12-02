@@ -50,6 +50,10 @@ from .frame_v2 import (
     ModemPowerAction,
     ModemPowerPhase,
     ModemPowerResponse,
+    MonitorFanMetric,
+    MonitorFanStatus,
+    MonitorTemperatureId,
+    MonitorTemperatureSource,
     PROTOCOL_VERSION,
     RespCode,
     StateDefEntry,
@@ -77,6 +81,9 @@ from .frame_v2 import (
     ServiceComponentValue,
     ServiceControlOp,
     ServiceControlResponse,
+    ServiceDeviceMonitor,
+    ServiceMonitorFan,
+    ServiceMonitorTemperature,
     ServiceResultCode,
     ServiceFastState,
     ServiceReceiverSignal,
@@ -989,6 +996,76 @@ def decode_service_component_health(data: bytes) -> ServiceComponentHealth:
     return ServiceComponentHealth(schema, timestamp, *components)
 
 
+def decode_service_device_monitor(data: bytes) -> ServiceDeviceMonitor:
+    name = "SERVICE_DEVICE_MONITOR"
+    header = struct.Struct("<BIBB")
+    temperature = struct.Struct("<BBBIf")
+    fan = struct.Struct("<BBBBII")
+    if len(data) < header.size:
+        raise CodecError(f"{name} invalid length")
+    schema, timestamp, temperature_count, fan_count = header.unpack_from(data)
+    _require_service_schema(schema, name)
+    if temperature_count > len(MonitorTemperatureId) or fan_count > 2:
+        raise CodecError(f"{name} invalid channel count")
+    if len(data) != header.size + temperature_count * temperature.size + fan_count * fan.size:
+        raise CodecError(f"{name} invalid length")
+
+    offset = header.size
+    temperatures = []
+    for _ in range(temperature_count):
+        raw_channel, raw_source, valid, sample_ms, celsius = temperature.unpack_from(data, offset)
+        offset += temperature.size
+        try:
+            channel = MonitorTemperatureId(raw_channel)
+            source = MonitorTemperatureSource(raw_source)
+        except ValueError as exc:
+            raise CodecError(f"{name} invalid temperature channel or source") from exc
+        if channel.legacy != (source is MonitorTemperatureSource.LEGACY):
+            raise CodecError(f"{name} invalid legacy temperature channel")
+        if valid and (source is not MonitorTemperatureSource.SAMPLED or not math.isfinite(celsius)):
+            raise CodecError(f"{name} invalid temperature value")
+        _validate_monitor_sample(name, timestamp, valid, sample_ms, celsius)
+        temperatures.append(ServiceMonitorTemperature(channel, source, bool(valid), sample_ms, celsius))
+
+    fans = []
+    for _ in range(fan_count):
+        index, raw_metric, raw_status, valid, sample_ms, value = fan.unpack_from(data, offset)
+        offset += fan.size
+        try:
+            metric = MonitorFanMetric(raw_metric)
+            status = MonitorFanStatus(raw_status)
+        except ValueError as exc:
+            raise CodecError(f"{name} invalid fan metric or status") from exc
+        if index not in (1, 2):
+            raise CodecError(f"{name} invalid fan channel")
+        if metric is MonitorFanMetric.PWM:
+            if status not in (
+                MonitorFanStatus.PENDING, MonitorFanStatus.READY,
+                MonitorFanStatus.DEFAULT_OUTPUT, MonitorFanStatus.OUTPUT_ERROR,
+            ) or value > 10_000 or bool(valid) != (status is MonitorFanStatus.READY):
+                raise CodecError(f"{name} invalid PWM state")
+        elif (
+            status in (MonitorFanStatus.DEFAULT_OUTPUT, MonitorFanStatus.OUTPUT_ERROR)
+            or (status is MonitorFanStatus.READY and not valid)
+            or (valid and status in (MonitorFanStatus.PENDING, MonitorFanStatus.NO_FEEDBACK))
+        ):
+            raise CodecError(f"{name} invalid FG state")
+        _validate_monitor_sample(name, timestamp, valid, sample_ms, value)
+        fans.append(ServiceMonitorFan(index, metric, status, bool(valid), sample_ms, value))
+
+    if len({temp.channel for temp in temperatures}) != temperature_count or len({f.index for f in fans}) != fan_count:
+        raise CodecError(f"{name} duplicate channel")
+    return ServiceDeviceMonitor(schema, timestamp, tuple(temperatures), tuple(fans))
+
+
+def _validate_monitor_sample(name: str, timestamp: int, valid: int, sample_ms: int, value: float) -> None:
+    if valid == 1 and ((timestamp - sample_ms) & 0xFFFFFFFF) < 0x80000000:
+        return
+    if valid == 0 and sample_ms == 0 and value == 0:
+        return
+    raise CodecError(f"{name} invalid sample evidence")
+
+
 def decode_service_capabilities(data: bytes) -> ServiceCapabilities:
     fmt = "<BII4fBBB"
     if len(data) != struct.calcsize(fmt):
@@ -1854,6 +1931,7 @@ __all__ = [
     "decode_service_rx_beam_polarization",
     "decode_service_tx_beam_polarization",
     "decode_service_global_sweep",
+    "decode_service_device_monitor",
     "decode_orbit_report",
 ]
 

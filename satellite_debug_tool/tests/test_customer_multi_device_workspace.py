@@ -20,6 +20,7 @@ from satellite_debug_tool.ui.customer_workspace import CustomerWorkspace
 
 AFD_ENDPOINT = ("192.168.1.13", 4004)
 ESA_ENDPOINT = ("192.168.1.12", 4004)
+UFD_ENDPOINT = ("192.168.1.14", 4004)
 
 
 def _snapshot(
@@ -161,9 +162,10 @@ def _make_workspace(directory, settings, *, modem_controllers=None):
 class _ModemControllerDouble(QObject):
     changed = Signal()
 
-    def __init__(self, endpoint, status=ModemPowerStatus.READY) -> None:
+    def __init__(self, endpoint, status=ModemPowerStatus.READY, *, authorized=True) -> None:
         super().__init__()
         self.status = status
+        self.authorized = authorized
         self.scope = SimpleNamespace(
             device=SimpleNamespace(
                 endpoint=endpoint,
@@ -182,8 +184,9 @@ class _ModemControllerDouble(QObject):
         self.requests.append((action, scope))
         return True
 
-    def set_status(self, status) -> None:
+    def set_status(self, status, *, authorized=True) -> None:
         self.status = status
+        self.authorized = authorized
         self.changed.emit()
 
 
@@ -193,31 +196,50 @@ def test_modem_controls_are_in_sidebar_and_follow_selected_endpoint(
 ) -> None:
     settings = Settings(config_directory=tmp_path, edition=edition)
     directory = _DirectoryDouble(
-        [_snapshot(AFD_ENDPOINT), _snapshot(ESA_ENDPOINT)], AFD_ENDPOINT
+        [_snapshot(AFD_ENDPOINT), _snapshot(UFD_ENDPOINT)]
     )
-    afd = _ModemControllerDouble(AFD_ENDPOINT)
-    esa = _ModemControllerDouble(ESA_ENDPOINT, ModemPowerStatus.UNSUPPORTED)
+    afd = _ModemControllerDouble(
+        AFD_ENDPOINT, ModemPowerStatus.CAPABILITY_PENDING, authorized=False
+    )
+    ufd = _ModemControllerDouble(
+        UFD_ENDPOINT, ModemPowerStatus.UNSUPPORTED, authorized=False
+    )
     workspace, _, _ = _make_workspace(
-        directory, settings, modem_controllers={AFD_ENDPOINT: afd, ESA_ENDPOINT: esa}
+        directory, settings, modem_controllers={AFD_ENDPOINT: afd, UFD_ENDPOINT: ufd}
     )
     try:
         workspace.activate_view()
         sidebar = workspace._sidebar.layout()
+        buttons = (
+            workspace._modem_reset_button, workspace._modem_on_button, workspace._modem_off_button
+        )
+        controls = (*buttons, workspace._modem_status_label)
         next_button = workspace._fixture_button if edition is Edition.OPS else workspace._tcp_shell_button
         assert sidebar.indexOf(workspace._modem_reset_button) + 1 == sidebar.indexOf(workspace._modem_on_button)
         assert sidebar.indexOf(workspace._modem_on_button) + 1 == sidebar.indexOf(workspace._modem_off_button)
         assert sidebar.indexOf(workspace._modem_off_button) + 1 == sidebar.indexOf(next_button)
-        assert workspace._modem_on_button.isEnabled()
+        assert all(control.isHidden() for control in controls)
+
+        directory.commit_active(AFD_ENDPOINT)
+        assert all(control.isHidden() for control in controls)
+        afd.set_status(ModemPowerStatus.READY)
+        assert all(not control.isHidden() for control in controls)
+        assert all(button.isEnabled() for button in buttons)
         workspace._modem_on_button.click()
         assert afd.requests == [(ModemPowerAction.POWER_ON, afd.scope)]
         afd.set_status(ModemPowerStatus.RESET_LOW)
-        assert not workspace._modem_on_button.isEnabled()
+        assert all(not control.isHidden() for control in controls)
+        assert all(not button.isEnabled() for button in buttons)
         assert workspace._modem_status_label.text() == tr("Firmware reports PD6 low. Waiting for PD6 high.")
-        directory.commit_active(ESA_ENDPOINT)
+        directory.commit_active(UFD_ENDPOINT)
         afd.set_status(ModemPowerStatus.READY)
-        assert not workspace._modem_reset_button.isEnabled()
-        assert workspace._modem_status_label.text() == tr("Modem control is unavailable on this device.")
-        assert esa.requests == []
+        assert all(control.isHidden() for control in controls)
+        assert all(not button.isEnabled() for button in buttons)
+        assert ufd.requests == []
+        directory.commit_active(AFD_ENDPOINT)
+        assert all(not control.isHidden() for control in controls)
+        afd.set_status(ModemPowerStatus.OFFLINE, authorized=False)
+        assert all(control.isHidden() for control in controls)
     finally:
         _dispose(workspace, qapplication_session)
 

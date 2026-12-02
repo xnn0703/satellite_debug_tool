@@ -81,10 +81,14 @@ def run_application(edition, window_factory, *, started=None):
         if overview is None:
             raise RuntimeError("overview page is required")
         for panel in (overview._signal_panel, overview._component_panel):
-            if overview._root_layout.indexOf(panel) < 0 or not panel.isVisibleTo(window):
-                raise RuntimeError("overview requires visible SNR and component panels")
-            if not overview.rect().contains(panel.geometry()):
+            if overview._root_layout.indexOf(panel) < 0:
+                raise RuntimeError("overview requires SNR and component panels")
+            if panel.isVisibleTo(window) and not overview.rect().contains(panel.geometry()):
                 raise RuntimeError("overview panel exceeds the page bounds")
+        if not overview._signal_panel.isVisibleTo(window):
+            raise RuntimeError("overview requires a visible SNR panel")
+        if overview._component_panel.isVisibleTo(window) != bool(overview._component_widgets):
+            raise RuntimeError("overview component panel visibility must follow its cards")
         if getattr(overview, "_attitude", None) is not None:
             if not overview._attitude.try_load_device_model("afd01"):
                 raise RuntimeError("bundled model could not be loaded")

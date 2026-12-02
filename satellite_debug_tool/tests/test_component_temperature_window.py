@@ -13,8 +13,13 @@ from satellite_debug_tool.core.product import (
     ProductServiceStore,
 )
 from satellite_debug_tool.core.protocol import (
+    MonitorTemperatureId,
+    MonitorTemperatureSource,
     ServiceComponentHealth,
     ServiceComponentValue,
+    ServiceDeviceMonitor,
+    ServiceIdentity,
+    ServiceMonitorTemperature,
 )
 from satellite_debug_tool.tests.test_customer_overview_view import (
     _LiveDouble,
@@ -128,6 +133,8 @@ def test_customer_overview_opens_three_reusable_native_windows_from_store_only(
     qapplication_session,
 ) -> None:
     live = _LiveDouble()
+    identity = ServiceIdentity(1, 0, 0x17, "AFD01", "HISTORY-TEST", "0.0.130", "", 2)
+    live.products.feed(identity)
     live.products.feed(
         _health(
             1000,
@@ -221,6 +228,7 @@ def test_customer_overview_opens_three_reusable_native_windows_from_store_only(
             assert times is None or not times.size
             assert values is None or not values.size
 
+        live.products.feed(identity)
         live.products.feed(
             _health(
                 100,
@@ -236,6 +244,42 @@ def test_customer_overview_opens_three_reusable_native_windows_from_store_only(
 
         view.set_theme("light")
         assert all(window._theme == "light" for window in view._temperature_windows.values())
+    finally:
+        for window in view._temperature_windows.values():
+            window.close()
+        view.close()
+
+
+def test_ufd45_converter_card_opens_two_independent_native_temperature_windows(qapplication_session):
+    live = _LiveDouble()
+    live.products.feed(ServiceIdentity(1, 1000, 0x17, "UFD45", "UFD-TEST", "0.0.33", "", 11))
+    live.products.feed(ServiceDeviceMonitor(1, 3000, (
+        ServiceMonitorTemperature(MonitorTemperatureId.ACU, MonitorTemperatureSource.SOURCE_PENDING, False, 0, 0.0),
+        ServiceMonitorTemperature(MonitorTemperatureId.LNB, MonitorTemperatureSource.SAMPLED, True, 1700, -12.0),
+        ServiceMonitorTemperature(MonitorTemperatureId.BUC, MonitorTemperatureSource.SAMPLED, True, 2900, 0.0),
+    ), ()))
+    view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=False, enable_external_power=False)
+    view.resize(880, 640)
+    view.show()
+    qapplication_session.processEvents()
+    try:
+        lnb_anchor = view._component_widgets["lnb"]
+        buc_anchor = view._component_widgets["buc"]
+        assert lnb_anchor.parentWidget() is buc_anchor.parentWidget()
+        assert lnb_anchor.isVisibleTo(view) and buc_anchor.isVisibleTo(view)
+        QTest.mouseClick(lnb_anchor, Qt.MouseButton.LeftButton)
+        QTest.keyClick(buc_anchor, Qt.Key.Key_Space)
+        qapplication_session.processEvents()
+        assert set(view._temperature_windows) == {"lnb", "buc"}
+
+        for channel, expected_time, expected_temperature in (("lnb", 1.7, -12.0), ("buc", 2.9, 0.0)):
+            window = view._temperature_windows[channel]
+            assert window.isWindow() and window.isVisible()
+            assert channel.upper() in window.windowTitle()
+            assert f"{expected_temperature:.1f} °C" in window._current.text()
+            times, values = window._curve.getData()
+            assert times.tolist() == pytest.approx([expected_time])
+            assert values.tolist() == pytest.approx([expected_temperature])
     finally:
         for window in view._temperature_windows.values():
             window.close()

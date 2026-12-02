@@ -1,4 +1,4 @@
-"""GNSS 天空图与逐信号 C/N₀ 共享 store。"""
+"""GNSS 卫星、信号与融合测量的共享状态。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Signal, Slot
 
 from satellite_debug_tool.core.protocol import (
     GnssCnrObservation,
@@ -16,6 +16,7 @@ from satellite_debug_tool.core.protocol import (
     GnssSignalRecord,
     GnssSignalReport,
     GnssSkyReport,
+    InsTraceRecord,
 )
 
 
@@ -199,11 +200,18 @@ class _PendingRecords:
     started_at: float = 0.0
 
 
+@dataclass(frozen=True)
+class GnssFusionSample:
+    record: InsTraceRecord
+    received_monotonic: float
+
+
 class GnssStore(QObject):
-    """Live/Playback 共用、按接收机来源隔离的 GNSS 状态。"""
+    """按接收机来源保存卫星明细，按当前会话保存融合测量。"""
 
     changed = Signal()
     cleared = Signal()
+    fusion_sample_changed = Signal(object)
 
     def __init__(self, *, keep_history: bool = False, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
@@ -220,6 +228,23 @@ class GnssStore(QObject):
         self._history: List[GnssSnapshot] = []
         self._sky_last_update_wallclock: Optional[float] = None
         self._signal_last_update_wallclock: Optional[float] = None
+        self._fusion_sample: Optional[GnssFusionSample] = None
+
+    @property
+    def fusion_sample(self) -> Optional[GnssFusionSample]:
+        return self._fusion_sample
+
+    def update_fusion_sample(self, record: InsTraceRecord, received_monotonic: float) -> None:
+        """保存当前会话最新的 GNSS 测量帧。"""
+        if record.kind == 2:
+            self._fusion_sample = GnssFusionSample(record, received_monotonic)
+            self.fusion_sample_changed.emit(self._fusion_sample)
+
+    @Slot()
+    def clear_fusion_sample(self) -> None:
+        if self._fusion_sample is not None:
+            self._fusion_sample = None
+            self.fusion_sample_changed.emit(None)
 
     @property
     def source(self) -> int:
@@ -454,5 +479,6 @@ class GnssStore(QObject):
         self._reset_current(keep_history=False)
         self._source = GNSS_SOURCE_UNKNOWN
         self._source_initialized = False
+        self.clear_fusion_sample()
         self.cleared.emit()
         self.changed.emit()

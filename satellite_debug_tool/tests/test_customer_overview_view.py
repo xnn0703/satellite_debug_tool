@@ -1,12 +1,13 @@
-"""AFD01 customer overview rendering tests."""
+"""Customer overview rendering tests."""
 
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from satellite_debug_tool.core.data import DataStore, GnssStore, OrbitStore, StateStore
+from satellite_debug_tool.core.data.gnss_store import GnssFusionSample
 from satellite_debug_tool.core.external_power_monitor import (
     ExternalPowerSample,
     ExternalPowerStore,
@@ -23,17 +24,30 @@ from satellite_debug_tool.core.protocol import (
     ChannelDefEntry,
     ChannelSample,
     DataReport,
+    GnssSkyReport,
+    GnssSkySatellite,
     MetaInfo,
+    MonitorFanMetric,
+    MonitorFanStatus,
+    MonitorTemperatureId,
+    MonitorTemperatureSource,
     OrbitOperation,
     OrbitSkyReport,
     OrbitSkySample,
     OrbitStatus,
+    ProfileSemanticCapabilityEntry,
+    ProfileSemanticsReport,
+    SERVICE_CAPABILITY_MANUAL_GEO,
+    SERVICE_FEATURE_MANUAL_GEO,
     ServiceIdentity,
     ServiceComponentHealth,
     ServiceComponentValue,
     ServiceCapabilities,
+    ServiceDeviceMonitor,
     ServiceLinkDetail,
     ServiceFastState,
+    ServiceMonitorFan,
+    ServiceMonitorTemperature,
     ServiceRfLockStatus,
     ServiceRxBeamPolarization,
     ServiceSlowState,
@@ -49,7 +63,7 @@ from satellite_debug_tool.ui.customer_overview_view import (
     format_polarization,
     pll_lock_summary,
 )
-from satellite_debug_tool.i18n import tr
+from satellite_debug_tool.i18n import LANGUAGE_EN_US, LANGUAGE_ZH_CN, get_translation_manager, tr
 
 
 class _LiveDouble(QObject):
@@ -85,6 +99,9 @@ class _LiveDouble(QObject):
 
     def gnss_store(self):
         return self.gnss
+
+    def gnss_fusion_sample(self) -> GnssFusionSample | None:
+        return self.gnss.fusion_sample if self.is_device_online() else None
 
     def product_store(self):
         return self.products
@@ -164,6 +181,45 @@ def _channel(cid: int, name: str):
     return ChannelDefEntry(cid, 1, 0, 0, name, "", -1000.0, 1000.0)
 
 
+def test_gnss_sky_entry_follows_current_device_report_support(app):
+    live = _LiveDouble()
+    live.profiles.apply_meta(MetaInfo(2, "0.0.33", "ufd45", "UFD45-1"))
+    view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=False)
+    try:
+        view.refresh()
+        assert view._gnss_btn.isHidden()
+        assert view._gnss_data_btn.isHidden()
+
+        live.profiles.apply_meta(MetaInfo(2, "0.0.131", "afd01d", "AFD01D-1"))
+        view.refresh()
+        assert view._gnss_btn.isHidden()
+
+        live.profiles.apply_profile_semantics("afd01d", ProfileSemanticsReport(
+            table_ver=1,
+            capabilities=[ProfileSemanticCapabilityEntry("gnss_sky_report", True)],
+        ))
+        view.refresh()
+        assert not view._gnss_btn.isHidden()
+        assert not view._gnss_btn.isEnabled()
+
+        live.profiles.apply_profile_semantics("afd01d", ProfileSemanticsReport(table_ver=2))
+        live.gnss.update_sky(GnssSkyReport(
+            version=1, timestamp=100, talker="GP", total_visible=1, flags=0,
+            satellites=[GnssSkySatellite(11, 40, 83, 38, 7)],
+        ))
+        view.refresh()
+        assert not view._gnss_btn.isHidden()
+        assert view._gnss_btn.isEnabled()
+
+        live.gnss.clear()
+        live.profiles.apply_meta(MetaInfo(2, "0.0.33", "ufd45", "UFD45-1"))
+        view.refresh()
+        assert view._gnss_btn.isHidden()
+        assert view._gnss_data_btn.isHidden()
+    finally:
+        view.close()
+
+
 def test_pending_telemetry_uses_neutral_status_color(app):
     """待确认表示尚无遥测证据，告警由有效异常或明确的回读缺失触发。"""
     live = _LiveDouble()
@@ -214,12 +270,12 @@ def test_customer_overview_renders_afd01_values_and_empty_components(app, monkey
     assert view._component_details["converter"].text() == (
         f"— · — · — · {tr('Not supported')}"
     )
-    assert tuple(view._component_widgets) == (
+    assert set(view._component_widgets) == {
         "converter",
         "tx_array",
         "rx_array",
         "external_power",
-    )
+    }
 
 
 def test_customer_overview_renders_shared_external_power_and_uses_presenter(app) -> None:
@@ -514,7 +570,7 @@ def test_ufd45_overview_shows_tx_polarization_and_rx_waiting_independently(app) 
         assert tx.value.text() == expected
 
 
-def test_ufd45_overview_uses_product_heading_while_navigation_is_aligning(app) -> None:
+def test_ufd45_overview_renders_navigation_independently_of_product_heading(app) -> None:
     class _AttitudeDouble:
         def update_attitude(self, roll, pitch, yaw, *_channels, **_kwargs):
             self.pose = (roll, pitch, yaw)
@@ -531,7 +587,12 @@ def test_ufd45_overview_uses_product_heading_while_navigation_is_aligning(app) -
         ServiceFastState(1, 101, 0x1C8, 0, 3, True, 2, 2, False, -0.5, -2.0, 156.25, 0.0, 0.0, 0.0),
         received_monotonic=101.0,
     )
-    view._refresh_model(live.products.snapshot(now_monotonic=101.0))
+    snapshot = live.products.snapshot(now_monotonic=101.0)
+    view._refresh_status(snapshot)
+    view._refresh_model(snapshot)
+    navigation = view._status_values["navigation"]
+    assert navigation.text() == f"{tr('Navigation')}: {tr('Aligning')}"
+    assert navigation.property("status") == "warn"
     assert attitude.pose == (-0.5, -2.0, 156.25)
 
     live.products.feed(
@@ -547,6 +608,22 @@ def test_ufd45_overview_uses_product_heading_while_navigation_is_aligning(app) -
     )
     view._refresh_model(live.products.snapshot(now_monotonic=103.0))
     assert attitude.pose == (-0.5, -2.0, None)
+
+    for timestamp, state, label, style in ((104, 3, "Ready", "ok"), (105, 0, "Unavailable", "warn")):
+        assert live.products.feed(
+            ServiceFastState(1, timestamp, 0x1C8, 0, 3, True, state, 2, False, -0.5, -2.0, 156.25, 0.0, 0.0, 0.0),
+            received_monotonic=float(timestamp),
+        )
+        snapshot = live.products.snapshot(now_monotonic=float(timestamp))
+        view._refresh_status(snapshot)
+        view._refresh_model(snapshot)
+        assert navigation.text() == f"{tr('Navigation')}: {tr(label)}"
+        assert navigation.property("status") == style
+        assert attitude.pose == (-0.5, -2.0, 156.25)
+
+    view._refresh_status(live.products.snapshot(now_monotonic=106.1))
+    stale_navigation = tr("{value} (stale)", value=tr("Unavailable"))
+    assert navigation.text() == f"{tr('Navigation')}: {stale_navigation}"
 
 
 def test_pll_lock_summary_preserves_each_path_and_availability() -> None:
@@ -595,6 +672,63 @@ def test_customer_overview_shows_compact_pll_lock_summary(app) -> None:
     )
 
 
+def test_ufd45_overview_distinguishes_pending_tx_from_buc_readback(app) -> None:
+    live = _LiveDouble()
+    live.products.feed(ServiceIdentity(1, 100, 0x17, "UFD45", "UFD45-0001", "0.0.30", "", 11))
+    view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=False)
+
+    def refresh(now):
+        snapshot = live.products.snapshot(now_monotonic=now)
+        view._refresh_data_and_beam(snapshot)
+        view._refresh_status(snapshot)
+
+    refresh(100.0)
+    assert view._data_values["tx_rf"].property("availability") == Availability.UNSUPPORTED.value
+    assert view._data_values["tx_lo"].property("availability") == Availability.UNSUPPORTED.value
+
+    live.products.feed(ServiceCapabilities(
+        1, 101, SERVICE_CAPABILITY_MANUAL_GEO,
+        0.0, 0.0, 0.0, 0.0, polarization_mask=0,
+        feature_flags=SERVICE_FEATURE_MANUAL_GEO, capture_profile_mask=0,
+    ), received_monotonic=101.0)
+    refresh(101.0)
+    assert view._data_values["tx_rf"].text() == f"{tr('TX RF')}: {tr('Pending')}"
+    assert view._data_values["tx_lo"].text() == f"{tr('TX LO')}: {tr('Pending')}"
+    assert view._status_values["tx"].text() == f"{tr('TX')}: {tr('Pending')}"
+    assert view._pll_lock_summary.property("availability") == Availability.UNSUPPORTED.value
+
+    live.products.feed(ServiceRfLockStatus(1, 102, 0, 0), received_monotonic=102.0)
+    refresh(102.0)
+    assert view._pll_lock_summary.property("availability") == Availability.PENDING.value
+
+    # A fresh BUC readback supports RF and LO while the BUC remains off and unlocked.
+    live.products.feed(ServiceSlowState(
+        1, 103, (1 << 4) | (1 << 7),
+        0.0, 0.0, 0.0, 0.0, 14125.0, 0, 0, False,
+    ), received_monotonic=103.0)
+    live.products.feed(ServiceLinkDetail(
+        1, 103, 1 << 2, False, 0.0, 13050.0, 1, 0.0, 0, "",
+    ), received_monotonic=103.0)
+    live.products.feed(ServiceRfLockStatus(1, 103, 0x02, 0), received_monotonic=103.0)
+    refresh(103.0)
+    assert view._data_values["tx_rf"].text() == f"{tr('TX RF')}: 14125.00 MHz"
+    assert view._data_values["tx_lo"].text() == f"{tr('TX LO')}: 13050.00 MHz"
+    assert view._status_values["tx"].text() == f"{tr('TX')}: {tr('Off')}"
+    assert view._pll_lock_summary.text().endswith("CLK — · TX × · RX —")
+    assert view._pll_lock_summary.property("status") == "warn"
+
+    live.products.feed(ServiceRfLockStatus(1, 104, 0x02, 0x02), received_monotonic=104.0)
+    refresh(104.0)
+    assert view._pll_lock_summary.text().endswith("CLK — · TX ✓ · RX —")
+
+    live.products.feed(ServiceSlowState(
+        1, 105, 1 << 7, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, False,
+    ), received_monotonic=105.0)
+    refresh(105.0)
+    assert view._data_values["tx_rf"].text() == f"{tr('TX RF')}: {tr('Pending')}"
+    assert "13050.00 MHz" in view._data_values["tx_lo"].text()
+
+
 def test_polarization_formatter_preserves_future_linear_angle() -> None:
     assert "27.2°" in format_polarization(None, linear_angle_deg=27.25)
     same = combined_polarization(ProductValue.valid(2), ProductValue.valid(2))
@@ -620,6 +754,7 @@ def test_customer_overview_splits_compact_state_and_runtime_data(app) -> None:
 
 def test_customer_overview_keeps_tx_state_separate_from_array_health(app) -> None:
     live = _LiveDouble()
+    live.products.feed(ServiceIdentity(1, 100, 0x17, "AFD01", "TX-TEST", "0.0.130", "", 2))
     live.products.feed(
         ServiceFastState(
             1, 100, 1 << 5, 0, 0, False, 0, 0, True,
@@ -870,17 +1005,17 @@ def test_customer_overview_density_controls_bottom_band_height(app) -> None:
     view._apply_density("regular")
     assert view._signal_panel.height() == 240
     assert view._snr_plot.minimumHeight() == 180
-    assert view._component_panel.height() == 60
+    assert view._component_panel.minimumHeight() == 60
 
     view._apply_density("compact")
     assert view._signal_panel.height() == 175
     assert view._snr_plot.minimumHeight() == 126
-    assert view._component_panel.height() == 52
+    assert view._component_panel.minimumHeight() == 52
 
     view._apply_density("dense")
     assert view._signal_panel.height() == 122
     assert view._snr_plot.minimumHeight() == 86
-    assert view._component_panel.height() == 44
+    assert view._component_panel.minimumHeight() == 44
     last = view._status_values["modem"]
     index = view._status_grid.indexOf(last)
     assert view._status_grid.getItemPosition(index) == (1, 3, 1, 1)
@@ -983,13 +1118,13 @@ def test_overview_common_panels_are_visible_with_optional_power(
         for panel in (view._signal_panel, view._component_panel):
             assert view._root_layout.indexOf(panel) >= 0
             assert panel.parentWidget() is view
-            assert panel.isVisibleTo(view)
-            assert view.rect().contains(panel.geometry())
+        assert view._signal_panel.isVisibleTo(view)
+        assert view.rect().contains(view._signal_panel.geometry())
+        assert view._component_panel.isVisibleTo(view) == enable_external_power
         assert view._root_layout.indexOf(view._component_panel) == view._root_layout.count() - 1
         assert view._snr_plot.isVisibleTo(view)
-        assert set(view._component_widgets) == {
-            "converter", "tx_array", "rx_array",
-        } | ({"external_power"} if enable_external_power else set())
+        power_keys = {"external_power"} if enable_external_power else set()
+        assert set(view._component_widgets) == power_keys
 
         live.products.feed(ServiceIdentity(1, 1000, 0x17, "AFD01", "SNR-TEST", "0.0.130", "", 2))
         live.products.feed(ServiceFastState(
@@ -997,6 +1132,8 @@ def test_overview_common_panels_are_visible_with_optional_power(
             0.0, 0.0, 0.0, 0.0, 0.0, 18.5,
         ))
         view.refresh()
+        assert view._component_panel.isVisibleTo(view)
+        assert set(view._component_widgets) == {"converter", "tx_array", "rx_array"} | power_keys
         times, values = view._snr_curve.getData()
         assert times.tolist() == pytest.approx([1.0])
         assert values.tolist() == pytest.approx([18.5])
@@ -1004,6 +1141,139 @@ def test_overview_common_panels_are_visible_with_optional_power(
         view.close()
         view.deleteLater()
         app.processEvents()
+
+
+@pytest.mark.parametrize("enable_external_power", [False, True])
+def test_overview_uses_ufd45_monitoring_cards_and_independent_fan_readouts(
+    app, monkeypatch, enable_external_power,
+) -> None:
+    monkeypatch.setattr("satellite_debug_tool.core.product.service_store.time.monotonic", lambda: 10.0)
+    live = _LiveDouble()
+    live.products.feed(ServiceIdentity(1, 1000, 0x17, "UFD45", "UFD-TEST", "0.0.33", "", 11))
+    view = CustomerOverviewView(
+        live, _SettingsDouble(), enable_3d=False,
+        enable_external_power=enable_external_power,
+    )
+    view.resize(1100, 760)
+    view.show()
+    manager = get_translation_manager()
+    original_language = manager.preference
+    try:
+        power_keys = {"external_power"} if enable_external_power else set()
+        assert set(view._component_widgets) == {"waiting"} | power_keys
+        assert view._component_details["waiting"].text() == tr("Waiting for monitoring data")
+
+        temperatures = (
+            ServiceMonitorTemperature(MonitorTemperatureId.ACU, MonitorTemperatureSource.SOURCE_PENDING, False, 0, 0.0),
+            ServiceMonitorTemperature(MonitorTemperatureId.LNB, MonitorTemperatureSource.SAMPLED, True, 1900, -3.5),
+            ServiceMonitorTemperature(MonitorTemperatureId.BUC, MonitorTemperatureSource.SAMPLED, False, 0, 0.0),
+            ServiceMonitorTemperature(MonitorTemperatureId.ARRAY, MonitorTemperatureSource.PROTOCOL_PENDING, False, 0, 0.0),
+        )
+        live.products.feed(ServiceDeviceMonitor(1, 2000, temperatures, (
+            ServiceMonitorFan(1, MonitorFanMetric.PWM, MonitorFanStatus.DEFAULT_OUTPUT, False, 0, 0),
+            ServiceMonitorFan(2, MonitorFanMetric.PWM, MonitorFanStatus.OUTPUT_ERROR, False, 0, 0),
+        )))
+        view.refresh()
+        app.processEvents()
+
+        assert set(view._component_widgets) == {"acu", "lnb", "buc", "array", "fan_1", "fan_2"} | power_keys
+        assert view._component_widgets["lnb"].parentWidget() is view._component_widgets["buc"].parentWidget()
+        assert view._component_details["acu"].text() == tr("Temperature source pending")
+        assert view._component_details["array"].text() == tr("Protocol support pending")
+        assert view._component_details["lnb"].text() == "LNB · -3.5 °C"
+        assert view._component_details["buc"].text() == f"BUC · {tr('Pending')}"
+        assert view._component_details["fan_1"].text() == tr("Default output")
+        assert view._component_details["fan_2"].text() == tr("Output error")
+
+        live.products.feed(ServiceDeviceMonitor(1, 2100, temperatures, (
+            ServiceMonitorFan(1, MonitorFanMetric.PWM, MonitorFanStatus.READY, True, 2100, 0),
+            ServiceMonitorFan(2, MonitorFanMetric.PWM, MonitorFanStatus.READY, True, 2100, 10000),
+        )))
+        view.refresh()
+        assert view._component_names["fan_1"].text() == f"{tr('Fan {index}', index=1)} · PWM"
+        assert view._component_names["fan_2"].text() == f"{tr('Fan {index}', index=2)} · PWM"
+        assert view._component_details["fan_1"].text() == "0%"
+        assert view._component_details["fan_2"].text() == "100%"
+
+        with monkeypatch.context() as locale_env:
+            locale_env.delenv("SATELLITE_DEBUG_LOCALE", raising=False)
+            for language in (LANGUAGE_EN_US, LANGUAGE_ZH_CN):
+                manager.set_preference(language)
+                array_pending = "协议待支持" if language == LANGUAGE_ZH_CN else "Protocol support pending"
+                assert view._component_details["array"].text() == array_pending
+                for width, height, density in ((1280, 920, "regular"), (1100, 740, "compact"), (790, 620, "dense")):
+                    view.resize(width, height)
+                    app.processEvents()
+                    assert view._density == density
+                    assert view.rect().contains(view._component_panel.geometry())
+                    if density == "dense":
+                        assert view._component_columns < len(view._component_cards)
+                    for label in view._component_details.values():
+                        assert label.isVisibleTo(view)
+                        assert label.height() >= label.heightForWidth(label.width())
+                assert view._component_details["lnb"].text().endswith("-3.5 °C")
+                assert view._component_details["fan_2"].text() == "100%"
+
+        lnb_anchor = view._component_widgets["lnb"]
+        converter_card = lnb_anchor.parentWidget()
+        live.products.clear()
+        view.refresh()
+        assert set(view._component_widgets) == power_keys
+        QCoreApplication.sendPostedEvents(converter_card, QEvent.Type.DeferredDelete)
+        assert lnb_anchor.isHidden()
+
+        live.products.feed(ServiceIdentity(1, 10, 0x17, "UFD45", "UFD-TEST", "0.0.33", "", 11))
+        live.products.feed(ServiceDeviceMonitor(1, 50, (
+            ServiceMonitorTemperature(MonitorTemperatureId.LNB, MonitorTemperatureSource.SAMPLED, True, 50, 2.0),
+        ), ()))
+        view.refresh()
+        assert view._component_widgets["lnb"] is lnb_anchor
+        assert view._component_details["lnb"].text() == "LNB · 2.0 °C"
+    finally:
+        manager.set_preference(original_language)
+        view.close()
+
+
+@pytest.mark.parametrize(("model", "metric", "value", "readout", "second_fan"), [
+    ("AFD01A", MonitorFanMetric.PWM, 4375, "43.75%", False),
+    ("AFD01B2", MonitorFanMetric.RPM, 1250, "1250 RPM", True),
+    ("AFD01C", MonitorFanMetric.RPM, 1250, "1250 RPM", False),
+    ("AFD01D", MonitorFanMetric.RPM, 1250, "1250 RPM", False),
+])
+def test_overview_retains_legacy_afd_temperatures_and_displays_each_fan(
+    app, monkeypatch, model, metric, value, readout, second_fan,
+) -> None:
+    now = [10.0]
+    monkeypatch.setattr("satellite_debug_tool.core.product.service_store.time.monotonic", lambda: now[0])
+    live = _LiveDouble()
+    live.products.feed(ServiceIdentity(1, 1000, 0x17, model, "FAN-TEST", "0.0.131", "", 8))
+    view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=False)
+    try:
+        legacy = {"converter", "tx_array", "rx_array", "external_power"}
+        assert set(view._component_widgets) == legacy
+        temperatures = tuple(ServiceMonitorTemperature(
+            channel, MonitorTemperatureSource.LEGACY, False, 0, 0.0,
+        ) for channel in (MonitorTemperatureId.CONVERTER, MonitorTemperatureId.TX_ARRAY, MonitorTemperatureId.RX_ARRAY))
+        fans = [ServiceMonitorFan(1, metric, MonitorFanStatus.READY, True, 1900, value)]
+        if second_fan:
+            fans.append(ServiceMonitorFan(2, metric, MonitorFanStatus.NO_FEEDBACK, False, 0, 0))
+        live.products.feed(ServiceDeviceMonitor(1, 2000, temperatures, tuple(fans)))
+        view.refresh()
+
+        expected = legacy | ({"fan_1", "fan_2"} if second_fan else {"fan_1"})
+        assert set(view._component_widgets) == expected
+        metric_name = "FG" if metric is MonitorFanMetric.RPM else "PWM"
+        assert view._component_names["fan_1"].text() == f"{tr('Fan {index}', index=1)} · {metric_name}"
+        assert view._component_details["fan_1"].text() == readout
+        if second_fan:
+            assert view._component_details["fan_2"].text() == tr("No tachometer feedback")
+        anchor = view._component_widgets["fan_1"]
+        now[0] += 4.0
+        view.refresh()
+        assert view._component_widgets["fan_1"] is anchor
+        assert view._component_details["fan_1"].text() == tr("{value} (stale)", value=readout)
+    finally:
+        view.close()
 
 
 def test_ufd45_signal_switches_quantity_and_invalid_states_clear_value(app):

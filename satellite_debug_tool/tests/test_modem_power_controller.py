@@ -88,12 +88,18 @@ def modem(tmp_path, monkeypatch, qapplication_session):
 def test_modem_sends_one_debug_control_and_requires_the_matching_result(modem) -> None:
     controller, binding, _, feed, commands = modem
     assert controller.status is ModemPowerStatus.OFFLINE
+    assert not controller.authorized
     feed(_meta())
     assert controller.status is ModemPowerStatus.CAPABILITY_PENDING
+    assert not controller.authorized
+    feed(build_frame(CmdType.PROFILE_SEMANTICS, bytes([1, 0, 0, 0])))
+    assert not controller.authorized
     feed(_capability(False))
     assert controller.status is ModemPowerStatus.UNSUPPORTED
+    assert not controller.authorized
     feed(_capability(True))
     assert controller.status is ModemPowerStatus.READY
+    assert controller.authorized
 
     for action, level, expected in (
         (ModemPowerAction.RESET, "1", ModemPowerStatus.RESET_COMPLETE),
@@ -109,6 +115,7 @@ def test_modem_sends_one_debug_control_and_requires_the_matching_result(modem) -
         endpoint, wire_action, request = commands()[-1]
         assert (endpoint, wire_action) == (_ENDPOINT, action.value)
         assert controller.capture_scope() is None
+        assert controller.authorized
         assert binding.runtime.operation_gate.state is RuntimeOperationGateState.MUTATING
 
         feed(_ack(request ^ 0xFFFFFFFF, action, "DONE", level))
@@ -120,6 +127,7 @@ def test_modem_sends_one_debug_control_and_requires_the_matching_result(modem) -
             assert binding.runtime.operation_gate.state is RuntimeOperationGateState.MUTATING
         feed(_ack(request, action, "DONE", level))
         assert controller.status is expected
+        assert controller.authorized
         assert binding.runtime.operation_gate.state is RuntimeOperationGateState.IDLE
         feed(_ack(request, ModemPowerAction.RESET, "LOW", "0"))
         assert controller.status is expected
@@ -135,16 +143,20 @@ def test_stale_session_requires_new_metadata_and_live_capability(modem) -> None:
     runtime = binding.runtime
     runtime.refresh_presence(now_monotonic=time.monotonic() + 100.0)
     assert controller.status is ModemPowerStatus.RESULT_UNKNOWN
+    assert not controller.authorized
     assert runtime.operation_gate.state is RuntimeOperationGateState.IDLE
 
     feed(_ack(request, ModemPowerAction.RESET, "DONE", "1"))
     feed(_capability(True))
     assert controller.capture_scope() is None
+    assert not controller.authorized
     feed(_meta())
     assert controller.capture_scope() is None
+    assert not controller.authorized
     feed(_capability(True))
     live_scope = controller.capture_scope()
     assert live_scope is not None and live_scope != scope
+    assert controller.authorized
     assert not controller.request(ModemPowerAction.RESET, scope)
     assert len(commands()) == 1
 
@@ -160,6 +172,7 @@ def test_firmware_identity_and_other_transactions_block_modem_send(modem) -> Non
     owner = object()
     assert gateway.try_acquire_operation(owner, purpose="ota-test")
     assert controller.status is ModemPowerStatus.BUSY
+    assert controller.authorized
     assert not controller.request(ModemPowerAction.POWER_OFF, scope)
     assert commands() == []
     assert gateway.release_operation(owner)
@@ -168,13 +181,57 @@ def test_firmware_identity_and_other_transactions_block_modem_send(modem) -> Non
     assert recorder is not None
     assert controller.capture_scope() is None
     assert controller.status is ModemPowerStatus.BUSY
+    assert controller.authorized
     assert not controller.request(ModemPowerAction.POWER_OFF, scope)
     assert recorder.release()
 
     feed(_meta(firmware="0.0.134_beta"))
     assert controller.capture_scope() is None
+    assert not controller.authorized
     assert not controller.request(ModemPowerAction.POWER_OFF, scope)
     assert commands() == []
+
+
+@pytest.mark.parametrize(
+    ("model", "authorized"),
+    [
+        ("afd01b2", True),
+        ("afd01c", True),
+        ("afd01d", True),
+        ("ufd45", False),
+        ("afd01a", False),
+        ("afd01", False),
+        ("unknown", False),
+    ],
+)
+def test_modem_authorization_requires_a_supported_identity(
+    modem, model: str, authorized: bool
+) -> None:
+    controller, _, _, feed, _ = modem
+    feed(_meta(model=model))
+    feed(_capability(True))
+    assert controller.authorized is authorized
+    assert (controller.capture_scope() is not None) is authorized
+
+
+@pytest.mark.parametrize("model,serial", [(b"AFD01C", b"SN-CONFLICT"), (b"AFD01D", b"SN-M77")])
+def test_modem_authorization_revoked_by_conflicting_product_identity(
+    modem, model: bytes, serial: bytes
+) -> None:
+    controller, binding, _, feed, _ = modem
+    feed(_meta())
+    feed(_capability(True))
+    assert controller.authorized
+    observed = []
+    controller.changed.connect(lambda: observed.append(controller.authorized))
+
+    identity = struct.pack("<BII", 1, 100, 0x13)
+    identity += bytes([len(model)]) + model + bytes([len(serial)]) + serial
+    identity += b"\x00\x00\x08"
+    feed(build_frame(CmdType.SERVICE_IDENTITY, identity))
+    assert binding.runtime.debug_capability(MODEM_POWER_CAPABILITY) is True
+    assert controller.capture_scope() is None
+    assert observed and observed[-1] is False
 
 
 def test_confirmed_result_expires_with_the_presence_scope(modem) -> None:

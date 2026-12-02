@@ -563,16 +563,16 @@ class CustomerWorkspace(QWidget):
 
     def _refresh_modem_controls(self) -> None:
         controller = self._modem_controller
-        ready = controller is not None and controller.capture_scope() is not None
+        authorized = controller is not None and controller.authorized
+        ready = controller is not None and authorized and controller.capture_scope() is not None
         for button in (self._modem_reset_button, self._modem_on_button, self._modem_off_button):
+            button.setVisible(authorized)
             button.setEnabled(ready)
-        if controller is None:
-            self._modem_status_label.setText(tr("Select a connected device for modem control."))
+        self._modem_status_label.setVisible(authorized)
+        if controller is None or not authorized:
+            self._modem_status_label.clear()
             return
         messages = {
-            ModemPowerStatus.OFFLINE: tr("Device offline."),
-            ModemPowerStatus.CAPABILITY_PENDING: tr("Checking modem control support…"),
-            ModemPowerStatus.UNSUPPORTED: tr("Modem control is unavailable on this device."),
             ModemPowerStatus.READY: tr("Modem control ready."),
             ModemPowerStatus.BUSY: tr("The device is busy with another operation."),
             ModemPowerStatus.SENT: tr("Modem command sent. Waiting for a reply."),

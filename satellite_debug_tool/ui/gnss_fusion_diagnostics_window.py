@@ -1,8 +1,6 @@
 """GNSS 实时数据窗：消费 INS TRACE kind2 的实测 P/V/COG 与逐包融合摘要。
 
-数据源是 LiveView.frame_received 分发的 InsTraceRecord；设备需处于
-Debug + 完整采集（full capture）模式才有工程流。窗口只读记录、只做
-展示，不发送命令、不修改会话状态。schema1（100B）帧只更新实测值，
+数据源是当前会话的 GNSS 测量帧。schema1（100B）帧更新实测值，
 schema2（164B）帧额外更新融合摘要与时间字段。
 """
 from __future__ import annotations
@@ -28,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from satellite_debug_tool.i18n import tr
+from satellite_debug_tool.core.data.gnss_store import GnssFusionSample
 from satellite_debug_tool.core.protocol.frame_v2 import InsTraceRecord
 
 _FIX_NAMES = ("无定位", "2D", "3D", "RTK 固定", "差分", "RTK 浮动", "过期")
@@ -86,7 +85,13 @@ class _ValueCard(QFrame):
 class GnssFusionDiagnosticsWindow(QMainWindow):
     """实时显示 GNSS 实测 P/V/COG，底部附逐包融合摘要。"""
 
-    def __init__(self, *, theme: str = "dark", parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        *,
+        theme: str = "dark",
+        parent: Optional[QWidget] = None,
+        initial_sample: Optional[GnssFusionSample] = None,
+    ) -> None:
         flags = (
             Qt.WindowType.Window
             | Qt.WindowType.WindowMinimizeButtonHint
@@ -157,9 +162,13 @@ class GnssFusionDiagnosticsWindow(QMainWindow):
         self._refresh_timer.setInterval(500)
         self._refresh_timer.timeout.connect(self._refresh)
         self._refresh_timer.start()
+        if initial_sample is not None:
+            self.feed_record(
+                initial_sample.record, received_monotonic=initial_sample.received_monotonic,
+            )
         self._refresh()
 
-    def feed_record(self, record: object) -> None:
+    def feed_record(self, record: object, *, received_monotonic: Optional[float] = None) -> None:
         """消费一条解码记录；kind2 实测值入表，schema2 帧再累计融合摘要。"""
         if not isinstance(record, InsTraceRecord) or record.kind != 2:
             return
@@ -193,7 +202,7 @@ class GnssFusionDiagnosticsWindow(QMainWindow):
                         self._group_attempted[index] += 1
                         if accepted & (1 << index):
                             self._group_accepted[index] += 1
-        self._last_frame_wall = time.monotonic()
+        self._last_frame_wall = time.monotonic() if received_monotonic is None else received_monotonic
         self._first_time_us = self._first_time_us if self._first_time_us is not None else record.timestamp_us
         self._last_time_us = record.timestamp_us
         self._recent.append(record)

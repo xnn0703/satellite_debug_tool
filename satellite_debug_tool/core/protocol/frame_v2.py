@@ -117,6 +117,7 @@ class CmdType(IntEnum):
     SERVICE_RX_BEAM_POLARIZATION = 0x33
     SERVICE_TX_BEAM_POLARIZATION = 0x34
     SERVICE_GLOBAL_SWEEP = 0x35
+    SERVICE_DEVICE_MONITOR = 0x36
 
 
 class SubCmd(IntEnum):
@@ -1005,6 +1006,73 @@ class ServiceComponentHealth:
     rx_array: ServiceComponentValue
 
 
+class MonitorTemperatureId(IntEnum):
+    CONVERTER = 1
+    TX_ARRAY = 2
+    RX_ARRAY = 3
+    ACU = 4
+    LNB = 5
+    BUC = 6
+    ARRAY = 7
+
+    @property
+    def key(self) -> str:
+        return self.name.lower()
+
+    @property
+    def legacy(self) -> bool:
+        return self <= MonitorTemperatureId.RX_ARRAY
+
+
+class MonitorTemperatureSource(IntEnum):
+    LEGACY = 1
+    SAMPLED = 2
+    PROTOCOL_PENDING = 3
+    SOURCE_PENDING = 4
+
+
+class MonitorFanMetric(IntEnum):
+    RPM = 1
+    PWM = 2
+
+
+class MonitorFanStatus(IntEnum):
+    PENDING = 0
+    READY = 1
+    WARMING = 2
+    NO_FEEDBACK = 3
+    FAULT = 4
+    DEFAULT_OUTPUT = 5
+    OUTPUT_ERROR = 6
+
+
+@dataclass(frozen=True)
+class ServiceMonitorTemperature:
+    channel: MonitorTemperatureId
+    source: MonitorTemperatureSource
+    valid: bool
+    sample_ms: int
+    celsius: float
+
+
+@dataclass(frozen=True)
+class ServiceMonitorFan:
+    index: int
+    metric: MonitorFanMetric
+    status: MonitorFanStatus
+    valid: bool
+    sample_ms: int
+    value: int
+
+
+@dataclass(frozen=True)
+class ServiceDeviceMonitor:
+    schema: int
+    timestamp: int
+    temperatures: tuple[ServiceMonitorTemperature, ...]
+    fans: tuple[ServiceMonitorFan, ...]
+
+
 @dataclass(frozen=True)
 class ServiceCapabilities:
     schema: int
@@ -1218,6 +1286,7 @@ FrameV2Record = Union[
     ServiceLinkDetail,
     ServiceRfLockStatus,
     ServiceComponentHealth,
+    ServiceDeviceMonitor,
     ServiceCapabilities, ServiceMountStatus,
     ServiceControlResponse,
     OrbitStatusReport,
@@ -1294,6 +1363,8 @@ __all__ = [
     "ServiceGlobalSweep",
     "ServiceRfLockStatus",
     "ServiceComponentValue", "ServiceComponentHealth",
+    "MonitorTemperatureId", "MonitorTemperatureSource", "MonitorFanMetric", "MonitorFanStatus",
+    "ServiceMonitorTemperature", "ServiceMonitorFan", "ServiceDeviceMonitor",
     "ServiceCapabilities", "ServiceMountStatus", "ServiceControlResponse",
     "OrbitReportHeader", "OrbitStatusReport", "OrbitCapabilitiesReport", "OrbitActiveTargetReport",
     "OrbitCatalogEntry", "OrbitCatalogReport",

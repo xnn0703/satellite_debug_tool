@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import struct
 
 import pytest
 from PySide6.QtWidgets import QApplication
@@ -25,8 +26,10 @@ from satellite_debug_tool.core.protocol import (
     ServiceCapabilities,
     ServiceControlOp,
     ServiceControlResponse,
+    ServiceDeviceMonitor,
     ServiceResultCode,
     SubCmd,
+    build_frame,
 )
 from satellite_debug_tool.io.data_importer import DataImporter
 from satellite_debug_tool.ui.live_view import LiveView
@@ -131,6 +134,7 @@ def test_customer_recording_starts_before_exact_ack_and_restores_on_stop(
     assert worker.sent[-1][12] == 1
     assert view.is_recording()
     assert target.exists()
+    view._on_data_received(build_frame(CmdType.SERVICE_DEVICE_MONITOR, struct.pack("<BIBB", 1, 100, 0, 0)))
 
     view._on_capture_response(_response(request_id + 1))
     assert view.is_recording()
@@ -140,6 +144,7 @@ def test_customer_recording_starts_before_exact_ack_and_restores_on_stop(
     assert view.is_recording()
     assert view._customer_recording
     assert view.customer_recording_state() == CustomerRecordingState.ACTIVE
+    view._on_data_received(build_frame(CmdType.SERVICE_DEVICE_MONITOR, struct.pack("<BIBB", 1, 1100, 0, 0)))
 
     view._on_data_received(worker.sent[0])
     view.toggle_customer_recording()
@@ -156,6 +161,9 @@ def test_customer_recording_starts_before_exact_ack_and_restores_on_stop(
     assert sdb.quality["session_facts"]["support_full_intervals_monotonic_ns"] == [
         [1_000_000_000, 1_000_000_123]
     ]
+    assert [
+        record.timestamp for _, record in sdb.iter_timed_records() if isinstance(record, ServiceDeviceMonitor)
+    ] == [100, 1100]
 
 
 def test_customer_recording_persists_external_power_metadata(

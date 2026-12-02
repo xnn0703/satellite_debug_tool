@@ -36,6 +36,7 @@ from .models import (
     ProductSource,
     ProductValue,
     TrackingPhase,
+    legacy_device_monitoring,
     stamp_snapshot_source,
 )
 from .timestamps import unwrap_u32_series
@@ -99,7 +100,12 @@ class LegacyV2Projector:
             altitude_m=self._channel_value(hw, CHANNEL_ROLE_GPS_ALT, now),
         )
         return stamp_snapshot_source(
-            ProductSnapshot(identity=identity, operation=operation, source="legacy_v2"),
+            ProductSnapshot(
+                identity=identity,
+                operation=operation,
+                source="legacy_v2",
+                device_monitoring=legacy_device_monitoring(hw if meta is not None else ""),
+            ),
             ProductSource.LEGACY_V2,
         )
 

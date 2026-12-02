@@ -37,6 +37,14 @@ from satellite_debug_tool.core.product import (
     SatelliteMode,
     TrackingPhase,
 )
+from satellite_debug_tool.core.product.models import (
+    DeviceMonitoring,
+    MonitorFan,
+    MonitorFanMetric,
+    MonitorFanStatus,
+    MonitorTemperature,
+    MonitorTemperatureSource,
+)
 from satellite_debug_tool.core.profile import CHANNEL_ROLE_SNR
 from satellite_debug_tool.core.protocol import ReceiverSignalMetric, ReceiverSignalQuality
 from satellite_debug_tool.i18n import register_translatable, tr, tr_source
@@ -53,6 +61,26 @@ from satellite_debug_tool.ui.semantic_style import (
     set_semantic_properties,
     set_semantic_property,
 )
+
+
+_TEMPERATURE_TITLES = {
+    "converter": tr_source("Converter"),
+    "tx_array": tr_source("TX array"),
+    "rx_array": tr_source("RX array"),
+    "acu": tr_source("ACU temperature"),
+    "lnb": tr_source("LNB"),
+    "buc": tr_source("BUC"),
+    "array": tr_source("Array temperature"),
+}
+_CONVERTER_TEMPERATURES = ("lnb", "buc")
+_FAN_STATUS_TEXT = {
+    MonitorFanStatus.PENDING: tr_source("Pending"),
+    MonitorFanStatus.WARMING: tr_source("Spinning up"),
+    MonitorFanStatus.NO_FEEDBACK: tr_source("No tachometer feedback"),
+    MonitorFanStatus.FAULT: tr_source("Fault"),
+    MonitorFanStatus.DEFAULT_OUTPUT: tr_source("Default output"),
+    MonitorFanStatus.OUTPUT_ERROR: tr_source("Output error"),
+}
 
 
 def _control_mode_text(value: ControlMode) -> str:
@@ -385,12 +413,14 @@ class CustomerOverviewView(QWidget):
         self._gnss_btn.setEnabled(False)
         self._gnss_btn.clicked.connect(self._live.show_gnss_details)
         self._connection_layout.addWidget(self._gnss_btn)
+        self._gnss_btn.hide()
         self._gnss_data_btn = QPushButton(tr("GNSS data"))
         self._gnss_data_btn.setEnabled(False)
         self._gnss_data_btn.setToolTip(
             tr("Live GNSS measurements (position, velocity, COG) with fusion summary (requires Debug + full capture)"))
         self._gnss_data_btn.clicked.connect(self._live.show_gnss_fusion_window)
         self._connection_layout.addWidget(self._gnss_data_btn)
+        self._gnss_data_btn.hide()
         self._orbit_btn = QPushButton("Orbit/TLE")
         show_orbit = getattr(self._live, "show_orbit_details", None)
         self._orbit_btn.setEnabled(show_orbit is not None)
@@ -629,66 +659,30 @@ class CustomerOverviewView(QWidget):
         self._component_panel = QFrame()
         self._component_panel.setObjectName("customerSection")
         self._component_panel.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
         )
-        self._component_layout = QHBoxLayout(self._component_panel)
-        self._component_layout.setContentsMargins(10, 5, 10, 5)
-        self._component_layout.setSpacing(0)
+        self._component_layout = QGridLayout(self._component_panel)
+        self._component_layout.setHorizontalSpacing(0)
+        self._component_layout.setVerticalSpacing(2)
         self._component_widgets: dict[str, QWidget] = {}
         self._component_names: dict[str, QLabel] = {}
         self._component_details: dict[str, QLabel] = {}
-        self._component_title_sources: dict[str, str] = {}
-        for key, title in (
-            ("converter", tr_source("Converter")),
-            ("tx_array", tr_source("TX array")),
-            ("rx_array", tr_source("RX array")),
-        ):
-            item = ComponentTemperatureAnchor(title)
-            item.setObjectName("customerComponentItem")
-            item.activated.connect(partial(self._show_component_temperature_history, key))
-            item_layout = QVBoxLayout(item)
-            item_layout.setContentsMargins(10, 1, 10, 1)
-            item_layout.setSpacing(1)
-            name = QLabel(tr(title))
-            name.setObjectName("customerComponentName")
-            name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            detail = QLabel("— · — · — · —")
-            detail.setObjectName("customerComponentDetail")
-            detail.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            detail.setMinimumWidth(0)
-            detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            detail.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            item_layout.addWidget(name)
-            item_layout.addWidget(detail)
-            self._component_widgets[key] = item
-            self._component_names[key] = name
-            self._component_details[key] = detail
-            self._component_title_sources[key] = title
-            self._component_layout.addWidget(item, 1)
+        self._component_readouts: dict[
+            tuple[str, bool], tuple[QWidget, Optional[QLabel], QLabel]
+        ] = {}
+        self._component_cards: list[QWidget] = []
+        self._converter_temperature_card: Optional[QFrame] = None
+        self._converter_temperature_name: Optional[QLabel] = None
+        self._component_structure: Optional[tuple] = None
+        self._component_columns = 0
 
         if self._enable_external_power:
             from satellite_debug_tool.ui.external_power_window import ExternalPowerAnchor
-            power_item = ExternalPowerAnchor()
-            power_item.setObjectName("customerComponentItem")
+
+            power_item = ExternalPowerAnchor(self._component_panel)
             power_item.activated.connect(self._show_external_power_history)
-            power_layout = QVBoxLayout(power_item)
-            power_layout.setContentsMargins(10, 1, 10, 1)
-            power_layout.setSpacing(1)
-            power_name = QLabel(tr("External power"))
-            power_name.setObjectName("customerComponentName")
-            power_name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            power_detail = QLabel(tr("Not configured"))
-            power_detail.setObjectName("customerComponentDetail")
-            power_detail.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            power_detail.setMinimumWidth(0)
-            power_detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            power_detail.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-            power_layout.addWidget(power_name)
-            power_layout.addWidget(power_detail)
-            self._component_widgets["external_power"] = power_item
-            self._component_names["external_power"] = power_name
-            self._component_details["external_power"] = power_detail
-            self._component_layout.addWidget(power_item, 1)
+            self._add_component_readout("external_power", power_item, title=tr("External power"))
+            self._use_component_readout("external_power")
 
         self._root_layout.addWidget(self._signal_panel)
         self._root_layout.addWidget(self._component_panel)
@@ -801,6 +795,7 @@ class CustomerOverviewView(QWidget):
         super().resizeEvent(event)
         if hasattr(self, "_main_grid"):
             self._apply_density(self._density_for_height(event.size().height()))
+            self._reflow_component_cards()
 
     def sizeHint(self):
         # QScrollArea otherwise prefers the tall beam plot's natural hint and
@@ -900,7 +895,7 @@ class CustomerOverviewView(QWidget):
 
         signal_height, readout_height, plot_height, component_height = config["lower"]
         self._signal_panel.setFixedHeight(signal_height)
-        self._component_panel.setFixedHeight(component_height)
+        self._component_panel.setMinimumHeight(component_height)
         side_margin = 10 if density == "regular" else 6 if density == "compact" else 4
         vertical_margin = 7 if density == "regular" else 4 if density == "compact" else 3
         self._signal_layout.setContentsMargins(
@@ -909,11 +904,8 @@ class CustomerOverviewView(QWidget):
         self._component_layout.setContentsMargins(
             side_margin, vertical_margin, side_margin, vertical_margin
         )
-        for item in self._component_widgets.values():
-            item.layout().setContentsMargins(
-                side_margin, 1, side_margin, 1
-            )
-            set_semantic_property(item, "density", density)
+        for item in self._component_cards:
+            self._apply_component_density(item)
         self._signal_body_layout.setSpacing(
             10 if density == "regular" else 6 if density == "compact" else 4
         )
@@ -1146,8 +1138,16 @@ class CustomerOverviewView(QWidget):
                 else "neutral"
             ),
         )
-        self._gnss_btn.setEnabled(self._live.gnss_store().has_data())
-        self._gnss_data_btn.setEnabled(self._live.is_device_online())
+        gnss_details_received = self._live.gnss_store().has_data()
+        device_online = self._live.is_device_online()
+        self._gnss_btn.setVisible(
+            gnss_details_received
+            or (device_online and self._live.profile_store().has_gnss_details_capability())
+        )
+        self._gnss_btn.setEnabled(gnss_details_received)
+        gnss_fusion_available = self._live.gnss_fusion_sample() is not None
+        self._gnss_data_btn.setVisible(gnss_fusion_available)
+        self._gnss_data_btn.setEnabled(gnss_fusion_available)
 
     def _refresh_data_and_beam(self, snapshot: ProductSnapshot) -> None:
         op = snapshot.operation
@@ -1333,7 +1333,7 @@ class CustomerOverviewView(QWidget):
             rendered = f"{value.value:.{decimals}f}"
         else:
             rendered = str(value.value)
-        if rendered != "—" and unit:
+        if rendered != "—" and unit and value.availability is not Availability.PENDING:
             rendered = f"{rendered} {unit}"
         if value.availability == Availability.STALE:
             rendered = tr("{value} (stale)", value=rendered)
@@ -1532,43 +1532,223 @@ class CustomerOverviewView(QWidget):
             self._snr_plot.setYRange(-1.0, 1.0, padding=0.0)
         self._snr_plot.setXRange(start, end, padding=0.0)
 
+    def _add_component_readout(
+        self, key: str, item: QWidget, *, title: Optional[str], nested: bool = False
+    ) -> None:
+        item.setObjectName("customerComponentAction" if nested else "customerComponentItem")
+        layout = QVBoxLayout(item)
+        layout.setContentsMargins(0, 1, 0, 1)
+        layout.setSpacing(1)
+        name = None
+        if title is not None:
+            name = QLabel(title)
+            name.setObjectName("customerComponentName")
+            name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            layout.addWidget(name)
+        detail = QLabel()
+        detail.setObjectName("customerComponentDetail")
+        detail.setWordWrap(True)
+        detail.setMinimumWidth(0)
+        detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        detail.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        layout.addWidget(detail)
+        history = isinstance(item, ComponentTemperatureAnchor)
+        self._component_readouts[(key, history)] = (item, name, detail)
+
+    def _use_component_readout(self, key: str, *, history: bool = False) -> QWidget:
+        item, name, detail = self._component_readouts[(key, history)]
+        self._component_widgets[key] = item
+        self._component_details[key] = detail
+        if name is not None:
+            self._component_names[key] = name
+        return item
+
+    def _temperature_readout(self, entry: MonitorTemperature, parent: QWidget) -> QWidget:
+        key = entry.key
+        title = _TEMPERATURE_TITLES[key]
+        nested = key in _CONVERTER_TEMPERATURES
+        history = entry.source in (MonitorTemperatureSource.LEGACY, MonitorTemperatureSource.SAMPLED)
+        if (key, history) not in self._component_readouts:
+            if history:
+                item = ComponentTemperatureAnchor(title, parent)
+                item.activated.connect(partial(self._show_component_temperature_history, key))
+            else:
+                item = QWidget(parent)
+            self._add_component_readout(key, item, title=None if nested else tr(title), nested=nested)
+        item = self._use_component_readout(key, history=history)
+        if not nested:
+            self._component_names[key].setText(tr(title))
+        if isinstance(item, ComponentTemperatureAnchor):
+            item.retranslate_ui()
+        return item
+
+    def _converter_card(self) -> QFrame:
+        if self._converter_temperature_card is None:
+            card = QFrame(self._component_panel)
+            card.setObjectName("customerComponentItem")
+            layout = QVBoxLayout(card)
+            layout.setSpacing(1)
+            self._converter_temperature_name = QLabel(tr("Converter temperature"))
+            self._converter_temperature_name.setObjectName("customerComponentName")
+            layout.addWidget(self._converter_temperature_name)
+            self._converter_temperature_card = card
+        return self._converter_temperature_card
+
+    def _apply_component_density(self, item: QWidget) -> None:
+        margin = {"regular": 10, "compact": 6, "dense": 4}[self._density]
+        item.layout().setContentsMargins(margin, 1, margin, 1)
+        set_semantic_property(item, "density", self._density)
+
+    def _reflow_component_cards(self, *, structure_changed: bool = False) -> None:
+        # Balance the rows while keeping the two converter channels in one card.
+        count = len(self._component_cards)
+        capacity = max(1, self.width() // 175)
+        rows = max(1, (count + capacity - 1) // capacity)
+        columns = (count + rows - 1) // rows
+        if self._component_columns == columns and not structure_changed:
+            return
+        if not structure_changed:
+            for item in self._component_cards:
+                self._component_layout.removeWidget(item)
+        for column in range(max(columns, self._component_columns)):
+            self._component_layout.setColumnStretch(column, int(column < columns))
+        self._component_columns = columns
+        for index, item in enumerate(self._component_cards):
+            self._component_layout.addWidget(item, index // columns, index % columns)
+
+    def _build_component_cards(self, monitoring: DeviceMonitoring) -> None:
+        # The panel owns each readout for its lifetime, including across telemetry epochs.
+        for item in self._component_cards:
+            self._component_layout.removeWidget(item)
+            if item is not self._component_widgets.get("external_power"):
+                item.hide()
+        converter = self._converter_temperature_card
+        if converter is not None:
+            for key in _CONVERTER_TEMPERATURES:
+                item = self._component_widgets.get(key)
+                if item is not None:
+                    converter.layout().removeWidget(item)
+                    item.hide()
+        self._component_cards.clear()
+        self._component_widgets.clear()
+        self._component_details.clear()
+        self._component_names.clear()
+
+        for entry in monitoring.temperatures:
+            if entry.key in _CONVERTER_TEMPERATURES:
+                converter = self._converter_card()
+                if converter not in self._component_cards:
+                    self._component_cards.append(converter)
+                item = self._temperature_readout(entry, converter)
+                converter.layout().addWidget(item)
+            else:
+                self._component_cards.append(self._temperature_readout(entry, self._component_panel))
+
+        for fan in monitoring.fans:
+            key = f"fan_{fan.index}"
+            if (key, False) not in self._component_readouts:
+                self._add_component_readout(key, QWidget(self._component_panel), title="")
+            self._component_cards.append(self._use_component_readout(key))
+        if monitoring.waiting:
+            if ("waiting", False) not in self._component_readouts:
+                self._add_component_readout("waiting", QWidget(self._component_panel), title=None)
+            self._component_cards.append(self._use_component_readout("waiting"))
+        if self._enable_external_power:
+            self._component_cards.append(self._use_component_readout("external_power"))
+
+        for item in self._component_cards:
+            self._apply_component_density(item)
+        self._reflow_component_cards(structure_changed=True)
+        for item in self._component_cards:
+            item.show()
+        for key in _CONVERTER_TEMPERATURES:
+            item = self._component_widgets.get(key)
+            if item is not None:
+                item.show()
+        self._component_panel.setVisible(bool(self._component_cards))
+
+    def _set_component_detail(self, key: str, text: str) -> None:
+        label = self._component_details[key]
+        if label.text() != text:
+            label.setText(text)
+            label.setToolTip(text)
+            self._component_widgets[key].setAccessibleDescription(text)
+
     def _refresh_components(self, snapshot: ProductSnapshot) -> None:
-        rows = (
-            ("converter", snapshot.converter),
-            ("tx_array", snapshot.tx_array),
-            ("rx_array", snapshot.rx_array),
+        monitoring = snapshot.device_monitoring
+        structure = (
+            tuple((entry.key, entry.source) for entry in monitoring.temperatures),
+            tuple(fan.index for fan in monitoring.fans),
+            monitoring.waiting,
         )
-        for key, component in rows:
-            online = (
-                "—"
-                if component.online.value is None
-                else tr("Online") if component.online.value else tr("Offline")
-            )
-            values = (
+        if self._component_structure != structure:
+            self._component_structure = structure
+            self._build_component_cards(monitoring)
+        for entry in monitoring.temperatures:
+            self._set_component_detail(entry.key, self._temperature_text(entry))
+        for fan in monitoring.fans:
+            key = f"fan_{fan.index}"
+            title = tr("Fan {index}", index=fan.index)
+            metric = "FG" if fan.metric is MonitorFanMetric.RPM else "PWM"
+            self._component_names[key].setText(f"{title} · {metric}")
+            self._set_component_detail(key, self._fan_text(fan))
+        if monitoring.waiting:
+            self._set_component_detail("waiting", tr("Waiting for monitoring data"))
+
+    def _temperature_text(self, entry: MonitorTemperature) -> str:
+        component = entry.health
+        if entry.source is MonitorTemperatureSource.LEGACY:
+            online = "—"
+            if component.online.value is not None:
+                online = tr("Online") if component.online.value else tr("Offline")
+            return " · ".join((
                 online,
                 self._format_component_value(component.temperature_c, "°C"),
                 self._format_component_value(component.voltage_v, "V"),
                 self._display(component.version),
-            )
-            text = " · ".join(values)
-            self._component_details[key].setText(text)
-            self._component_details[key].setToolTip(text)
-            self._component_details[key].setToolTip(" · ".join(values))
+            ))
+
+        if entry.source is MonitorTemperatureSource.PROTOCOL_PENDING:
+            text = tr("Protocol support pending")
+        elif entry.source is MonitorTemperatureSource.SOURCE_PENDING:
+            text = tr("Temperature source pending")
+        elif component.temperature_c.value is not None:
+            text = self._format_component_value(component.temperature_c, "°C")
+        elif component.temperature_c.availability is Availability.STALE:
+            text = tr("Stale")
+        else:
+            text = self._display(component.temperature_c)
+        if entry.key in _CONVERTER_TEMPERATURES:
+            text = f"{tr(_TEMPERATURE_TITLES[entry.key])} · {text}"
+        return text
+
+    @staticmethod
+    def _fan_text(fan: MonitorFan) -> str:
+        status_source = _FAN_STATUS_TEXT.get(fan.status)
+        status = tr(status_source) if status_source else None
+        readout = None
+        if fan.value.value is not None:
+            number = float(fan.value.value)
+            readout = f"{number:.0f} RPM" if fan.metric is MonitorFanMetric.RPM else f"{number:g}%"
+        if fan.value.availability is Availability.STALE:
+            readout = tr("Stale") if readout is None else tr("{value} (stale)", value=readout)
+        return " · ".join(part for part in (readout, status) if part) or _availability_placeholder(fan.value)
 
     def _show_component_temperature_history(self, component_key: str) -> None:
-        if self._service_store is None:
+        anchor = self._component_widgets.get(component_key)
+        if self._service_store is None or not isinstance(anchor, ComponentTemperatureAnchor):
             return
         window = self._temperature_windows.get(component_key)
         if window is None:
             window = ComponentTemperatureWindow(
                 self._service_store,
                 component_key,
-                self._component_title_sources[component_key],
+                _TEMPERATURE_TITLES[component_key],
                 theme=self._theme,
                 parent=self,
             )
             self._temperature_windows[component_key] = window
-        window.present_near(self._component_widgets[component_key])
+        window.present_near(anchor)
 
     @Slot()
     def _on_external_power_updated(self) -> None:
@@ -1600,9 +1780,7 @@ class CustomerOverviewView(QWidget):
                     f"{tr('Online')} · {sample.voltage_v:.2f} V · "
                     f"{sample.current_a:.3f} A · {sample.power_w:.2f} W"
                 )
-        self._component_details["external_power"].setText(text)
-        self._component_details["external_power"].setToolTip(text)
-        self._component_details["external_power"].setToolTip(text)
+        self._set_component_detail("external_power", text)
 
     @Slot()
     def _show_external_power_history(self) -> None:
@@ -1677,7 +1855,9 @@ class CustomerOverviewView(QWidget):
             f"#customerSnrReadout[density='dense'] #customerMetricValue {{ font-size: 23px; }}"
             f"#customerSnrReadout[availability='stale'] #customerMetricValue {{ color: {pal['text_3']}; }}"
             f"#customerComponentItem {{ border-right: 1px solid {pal['border']}; }}"
-            f"#customerComponentItem:hover, #customerComponentItem:focus {{ background: {pal['card_2']}; }}"
+            f"QPushButton#customerComponentItem:hover, QPushButton#customerComponentItem:focus, "
+            f"QPushButton#customerComponentAction:hover, QPushButton#customerComponentAction:focus "
+            f"{{ background: {pal['card_2']}; }}"
             f"#customerComponentName {{ color: {pal['text_2']}; font-size: 10px; }}"
             f"#customerComponentDetail {{ color: {pal['text']}; font-family: '{S.monospace_family()}'; font-weight: 600; }}"
             f"#customerComponentItem[density='dense'] #customerComponentName {{ font-size: 9px; }}"
@@ -1703,13 +1883,11 @@ class CustomerOverviewView(QWidget):
         self._snr_title.setText(tr("Signal strength - last 5 minutes"))
         self._state_group_title.setText(tr("Status"))
         self._data_group_title.setText(tr("Runtime data"))
-        for key, title in (
-            ("converter", tr_source("Converter")),
-            ("tx_array", tr_source("TX array")),
-            ("rx_array", tr_source("RX array")),
-        ):
-            self._component_names[key].setText(tr(title))
-            component_item = self._component_widgets[key]
+        if self._converter_temperature_name is not None:
+            self._converter_temperature_name.setText(tr("Converter temperature"))
+        for key, component_item in self._component_widgets.items():
+            if key in _TEMPERATURE_TITLES and key in self._component_names:
+                self._component_names[key].setText(tr(_TEMPERATURE_TITLES[key]))
             if isinstance(component_item, ComponentTemperatureAnchor):
                 component_item.retranslate_ui()
         if self._enable_external_power:

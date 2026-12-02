@@ -38,7 +38,7 @@ python3 scripts/update_translations.py check
 
 ## 构建版本与工作区
 
-- **用户版 `main_user.py` / `UserWindow`**：固定总览、RF 控制、客户回放、独立加密固件升级四页；使用客户固定 endpoint 会话。总览的 SNR 五分钟曲线和三模块温度属于始终装配的公共面板；侧栏保留按需创建的 Shell（TCP、串口及 YMODEM）；电源、iperf、夹具、安装标定及工程/试产页面由运维版提供。用户版入口拒绝运维命令行，构建产物裁剪运维专属模块。
+- **用户版 `main_user.py` / `UserWindow`**：固定总览、RF 控制、客户回放、独立加密固件升级四页；使用客户固定 endpoint 会话。两版总览共用 SNR 五分钟曲线和按设备能力装配的温度、风扇面板；侧栏保留按需创建的 Shell（TCP、串口及 YMODEM）；电源、iperf、夹具、安装标定及工程/试产页面由运维版提供。用户版入口拒绝运维命令行，构建产物裁剪运维专属模块。
 - **运维版 `main.py` / `MainWindow`**：现有全量功能；源码 `python -m satellite_debug_tool.main` 默认启动运维版。两版共用领域模型、会话、录制和设备 OTA 状态机；应用在线更新由 ops 提供，user 固定人工完整包交付。构建身份来自打包的 `build_identity.json`。
 - 用户设置/日志/更新事务位于 `~/.satellite_debug_tool/user/`；运维版保留原根目录。已有模型覆盖和 profile 缓存继续按原路径复用。
 
@@ -65,7 +65,7 @@ python3 scripts/update_translations.py check
 
 ## 架构
 
-PySide6 桌面应用，调试相控阵卫星通信终端。基于 **DEBUG v2 协议**（`doc/DEBUG设备协议接口规范_v2.md` 是权威规范）；M18 起加入已注册产品使用的 **Product Service 协议**（cmd 0x20–0x2C），XESA01 Orbit 使用独立 0x30–0x31，envelope 仍兼容 v2。
+PySide6 桌面应用，调试相控阵卫星通信终端。基于 **DEBUG v2 协议**（`doc/DEBUG设备协议接口规范_v2.md` 是权威规范）。M18 起加入已注册产品使用的 **Product Service 协议**（`0x20..0x2F` 与 `0x33..0x36`），Orbit 使用独立 `0x30..0x31`，共用 v2 envelope。
 
 ### 数据流
 
@@ -120,6 +120,8 @@ Production   Fleet + EndpointSessionDirectory → ProductionConfigurationStore �
 
 ### 关键约定
 
+- **M80 设备温度、风扇与 Modem 能力**：可选 Product `0x36` 声明温度通道能力和各路风扇类型、状态与样本，AFD01 的部件健康继续取 `0x23`。UFD45 单独显示 ACU、变频 LNB/BUC 和阵列预留。Product Store 对当前连接与遥测代际保留布局和温度历史。Modem 三按钮按已认证会话的实时 `modem_power_control` 授权呈现；事务租约独立决定启用、进度和回执。见 `doc/M80_capability_driven_device_monitoring_*.md`。
+
 - **M78 UFD45 射频与波束证据**：已认证客户会话的稳定录制租约仅开放 Product v11 的 GEO 目标、实际控制模式和手动波束事务。采集档位请求在精确回执后释放独立事务，录制持续持有 recorder。停止录制等待在途射频请求结束，再关闭 SDB 并恢复客户档位。UFD45 总览极化读取可选 `0x33` 的实际 RX SPI 写出码，三维轨迹使用 `0x21` 中连续有效的最近五秒指向。见 `doc/M78_ufd45_rf_recording_and_beam_readback_*.md`。
 
 - **M77 Modem 控制**：两版共用主窗口设备侧栏底部的重启、上电和断电按钮。固定客户会话经 DEBUG v2 `CONTROL.MODEM_POWER` 发送请求。`EndpointSessionRuntime` 按当前在线代际保存实时能力，`ModemPowerController` 独占同设备事务租约与请求回执。固件以 MCN 通知 Modem 业务，后者管理 PD6、复位计时与 GPIO 读回。实际供电轨及基带恢复另行实机验收。见 `doc/M77_modem_power_control_*.md`。
@@ -132,7 +134,7 @@ Production   Fleet + EndpointSessionDirectory → ProductionConfigurationStore �
 
 - **M63 按需轨迹预览**：组合连续摇摆区域无常驻预览图；`TrajectoryPreviewDialog` 仅在用户点击“预览并校验”且预检成功后创建，最多绘制 1200 个目标点并复用 Roll/Pitch/Yaw 主题色。`_validate_trajectory()` 是预览和启动共用的唯一预检入口；“开始组合摇摆”预检通过后直接提交，不创建或显示预览窗口。见 `doc/M63_*`。
 
-- **GNSS 实时数据窗**：工程 Live 与客户总览入口打开 `ui/gnss_fusion_diagnostics_window.py` 只读窗口，消费 `LiveView.frame_received` 分发的 INS TRACE kind2 记录；窗口只读展示，不发送命令、不修改会话状态，设备处于 Debug + 完整采集模式才有工程流。kind2 schema1（100B）只更新实测 P/V/COG；schema2（164B，前 100B 与 schema1 兼容）额外提供 GPS week/TOW、`processing_stage`（0 未处理 / 1 健康失效 / 2 时间线拒绝 / 3 已执行准入）、速度类型与 latency、滤波/时间线/PV 拒绝及 HP/VP/HV/VV 四组 attempted/accepted/status。`source_seq` 与头部不一致或 `processing_stage > 3` 拒绝解码；零/未知/未处理语义由 stage 区分，不解释为物理零。
+- **GNSS 实时数据窗**：`GnssStore` 保存当前会话最新的 INS TRACE kind2 测量帧及单调接收时刻。工程 Live 与客户总览在当前在线会话收到测量后显示入口，`ui/gnss_fusion_diagnostics_window.py` 打开即呈现缓存样本并消费后续更新。离线、设备身份或遥测代际变化清除样本并收起诊断窗口。具备诊断输出的固件在开启工程流时发送测量。kind2 schema1（100B）提供实测 P/V/COG；schema2（164B，前 100B 与 schema1 兼容）额外提供 GPS week/TOW、`processing_stage`（0 未处理 / 1 健康失效 / 2 时间线拒绝 / 3 已执行准入）、速度类型与 latency、滤波/时间线/PV 拒绝及 HP/VP/HV/VV 四组 attempted/accepted/status。`source_seq` 与头部不一致或 `processing_stage > 3` 拒绝解码；零/未知/未处理语义由 stage 区分。
 
 - **M51 型号预置、保存与报告**：`core/production/configuration.py:builtin_product_templates()` 提供 AFD01B2/C/D 的六项只读预置：12 V 均为 9 A，24 V 的 B2 为 8 A、C/D 为 5 A（M54 预置 R2）；内置项通过“复制为定制”编辑，配置修改保留完整 payload 和未知字段。`core/production/storage.py:resolve_production_storage()` 独占路径解析：默认 `follow_recording` 保存到 `paths.recording_dir/自动化测试/YYYY-MM-DD`，已有显式自定义目录迁入 `custom_root`；批次创建后冻结绝对输出目录。准备页“开始测试”完成创建与启动，正常终态自动收尾并生成报告，“下一批次”清理终态。PASS/FAIL/INCOMPLETE/ABORTED 均可生成 V01，报告结论与执行结论分别保存；`reporting.py` 以实际 SDB、解析错误及可分析遥测帧数形成 `analysis/data_quality.json`，执行 PASS 在这些证据缺失时形成报告 INCOMPLETE；批次写入 `batch_summary.json`，证据收集全部夹具 session。数据质量 COMPLETE 只表示这些已实现检查通过，设备性能、INS 精度、真实供电及物理验收仍需独立证据。见 `doc/M51_automation_presets_workflow_reports_*.md`。
 
@@ -160,7 +162,7 @@ Production   Fleet + EndpointSessionDirectory → ProductionConfigurationStore �
 - 高频页面必须实现幂等 `activate_view()` / `deactivate_view()`；隐藏时停止呈现定时器，恢复时先从 Store 即时刷新一次。
 - 新增重量级页面使用 `LazyViewHost` 首次构建并保留实例；首次构建前到达的数据必须由权威 Store 在激活时补齐。
 - **每个离线 Tab 使用独立 `DataStore` / `ProfileStore`**；共享 UDP 的 Customer 与 Engineering 通过当前 endpoint bundle 消费同一个 Runtime Store，工程串口和 Playback/Log 分别独立，切换不污染
-- 协议帧格式：`AA 55 0D` + cmd_type(1B) + len(2B LE) + data + CRC16-CCITT(2B LE) + `EE`；命令仅分配 `0x01..0x12`、`0x20..0x2C`、`0x30..0x31` 三段；DATA 段上限 `MAX_DATA_LENGTH=1536`，`MAX_FRAME_LENGTH=1548` 是设备端保守缓冲值（实际线上帧开销 9 B、最大 1545 B），DATA_REPORT 单帧最大 64 通道
+- 协议帧格式：`AA 55 0D` + cmd_type(1B) + len(2B LE) + data + CRC16-CCITT(2B LE) + `EE`。通用 Debug 为 `0x01..0x12`，Product Service 为 `0x20..0x2F` 和 `0x33..0x36`，Orbit 为 `0x30..0x31`。DATA 段上限 `MAX_DATA_LENGTH=1536`，`MAX_FRAME_LENGTH=1548` 是设备端保守缓冲值（实际线上帧开销 9 B、最大 1545 B），DATA_REPORT 单帧最大 64 通道
 - 通用长帧扩容不改变专用上传分片合同：`OTA_DATA` 每片 1..1021 B（UI 通常发送 512 B），Orbit `UPLOAD_CHUNK` 每片 1..1012 B
 - 测试在 `satellite_debug_tool/tests/`，名称和注释多为中文；`conftest.py` 的 session fixture 保持唯一 QApplication，UI 测试通过 `qapplication_session` fixture 复用它。HOME、USERPROFILE 和默认 ProfileCache 目录按测试项隔离。试产 UI 测试显式拥有本项创建的窗口，受控关闭后删除；Qt 全局窗口枚举不承担测试对象所有权。
 - `conftest.py` 自动设 `QT_QPA_PLATFORM=offscreen` + `SATELLITE_UPDATE_CHECK=0` + `SATELLITE_DEBUG_LOCALE=zh_CN`，**绝不要**在测试代码里访问 Gitee/GitHub API

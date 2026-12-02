@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from satellite_debug_tool.core.protocol import (
-    DataReport, Heartbeat, ServiceFastState, ServiceComponentHealth,
+    DataReport, Heartbeat, ServiceFastState, ServiceComponentHealth, ServiceDeviceMonitor,
 )
 from satellite_debug_tool.core.product.timestamps import U32_HALF_RANGE, U32_MODULUS
 
@@ -30,7 +30,7 @@ class TelemetryClock:
     此合同依据连续采集证据，连续重放的旧流需由协议 boot ID 才能区分。
     """
 
-    _CONFIRMING_STREAMS = (DataReport, Heartbeat, ServiceFastState, ServiceComponentHealth)
+    _CONFIRMING_STREAMS = (DataReport, Heartbeat, ServiceFastState, ServiceComponentHealth, ServiceDeviceMonitor)
     _JITTER_MS = 2000
 
     def __init__(self, *, host_time_available: bool = True) -> None:

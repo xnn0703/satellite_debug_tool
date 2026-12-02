@@ -40,6 +40,7 @@ from satellite_debug_tool.core.protocol import (
     GnssSignalReport,
     GnssSkyReport,
     Heartbeat,
+    InsTraceRecord,
     MetaInfo,
     StateReport,
     build_request_meta_info,
@@ -183,6 +184,7 @@ class DeviceSessionCore(QObject):
         self.gnss_store = GnssStore(parent=self)
         self.orbit_store = OrbitStore(parent=self)
         self.product_store = ProductServiceStore(parent=self)
+        self.product_store.identity_replaced.connect(self.gnss_store.clear_fusion_sample)
         self.legacy_projector = LegacyV2Projector(
             self.profile_store,
             self.data_store,
@@ -271,6 +273,7 @@ class DeviceSessionCore(QObject):
         self.transport = None
         self._sender = None
         self._set_connected(False)
+        self.gnss_store.clear_fusion_sample()
         self._clear_device_transaction()
 
     def reset_stream(self) -> None:
@@ -497,7 +500,12 @@ class DeviceSessionCore(QObject):
             if isinstance(record, DataReport):
                 self.data_store.update(record)
             elif isinstance(record, MetaInfo):
+                previous_meta = self.meta_info
                 self.meta_info = record
+                if previous_meta is not None and previous_meta != record:
+                    self.gnss_store.clear_fusion_sample()
+            elif isinstance(record, InsTraceRecord):
+                self.gnss_store.update_fusion_sample(record, received)
             elif isinstance(record, CommandResponse):
                 self.command_response.emit(record)
             elif isinstance(record, Heartbeat):

@@ -41,7 +41,8 @@ from satellite_debug_tool.core.comm import (
     UdpWorker,
 )
 from satellite_debug_tool.core.config import Settings
-from satellite_debug_tool.core.data import DataStore, EventRecord, StateStore
+from satellite_debug_tool.core.data import DataStore, EventRecord, GnssStore, StateStore
+from satellite_debug_tool.core.data.gnss_store import GnssFusionSample
 from satellite_debug_tool.core.link_trace import trace_message
 from satellite_debug_tool.core.product import (
     Availability,
@@ -265,6 +266,8 @@ class LiveView(QWidget):
         self._managed_subscription_timer = QTimer(self)
         self._product_store.updated.connect(self._on_product_store_updated)
         self._gnss_store.changed.connect(self._on_gnss_store_changed)
+        self._gnss_store.fusion_sample_changed.connect(self._on_gnss_fusion_sample_changed)
+        self._gnss_fusion_window = None
         self._gnss_widget = None
         self._gnss_dock: Optional[QDockWidget] = None
         self._orbit_widget = None
@@ -450,6 +453,9 @@ class LiveView(QWidget):
 
     def gnss_store(self) -> GnssStore:
         return self._gnss_store
+
+    def gnss_fusion_sample(self) -> Optional[GnssFusionSample]:
+        return self._gnss_store.fusion_sample if self.is_device_online() else None
 
     def product_store(self) -> ProductServiceStore:
         return self._product_store
@@ -1336,8 +1342,9 @@ class LiveView(QWidget):
         self._gnss_fusion_btn.setToolTip(
             tr("Live GNSS measurements (position, velocity, COG) with fusion summary (requires Debug + full capture)")
         )
-        self._gnss_fusion_btn.clicked.connect(self._on_gnss_fusion_clicked)
-        self._toolbar.addWidget(self._gnss_fusion_btn)
+        self._gnss_fusion_btn.clicked.connect(self.show_gnss_fusion_window)
+        self._gnss_fusion_action = self._toolbar.addWidget(self._gnss_fusion_btn)
+        self._gnss_fusion_action.setVisible(False)
 
         self._import_btn = QPushButton(tr("Import"))
         self._import_btn.setMinimumSize(84, 29)
@@ -1898,6 +1905,7 @@ class LiveView(QWidget):
             )
 
         self._render_connection_phase()
+        self._sync_gnss_fusion_entry()
         if phase != DeviceConnectionPhase.ONLINE:
             self._orbit_catalog_timer.stop()
             self._clear_orbit_catalog_session()
@@ -2062,6 +2070,7 @@ class LiveView(QWidget):
         if hardware:
             self._apply_hardware_to_presentation(hardware)
         self._gnss_btn.setEnabled(self._gnss_store.has_data())
+        self._sync_gnss_fusion_entry()
         self._frame_count_label.setText(f"FRM {self._frame_count}")
         self._error_count_label.setText(f"ERR {self._error_count}")
         self._render_recording_state()
@@ -2307,8 +2316,7 @@ class LiveView(QWidget):
             return
         self._gnss_btn.setEnabled(
             self._gnss_store.has_data()
-            or self._profile_store.has_capability(hw, "gnss_sky_report")
-            or self._profile_store.has_capability(hw, "gnss_cnr_report")
+            or self._profile_store.has_gnss_details_capability()
         )
         name_to_key: dict[str, str] = {}
         for ch in self._profile_store.get_channels(hw):
@@ -2709,19 +2717,17 @@ class LiveView(QWidget):
             return
         self._start_recording(format_version=SDB_VERSION_V3, customer=False)
 
-    def _on_gnss_fusion_clicked(self):
-        self.show_gnss_fusion_window()
-
-    def show_gnss_fusion_window(self):
-        """打开/复用 GNSS 实时数据窗；只读 frame_received，不改会话状态。
-
-        工程工具栏与客户总览页共用本入口，窗口按 LiveView 实例唯一。"""
+    @Slot()
+    def show_gnss_fusion_window(self) -> None:
+        """打开当前会话的 GNSS 实时测量与融合诊断。"""
+        sample = self.gnss_fusion_sample()
+        if sample is None:
+            return
         from satellite_debug_tool.ui.gnss_fusion_diagnostics_window import GnssFusionDiagnosticsWindow
 
-        window = getattr(self, "_gnss_fusion_window", None)
+        window = self._gnss_fusion_window
         if window is None:
-            window = GnssFusionDiagnosticsWindow(parent=self)
-            self.frame_received.connect(window.feed_record)
+            window = GnssFusionDiagnosticsWindow(parent=self, initial_sample=sample)
             self._gnss_fusion_window = window
         if window.isMinimized():
             window.showNormal()
@@ -2729,6 +2735,23 @@ class LiveView(QWidget):
             window.show()
         window.raise_()
         window.activateWindow()
+
+    def _sync_gnss_fusion_entry(self) -> None:
+        available = self.gnss_fusion_sample() is not None
+        if self._presentation_ready:
+            self._gnss_fusion_action.setVisible(available)
+        window = self._gnss_fusion_window
+        if window is not None and not available:
+            self._gnss_fusion_window = None
+            window.close()
+            window.deleteLater()
+
+    @Slot(object)
+    def _on_gnss_fusion_sample_changed(self, sample: Optional[GnssFusionSample]) -> None:
+        self._sync_gnss_fusion_entry()
+        window = self._gnss_fusion_window
+        if window is not None and sample is not None:
+            window.feed_record(sample.record, received_monotonic=sample.received_monotonic)
 
     def _set_customer_recording_state(
         self, state: CustomerRecordingState

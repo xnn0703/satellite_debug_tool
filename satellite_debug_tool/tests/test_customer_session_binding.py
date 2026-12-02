@@ -396,6 +396,87 @@ def test_orbit_discovery_survives_online_attachment_and_device_restart(
         broker.stop_broker()
 
 
+def test_gnss_data_entry_requires_current_session_measurement(
+    tmp_path, monkeypatch, qapplication_session
+) -> None:
+    broker, sessions, devices, binding, _sent = _make(tmp_path, monkeypatch)
+    runtime = sessions.runtime(ENDPOINT)
+    settings = Settings()
+    live = LiveView(settings, customer_binding=binding, defer_presentation=True)
+    overview = CustomerOverviewView(live, settings, enable_3d=False)
+    started = time.monotonic()
+
+    def feed(frame: bytes, elapsed: float) -> None:
+        runtime.feed_datagram(EndpointDatagram(
+            endpoint=ENDPOINT, data=frame, wall_time_ns=0,
+            monotonic_ns=int((started + elapsed) * 1_000_000_000),
+        ))
+        overview.refresh()
+
+    def trace(kind: int, payload: bytes) -> bytes:
+        header = struct.pack("<4BIIQQI", 1, kind, 3, 1, 1, 1, 1_000_000, 1_000_000, 0)
+        return build_frame(CmdType.INS_TRACE, header + payload)
+
+    def product_identity(model: bytes, serial: bytes, firmware: bytes, protocol: int) -> bytes:
+        payload = struct.pack("<BII", 1, 1000, 0x17)
+        for value in (model, serial, firmware, b""):
+            payload += bytes([len(value)]) + value
+        return build_frame(CmdType.SERVICE_IDENTITY, payload + bytes([protocol]))
+
+    ufd45 = _meta("SN-UFD45", model="ufd45", firmware="0.0.33_beta")
+    product_ufd45 = product_identity(b"UFD45", b"SN-UFD45", b"0.0.33_beta", 11)
+    product_afd01d = product_identity(b"AFD01D", b"SN-AFD01D", b"0.0.131_beta", 8)
+    gnss_trace = trace(2, struct.pack("<dd12f4B", 31.0, 118.0, *([0.0] * 12), 1, 0, 0, 9))
+    try:
+        assert binding.attach()
+        feed(ufd45, 0)
+        assert binding.device_online
+        assert overview._gnss_btn.isHidden()
+        assert overview._gnss_data_btn.isHidden()
+        live.ensure_presentation()
+        assert not live._gnss_fusion_action.isVisible()
+
+        feed(trace(1, bytes(36)), 0.1)
+        assert overview._gnss_data_btn.isHidden()
+        assert not live._gnss_fusion_action.isVisible()
+
+        runtime.refresh_presence(started + 30.0)
+        feed(_meta("SN-AFD01D", model="afd01d", firmware="0.0.131_beta"), 31.0)
+        feed(product_afd01d, 31.05)
+        feed(gnss_trace, 31.1)
+        assert not overview._gnss_data_btn.isHidden()
+        assert live._gnss_fusion_action.isVisible()
+        overview._gnss_data_btn.click()
+        window = live._gnss_fusion_window
+        assert window is not None
+        assert window._table.rowCount() == 1
+
+        feed(product_ufd45, 31.2)
+        assert binding.device_online
+        assert overview._gnss_data_btn.isHidden()
+        assert not live._gnss_fusion_action.isVisible()
+        assert live._gnss_fusion_window is None
+
+        feed(product_afd01d, 31.3)
+        feed(gnss_trace, 31.4)
+        assert not overview._gnss_data_btn.isHidden()
+        runtime.refresh_presence(started + 60.0)
+        assert overview._gnss_data_btn.isHidden()
+        feed(gnss_trace, 61.0)
+        assert not overview._gnss_data_btn.isHidden()
+        runtime.refresh_presence(started + 90.0)
+        feed(ufd45, 91.0)
+        assert binding.device_online
+        assert overview._gnss_data_btn.isHidden()
+        assert not live._gnss_fusion_action.isVisible()
+        assert live._gnss_fusion_window is None
+    finally:
+        overview.close()
+        live.deleteLater()
+        devices.shutdown()
+        broker.stop_broker()
+
+
 def test_delete_then_readd_same_endpoint_replaces_bundle_runtime_and_core(
     tmp_path, monkeypatch, qapplication_session
 ) -> None:

@@ -12,10 +12,16 @@ import numpy as np
 from PySide6.QtCore import QObject, Signal
 
 from satellite_debug_tool.core.protocol import (
+    MonitorFanMetric,
+    MonitorTemperatureId,
+    MonitorTemperatureSource,
+    SERVICE_CAPABILITY_MANUAL_GEO,
+    SERVICE_FEATURE_MANUAL_GEO,
     ServiceCapabilities,
     ServiceComponentHealth,
     ServiceComponentValue,
     ServiceControlResponse,
+    ServiceDeviceMonitor,
     ServiceExternalInsDiagnostics,
     ServiceFastState,
     ServiceGlobalSweep,
@@ -36,12 +42,16 @@ from satellite_debug_tool.core.protocol import (
 )
 
 from .models import (
+    LEGACY_COMPONENT_KEYS,
     RECEIVER_SIGNAL_FRESHNESS_MS,
     ComponentHealth,
     ControlMode,
     DeviceIdentity,
+    DeviceMonitoring,
     ExternalInsDiagnostics,
     ExternalInsState,
+    MonitorFan,
+    MonitorTemperature,
     NavigationState,
     NavigationSource,
     NavigationSourceInfo,
@@ -52,11 +62,13 @@ from .models import (
     RfCapabilities,
     SatelliteMode,
     ValueQuality,
+    legacy_device_monitoring,
     receiver_signal_sample,
     tracking_phase_from_wire,
     stamp_snapshot_received,
     stamp_snapshot_source,
 )
+from .support_policy import customer_product_policy
 from .timestamps import U32_HALF_RANGE, U32_MODULUS, U32UptimeUnwrapper
 
 
@@ -119,7 +131,9 @@ _COMPONENT_TEMPERATURE_HISTORY_CAPACITY = (
     int(COMPONENT_TEMPERATURE_HISTORY_SECONDS * _COMPONENT_HEALTH_MAX_RATE_HZ)
     + _COMPONENT_HEALTH_MAX_RATE_HZ
 )
-_COMPONENT_KEYS = ("converter", "tx_array", "rx_array")
+_MONITOR_REPORT_FRESHNESS_S = 3.0
+_MONITOR_TEMPERATURE_FRESHNESS_S = 5.0
+_MONITOR_FAN_FRESHNESS_S = 3.0
 
 
 @dataclass(frozen=True)
@@ -141,6 +155,7 @@ class ProductServiceStore(QObject):
     """Keep the newest product records and expose one canonical snapshot."""
 
     updated = Signal()
+    identity_replaced = Signal()
     control_response = Signal(object)
 
     def __init__(
@@ -164,6 +179,7 @@ class ProductServiceStore(QObject):
         self._beam_polarizations: dict[str, ServiceRxBeamPolarization | ServiceTxBeamPolarization] = {}
         self._beam_polarization_identity_floor = -1
         self._components: Optional[ServiceComponentHealth] = None
+        self._device_monitor: Optional[ServiceDeviceMonitor] = None
         self._capabilities: Optional[ServiceCapabilities] = None
         self._manual_geo_status: Optional[ServiceManualGeoStatus] = None
         self._mount_status: Optional[ServiceMountStatus] = None
@@ -191,10 +207,12 @@ class ProductServiceStore(QObject):
         self._component_temperature_history: dict[
             str, deque[tuple[int, float]]
         ] = {
-            key: deque(maxlen=_COMPONENT_TEMPERATURE_HISTORY_CAPACITY)
-            for key in _COMPONENT_KEYS
+            channel.key: deque(maxlen=_COMPONENT_TEMPERATURE_HISTORY_CAPACITY)
+            for channel in MonitorTemperatureId
         }
         self._component_temperature_timestamp = U32UptimeUnwrapper()
+        self._device_monitor_timestamp = U32UptimeUnwrapper()
+        self._monitor_samples: dict[str | int, tuple[int, float]] = {}
 
     @property
     def service_available(self) -> bool:
@@ -394,11 +412,11 @@ class ProductServiceStore(QObject):
         self._rf_lock_status = None
         self._rf_actuation = None
         self._clear_beam_polarizations()
-        self._components = None
+        self._reset_device_monitoring()
         self._manual_geo_status = None
         self._mount_status = None
         for key in (
-            "fast", "slow", "external_ins", "link_detail", "rf_lock_status", "components", "manual_geo_status",
+            "fast", "slow", "external_ins", "link_detail", "rf_lock_status", "manual_geo_status",
             "mount_status", "rf_actuation",
         ):
             self._received.pop(key, None)
@@ -411,10 +429,18 @@ class ProductServiceStore(QObject):
         self._receiver_report_ms = None
         self._receiver_sample_ms = None
         self._received.pop("receiver_signal", None)
+        self.updated.emit()
+
+    def _reset_device_monitoring(self) -> None:
+        self._components = None
+        self._device_monitor = None
+        self._received.pop("components", None)
+        self._received.pop("device_monitor", None)
+        self._component_temperature_timestamp.reset()
+        self._device_monitor_timestamp.reset()
+        self._monitor_samples.clear()
         for history in self._component_temperature_history.values():
             history.clear()
-        self._component_temperature_timestamp.reset()
-        self.updated.emit()
 
     def clear_history(self) -> None:
         """Clear presentation histories while retaining current device facts."""
@@ -452,23 +478,34 @@ class ProductServiceStore(QObject):
             else float(received_monotonic)
         )
         key = ""
+        identity_replaced = False
         if isinstance(record, ServiceIdentity):
             previous = self._identity
-            if previous is not None and (
+            identity_replaced = previous is not None and (
                 previous.model != record.model
                 or previous.protocol_version != record.protocol_version
                 or previous.serial_number != record.serial_number
                 or previous.main_firmware != record.main_firmware
-            ):
+            )
+            if identity_replaced:
                 self._clear_beam_polarizations()
                 self._reset_beam_trail()
+                self._reset_device_monitoring()
+            elif previous is not None and (previous.valid_mask ^ record.valid_mask) & 0x17:
+                self._reset_device_monitoring()
             self._identity = record
             self._identity_generation += 1
             key = "identity"
         elif isinstance(record, ServiceHardwareIdentity):
             previous = self._hardware_identity
-            if previous is not None and (previous.valid_mask & record.valid_mask & 1) and previous.uid_words != record.uid_words:
+            identity_replaced = (
+                previous is not None
+                and bool(previous.valid_mask & record.valid_mask & 1)
+                and previous.uid_words != record.uid_words
+            )
+            if identity_replaced:
                 self._reset_beam_trail()
+                self._reset_device_monitoring()
             self._hardware_identity = record
             self._hardware_identity_generation += 1
             key = "hardware_identity"
@@ -512,9 +549,17 @@ class ProductServiceStore(QObject):
             self._rf_lock_status = record
             key = "rf_lock_status"
         elif isinstance(record, ServiceComponentHealth):
+            if self._components is not None:
+                advance = (record.timestamp - self._components.timestamp) % U32_MODULUS
+                if not 0 < advance < U32_HALF_RANGE:
+                    return False
             self._components = record
             key = "components"
             self._cache_component_temperatures(record)
+        elif isinstance(record, ServiceDeviceMonitor):
+            if not self._feed_device_monitor(record, received):
+                return False
+            key = "device_monitor"
         elif isinstance(record, ServiceCapabilities):
             self._capabilities = record
             key = "capabilities"
@@ -566,6 +611,8 @@ class ProductServiceStore(QObject):
         self._received[key] = received
         if key == "global_sweep" and self._beam_trail:
             self._trim_beam_trail(self._beam_trail[-1][0], self._beam_window_ms(received))
+        if identity_replaced:
+            self.identity_replaced.emit()
         self.updated.emit()
         return True
 
@@ -593,6 +640,7 @@ class ProductServiceStore(QObject):
             navigation_sources=navigation_sources,
             external_ins=external_ins,
             source=source,
+            device_monitoring=self._device_monitoring((converter, tx_array, rx_array), now),
         )
         return stamp_snapshot_source(snapshot, ProductSource.PRODUCT_SERVICE)
 
@@ -736,7 +784,7 @@ class ProductServiceStore(QObject):
         *,
         window_s: float = COMPONENT_TEMPERATURE_HISTORY_SECONDS,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Return one component's received 0x23 temperature history.
+        """Return one component's canonical temperature history.
 
         Invalid temperature fields are represented as ``NaN`` so plots retain
         a visible gap instead of connecting across missing samples or inventing
@@ -765,7 +813,7 @@ class ProductServiceStore(QObject):
         if timestamp is None:
             return
         cutoff = timestamp - int(COMPONENT_TEMPERATURE_HISTORY_SECONDS * 1000.0)
-        for key in _COMPONENT_KEYS:
+        for key in LEGACY_COMPONENT_KEYS:
             component = getattr(record, key)
             temperature = float(component.temperature_c)
             value = (
@@ -773,10 +821,141 @@ class ProductServiceStore(QObject):
                 if component.valid_mask & (1 << 1) and math.isfinite(temperature)
                 else math.nan
             )
+            self._append_temperature(key, timestamp, value, cutoff)
+
+    def _append_temperature(self, key: str, timestamp: int, value: float, cutoff: int) -> None:
+        history = self._component_temperature_history[key]
+        history.append((timestamp, value))
+        while history and history[0][0] < cutoff:
+            history.popleft()
+
+    def _feed_device_monitor(self, record: ServiceDeviceMonitor, received: float) -> bool:
+        previous = self._device_monitor
+        if previous is not None:
+            advance = (record.timestamp - previous.timestamp) % U32_MODULUS
+            if not 0 < advance < U32_HALF_RANGE:
+                return False
+        report_ms = self._device_monitor_timestamp.add(record.timestamp)
+        if report_ms is None:
+            return False
+        self._device_monitor = record
+
+        sampled = {
+            entry.channel.key for entry in record.temperatures if entry.source is MonitorTemperatureSource.SAMPLED
+        }
+        metrics = {entry.index: entry.metric for entry in record.fans}
+        if previous is not None:
+            for entry in previous.temperatures:
+                key = entry.channel.key
+                if entry.source is MonitorTemperatureSource.SAMPLED and key not in sampled:
+                    self._monitor_samples.pop(key, None)
+                    self._component_temperature_history[key].clear()
+            for entry in previous.fans:
+                if metrics.get(entry.index) is not entry.metric:
+                    self._monitor_samples.pop(entry.index, None)
+
+        cutoff = report_ms - int(COMPONENT_TEMPERATURE_HISTORY_SECONDS * 1000.0)
+        for entry in record.temperatures:
+            if entry.source is not MonitorTemperatureSource.SAMPLED:
+                continue
+            key = entry.channel.key
             history = self._component_temperature_history[key]
-            history.append((timestamp, value))
+            if entry.valid:
+                previous_sample = self._monitor_samples.get(key)
+                sample_ms, origin = self._observe_monitor_sample(key, entry.sample_ms, report_ms, received)
+                if received - origin <= _MONITOR_TEMPERATURE_FRESHNESS_S:
+                    new_sample = previous_sample is None or sample_ms > previous_sample[0]
+                    if new_sample and (not history or sample_ms >= history[-1][0]):
+                        self._append_temperature(key, sample_ms, entry.celsius, cutoff)
+                    continue
+            if history and math.isfinite(history[-1][1]):
+                self._append_temperature(key, report_ms, math.nan, cutoff)
             while history and history[0][0] < cutoff:
                 history.popleft()
+        for entry in record.fans:
+            if entry.valid:
+                self._observe_monitor_sample(entry.index, entry.sample_ms, report_ms, received)
+        return True
+
+    def _observe_monitor_sample(
+        self, key: str | int, raw_sample_ms: int, report_ms: int, received: float,
+    ) -> tuple[int, float]:
+        age_ms = (report_ms - raw_sample_ms) % U32_MODULUS
+        sample_ms = report_ms - age_ms
+        origin = received - age_ms / 1000.0
+        previous = self._monitor_samples.get(key)
+        if previous is not None:
+            if sample_ms < previous[0]:
+                return sample_ms, -math.inf
+            if sample_ms == previous[0]:
+                origin = min(origin, previous[1])
+        sample = (sample_ms, origin)
+        self._monitor_samples[key] = sample
+        return sample
+
+    def _monitor_value(
+        self, key: str | int, value: Optional[float], sample_ms: int, now: float, limit: float,
+    ) -> ProductValue[float]:
+        report_stale = self._is_stale("device_monitor", now, _MONITOR_REPORT_FRESHNESS_S)
+        sample = self._monitor_samples.get(key)
+        if value is None:
+            if report_stale or (isinstance(key, str) and sample is not None):
+                return ProductValue.stale()
+            return ProductValue.pending()
+        if sample is None or sample[0] % U32_MODULUS != sample_ms:
+            return ProductValue.stale()
+        stale = report_stale or (self._enforce_stale and now - sample[1] > limit)
+        factory = ProductValue.stale if stale else ProductValue.valid
+        return factory(
+            value, sample_ms,
+            source=ProductSource.PRODUCT_SERVICE,
+            quality=ValueQuality.MEASURED,
+            received_monotonic_s=self._received.get("device_monitor"),
+        )
+
+    def _device_monitoring(self, components: tuple[ComponentHealth, ...], now: float) -> DeviceMonitoring:
+        product = self.product_identity or ""
+        record = self._device_monitor
+        policy = customer_product_policy(product)
+        if record is None or policy is None or self.service_protocol not in policy.supported_service_protocols:
+            return legacy_device_monitoring(product, components if self._components is not None else ())
+        legacy_health = dict(zip(LEGACY_COMPONENT_KEYS, components))
+        temperatures = []
+        for entry in sorted(record.temperatures, key=lambda temp: temp.channel):
+            key = entry.channel.key
+            if entry.source is MonitorTemperatureSource.LEGACY:
+                health = legacy_health[key]
+            elif entry.source is MonitorTemperatureSource.SAMPLED:
+                health = ComponentHealth(temperature_c=self._monitor_value(
+                    key, entry.celsius if entry.valid else None, entry.sample_ms, now, _MONITOR_TEMPERATURE_FRESHNESS_S,
+                ))
+            else:
+                health = ComponentHealth()
+            temperatures.append(MonitorTemperature(key, entry.source, health))
+        fans = tuple(
+            MonitorFan(fan.index, fan.metric, fan.status, self._monitor_value(
+                fan.index,
+                (fan.value / 100.0 if fan.metric is MonitorFanMetric.PWM else float(fan.value)) if fan.valid else None,
+                fan.sample_ms, now, _MONITOR_FAN_FRESHNESS_S,
+            ))
+            for fan in sorted(record.fans, key=lambda fan: fan.index)
+        )
+        return DeviceMonitoring(tuple(temperatures), fans)
+
+    def component_temperature_value(self, component: str) -> ProductValue[float]:
+        """Read the current series value using the same freshness rules as the overview."""
+        key = component.strip().lower()
+        if key not in self._component_temperature_history:
+            raise ValueError(f"unknown Product component: {component}")
+        now = time.monotonic()
+        components = self._component_snapshot(ProductSnapshot(), now)
+        if key in LEGACY_COMPONENT_KEYS:
+            return components[LEGACY_COMPONENT_KEYS.index(key)].temperature_c
+        monitoring = self._device_monitoring(components, now)
+        return next(
+            (temperature.health.temperature_c for temperature in monitoring.temperatures if temperature.key == key),
+            ProductValue.unsupported(),
+        )
 
     def _identity_snapshot(self, fallback: DeviceIdentity) -> DeviceIdentity:
         record = self._identity
@@ -977,6 +1156,18 @@ class ProductServiceStore(QObject):
                 rx_beam_polarization_code=self._beam_polarization_value("rx_beam_polarization", now),
                 tx_beam_polarization_code=self._beam_polarization_value("tx_beam_polarization", now),
             )
+            capabilities = self._capabilities
+            if (capabilities is not None
+                    and capabilities.valid_mask & SERVICE_CAPABILITY_MANUAL_GEO
+                    and capabilities.feature_flags & SERVICE_FEATURE_MANUAL_GEO):
+                pending = {
+                    field: ProductValue.pending()
+                    for field in ("tx_frequency_mhz", "tx_lo_mhz", "tx_enabled")
+                    if getattr(operation, field).value is None
+                }
+                if rf_lock_status is not None and operation.tx_pll_locked.value is None:
+                    pending["tx_pll_locked"] = ProductValue.pending()
+                operation = replace(operation, **pending)
         return operation
 
     def _beam_polarization_value(self, key: str, now: float) -> ProductValue[int]:

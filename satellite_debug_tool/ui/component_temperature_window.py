@@ -7,8 +7,8 @@ from typing import Optional
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QPoint, Qt, Signal, Slot
-from PySide6.QtGui import QGuiApplication, QShowEvent
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QGuiApplication, QHideEvent, QShowEvent
 from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
@@ -25,9 +25,6 @@ from satellite_debug_tool.core.product import (
 )
 from satellite_debug_tool.i18n import register_translatable, tr
 from satellite_debug_tool.ui import styles as S
-
-
-_COMPONENT_KEYS = frozenset(("converter", "tx_array", "rx_array"))
 
 
 class ComponentTemperatureAnchor(QPushButton):
@@ -68,9 +65,6 @@ class ComponentTemperatureWindow(QMainWindow):
         theme: str = "dark",
         parent: Optional[QWidget] = None,
     ) -> None:
-        key = str(component_key).strip().lower()
-        if key not in _COMPONENT_KEYS:
-            raise ValueError(f"unknown Product component: {component_key}")
         flags = (
             Qt.WindowType.Window
             | Qt.WindowType.WindowMinimizeButtonHint
@@ -79,7 +73,7 @@ class ComponentTemperatureWindow(QMainWindow):
         )
         super().__init__(parent, flags)
         self._store = store
-        self._component_key = key
+        self._component_key = str(component_key).strip().lower()
         self._component_title_source = str(component_title_source)
         self._theme = str(theme)
         self._positioned_once = False
@@ -108,6 +102,9 @@ class ComponentTemperatureWindow(QMainWindow):
 
         self.setCentralWidget(central)
         self.resize(520, 300)
+        self._current_timer = QTimer(self)
+        self._current_timer.setInterval(500)
+        self._current_timer.timeout.connect(self._update_current_value)
         self._store.updated.connect(self._on_store_updated)
         self.set_theme(self._theme)
         self.retranslate_ui()
@@ -150,7 +147,12 @@ class ComponentTemperatureWindow(QMainWindow):
 
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt override
         self.refresh()
+        self._current_timer.start()
         super().showEvent(event)
+
+    def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802 - Qt override
+        self._current_timer.stop()
+        super().hideEvent(event)
 
     @Slot()
     def _on_store_updated(self) -> None:
@@ -166,11 +168,14 @@ class ComponentTemperatureWindow(QMainWindow):
         self._update_current_value()
         self._update_ranges(times, values)
 
+    @Slot()
     def _update_current_value(self) -> None:
-        component = getattr(self._store.snapshot(), self._component_key)
-        temperature = component.temperature_c
+        temperature = self._store.component_temperature_value(self._component_key)
         if temperature.value is None or not math.isfinite(float(temperature.value)):
-            text = tr("Unavailable")
+            text = {
+                Availability.PENDING: tr("Pending"),
+                Availability.STALE: tr("Stale"),
+            }.get(temperature.availability, tr("Unavailable"))
         else:
             text = f"{float(temperature.value):.1f} °C"
             if temperature.availability is Availability.STALE:

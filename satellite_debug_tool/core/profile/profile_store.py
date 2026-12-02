@@ -188,6 +188,14 @@ class ProfileStore(QObject):
         """用于非敏感展示功能的布尔便捷读取。"""
         return self.capability_status(hw_type, name) is CapabilitySupport.SUPPORTED
 
+    def has_gnss_details_capability(self) -> bool:
+        """读取当前设备声明的卫星或信号明细能力。"""
+        hw_type = self.current_hw_type()
+        return hw_type is not None and (
+            self.has_capability(hw_type, "gnss_sky_report")
+            or self.has_capability(hw_type, "gnss_cnr_report")
+        )
+
     # ----- 写入：来自 FrameReceiverV2 下发 -----
 
     def apply_meta(self, meta: MetaInfo) -> None:

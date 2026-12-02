@@ -56,12 +56,12 @@
 ┌────────┬──────────┬──────────┬──────────┬────────┬────────┬────────┐
 │  帧头   │ 设备类型  │ 命令类型  │ 数据长度  │  数据  │  CRC   │  帧尾  │
 │ 2字节   │ 1字节     │ 1字节     │ 2字节    │ 可变   │ 2字节   │ 1字节  │
-│ AA 55   │ 0D       │ 01..35*  │ 小端序   │        │ 小端序  │ EE    │
+│ AA 55   │ 0D       │ 01..36*  │ 小端序   │        │ 小端序  │ EE    │
 └────────┴──────────┴──────────┴──────────┴────────┴────────┴────────┘
 ```
 
 `*` 命令空间分段分配：通用 Debug/GNSS/Tracking/INS 工程流为 `0x01..0x12`，Product Service（AFD01 / AFD01A / AFD01B2 / AFD01C / AFD01D / ESA01 / UFD45）为
-`0x20..0x2F`。AFD01 系列和 UFD45 另有可选 Product 周扫时长报告 `0x35`，UFD45 极化报告为 `0x33..0x34`。
+`0x20..0x2F`。AFD01 系列和 UFD45 另有可选周扫时长 `0x35` 与设备监测 `0x36`，UFD45 极化报告为 `0x33..0x34`。
 XESA01 和 UFD45 Orbit 为 `0x30..0x31`。中间保留值以命令表为准。
 
 CRC16-CCITT（poly=0x1021, init=0xFFFF），计算范围：帧头起至数据末尾（不含 CRC 和帧尾）。
@@ -115,6 +115,7 @@ CRC16-CCITT（poly=0x1021, init=0xFFFF），计算范围：帧头起至数据末
 | 0x33 | `SERVICE_RX_BEAM_POLARIZATION` | D→H | UFD45 接收阵面极化写出证据 | 订阅期间 |
 | 0x34 | `SERVICE_TX_BEAM_POLARIZATION` | D→H | UFD45 发射阵面极化写出证据 | 订阅期间 |
 | 0x35 | `SERVICE_GLOBAL_SWEEP` | D→H | AFD01 系列和 UFD45 的 360° GLOBAL 名义扫描时长 | 接入时 + 1 Hz |
+| 0x36 | `SERVICE_DEVICE_MONITOR` | D→H | 设备温度通道能力与风扇状态 | 接入时 + 1 Hz |
 
 **定义帧（0x04/0x05/0x06/0x07/0x0C）**：下位机启动后立刻全量发送，之后每 5 秒重发一次（处理 UDP 丢包 / 上位机后接入）。上位机也可主动 `CONTROL` 请求重发。`PROFILE_SEMANTICS` 是 M13 扩展帧，不参与握手 ready 判定；旧上位机可忽略，旧下位机缺失时上位机按名称 fallback。
 
@@ -537,7 +538,7 @@ signal[N]:
   `LOCK` 与 `USED` 是两个独立维度，未参与解算的锁定信号仍应显示 C/N0。
 - 旧上位机把 0x0F/0x10 当 RawFrame 忽略；新上位机继续兼容 0x0D/0x0E 和旧 SDB。
 
-### 5.16 产品服务扩展 (0x20~0x2F / 0x33~0x35)
+### 5.16 产品服务扩展 (0x20~0x2F / 0x33~0x36)
 
 **用途**：为客户工作台提供稳定的产品语义。该扩展复用 v2 帧包络，但不依赖动态
 `CHANNEL_DEFINE/STATE_DEFINE` 名称；工程 Debug 与产品服务可以同时存在。上位机当前登记
@@ -599,7 +600,10 @@ beam_az, beam_el, snr                  float32 x3, deg/deg/dB
 - `gnss_fix`: 与 §5.11 `gps_fix` role 一致：`0=NO_FIX, 1=2D, 2=3D, 3=RTK_FIXED,
   4=DGNSS, 5=RTK_FLOAT, 6=STALE`。
 
-UFD45 的 `yaw`（bit8）取 Tracking 发布的有效业务航向。RF 相对航向接收锁定且波束已写出时，可上报当前 RF 航向。融合航向生效时，上报有效的融合航向。组合导航状态继续使用 Locate 的独立判断，`ALIGNING` 可以和有效业务航向同时出现。上位机总览用 bit8 判断航向读数和三维姿态。
+UFD45 的 `navigation_state`（bit3）取自 Locate 读到的新鲜 MS6222 `INSPVAXB` 组合导航状态。
+模块状态 `1` 上报 `ALIGNING`，状态 `3` 上报 `READY`。姿态帧缺失、过期或状态未知时上报 `UNAVAILABLE`。
+
+UFD45 的 `yaw`（bit8）取 Tracking 发布的有效业务航向。RF 相对航向接收锁定且波束已写出时，可上报当前 RF 航向。融合航向生效时，上报有效的融合航向。`ALIGNING` 可以和有效业务航向同时出现。上位机总览用 bit8 判断航向读数和三维姿态。
 
 #### 5.16.3 `SERVICE_SLOW_STATE` (0x22)
 
@@ -999,6 +1003,21 @@ AFD01 系列与 UFD45 在 Product Service 接入时及每秒可发送 360° GLOB
 设备按当前 GLOBAL 采样点数和实际调度周期计算名义时长。实际扫描时长仍取决于捕获、波束和接收链状态。
 总览使用新鲜有效的时长设定 1.5 倍的波束轨迹窗口。设备或遥测代际变更后重新获取此报告，
 缺少有效报告时使用原有轨迹规则。
+
+#### 5.16.18 `SERVICE_DEVICE_MONITOR` (0x36)
+
+AFD01 系列与 UFD45 的可选只读扩展。设备向 Product 订阅端在接入时及每秒发送完整监测报告，兼容既有 Product Identity 版本。旧上位机可忽略此命令，`0x23` 与 SDB 封装沿用既有格式。
+
+| 区段 | 小端格式 | 顺序 |
+| --- | --- | --- |
+| 头 | `<BIBB>`，7 B | `schema=1`, `report_uptime_ms`, `temperature_count`, `fan_count` |
+| 温度，0–7 项 | `<BBBIf>`，每项 11 B | `channel_id`, `source`, `valid`, `sample_uptime_ms`, `celsius` |
+| 风扇，0–2 项 | `<BBBBII>`，每项 12 B | `fan_index`, `metric`, `status`, `valid`, `sample_uptime_ms`, `value` |
+
+- 温度编号依次为 `1=converter`, `2=tx_array`, `3=rx_array`, `4=acu`, `5=lnb`, `6=buc`, `7=array`。来源枚举为 `1=LEGACY_0X23`, `2=SAMPLED`, `3=PROTOCOL_PENDING`, `4=SOURCE_PENDING`。编号 1–3 固定使用来源 1，由 `0x23` 提供原部件状态。编号 4–7 使用来源 2–4。只有来源 2 可置温度有效位，摄氏值须为有限浮点数。
+- 风扇编号 1、2 对应固定物理通道。读数类型为 `1=FG_RPM`、`2=PWM_DUTY`，数值分别为整数 RPM、百分之一百分点（`0..10000`）。状态为 `0=PENDING`, `1=READY`, `2=WARMING`, `3=NO_FEEDBACK`, `4=FAULT`, `5=DEFAULT_OUTPUT`, `6=OUTPUT_ERROR`。FG 使用状态 0–4，READY 必须携带有效值，WARMING 和 FAULT 可携带有效值。PWM 使用状态 0、1、5、6，仅 READY 携带有效值。PWM 数值表示驱动确认的输出开度。DEFAULT_OUTPUT 表示板级默认输出生效。
+- 温度与风扇各自禁止重复通道编号。`valid` 固定为 0 或 1。无效项的采样时刻与数值均为零。有效项使用原始设备采样时刻，按 u32 模运算，距报告时刻须小于半周期。有效 `0 °C`、`0%` 与 uptime 起点 0 是合法值。已经确认且持续生效的 PWM 可用本轮状态观测时刻。
+- AFD01 报告原三个 `0x23` 通道及各型号风扇。UFD45 的 ACU 温度取自 MCU 结温，LNB 与 BUC 温度分别取自各自的 UART 回报，阵列温度声明为协议待支持，并上报两路风扇。应用按来自当前连接和遥测代际的声明构建总览。连续缺报时保留本代际结构并标注过期。重复转发同一样本以原采样时刻判断时效。
 
 ### 5.17 Orbit/TLE 扩展 (0x30~0x31)
 

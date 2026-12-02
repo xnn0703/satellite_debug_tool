@@ -117,6 +117,11 @@ class ModemPowerController(QObject):
             return ModemPowerStatus.BUSY
         return result[1] if result is not None and result[0] == scope else ModemPowerStatus.READY
 
+    @property
+    def authorized(self) -> bool:
+        """当前会话已验证身份及 Modem 能力，供界面投影控件可见性。"""
+        return self._authority() is not None
+
     def _authority(self) -> ModemPowerScope | None:
         binding = self._binding
         attachment = binding.attachment
