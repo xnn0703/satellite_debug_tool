@@ -29,3 +29,14 @@ def qapplication_session():
 
     app = QApplication.instance() or QApplication([])
     yield app
+
+
+@pytest.fixture(autouse=True)
+def default_test_language(qapplication_session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """每项测试从中文翻译开始，语言切换用例可删除环境覆盖。"""
+    from satellite_debug_tool.i18n import LANGUAGE_ZH_CN, initialize_translation_manager
+
+    monkeypatch.setenv("SATELLITE_DEBUG_LOCALE", LANGUAGE_ZH_CN)
+    manager = initialize_translation_manager(qapplication_session)
+    if manager.effective_locale != LANGUAGE_ZH_CN or manager.preference != LANGUAGE_ZH_CN:
+        manager.set_preference(LANGUAGE_ZH_CN)

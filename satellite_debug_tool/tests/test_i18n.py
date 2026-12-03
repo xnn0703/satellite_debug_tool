@@ -754,3 +754,10 @@ def test_translation_catalog_is_complete_and_compiled():
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Translation catalog OK" in result.stdout
+
+
+def test_default_test_language_installs_chinese_translator():
+    from satellite_debug_tool.i18n import LANGUAGE_ZH_CN, get_translation_manager, tr
+
+    assert get_translation_manager().effective_locale == LANGUAGE_ZH_CN
+    assert tr("Offline") == "离线"

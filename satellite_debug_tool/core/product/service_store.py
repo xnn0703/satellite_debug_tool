@@ -1393,7 +1393,7 @@ class ProductServiceStore(QObject):
         if not self._enforce_stale:
             return False
         received = self._received.get(key)
-        return received is None or now - received > threshold
+        return received is None or now >= received + threshold
 
     @staticmethod
     def _static(mask: int, bit: int, value, timestamp: int):

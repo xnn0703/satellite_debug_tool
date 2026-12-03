@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import time
+from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QObject, Signal
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 from satellite_debug_tool.core.comm import EndpointDatagram, UdpEndpointBroker
 from satellite_debug_tool.core.product import ControlMode
+from satellite_debug_tool.core.product.service_store import PRODUCT_FAST_STATE_STALE_SECONDS
 from satellite_debug_tool.core.profile import ProfileStore
 from satellite_debug_tool.i18n import tr
 from satellite_debug_tool.core.protocol import (
@@ -133,6 +135,18 @@ def _seed_service(
     )
 
 
+def _deliver_readback_timeout(view: CustomerRfControlView, deadline: float, monkeypatch) -> None:
+    from satellite_debug_tool.core.product import service_store
+    from satellite_debug_tool.ui import customer_rf_control_view
+
+    assert view._readback_expiry.isActive()
+    with monkeypatch.context() as clock:
+        now = SimpleNamespace(monotonic=lambda: deadline)
+        clock.setattr(service_store, "time", now)
+        clock.setattr(customer_rf_control_view, "time", now)
+        view._readback_expiry.timeout.emit()
+
+
 def test_manual_controls_wait_for_manual_readback(app) -> None:
     live = _LiveDouble()
     view = CustomerRfControlView(live)
@@ -169,7 +183,9 @@ def test_manual_controls_wait_for_manual_readback(app) -> None:
 
 
 @pytest.mark.parametrize("hardware_type", ("afd01", "ufd45"))
-def test_pointing_parameters_follow_capability_and_beam_requires_actual_manual_mode(app, hardware_type: str) -> None:
+def test_pointing_parameters_follow_capability_and_beam_requires_actual_manual_mode(
+    app, hardware_type: str, monkeypatch,
+) -> None:
     live = _LiveDouble(hardware_type=hardware_type)
     view = CustomerRfControlView(live)
     caps = (
@@ -236,7 +252,9 @@ def test_pointing_parameters_follow_capability_and_beam_requires_actual_manual_m
     assert view._beam_role.model().item(0).isEnabled()
     assert view._beam_role.model().item(1).isEnabled()
 
-    QTest.qWait(1070)
+    received = view._last_snapshot.operation.control_mode.received_monotonic_s
+    assert received is not None
+    _deliver_readback_timeout(view, received + PRODUCT_FAST_STATE_STALE_SECONDS, monkeypatch)
     assert not view._manual_btn.isChecked()
     assert not view._beam_apply.isEnabled()
     assert apply.isEnabled()
@@ -642,7 +660,7 @@ def test_ufd45_rf_view_applies_new_geo_while_customer_recorder_is_ready(app, mon
         view.close()
 
 
-def test_ufd45_v9_target_source_readback_expires(app) -> None:
+def test_ufd45_v9_target_source_readback_expires(app, monkeypatch) -> None:
     live = _LiveDouble(hardware_type="ufd45")
     _seed_service(
         live, manual=True, service_protocol=9,
@@ -658,7 +676,9 @@ def test_ufd45_v9_target_source_readback_expires(app) -> None:
     assert view._geo_apply.isEnabled()
     assert not store.feed(report)
 
-    QTest.qWait(350)
+    received = view._last_snapshot.operation.control_mode.received_monotonic_s
+    assert received is not None
+    _deliver_readback_timeout(view, received + PRODUCT_FAST_STATE_STALE_SECONDS, monkeypatch)
     assert not view._manual_btn.isChecked()
     assert not view._auto_btn.isChecked()
     assert not view._manual_btn.isEnabled()
@@ -824,7 +844,7 @@ def test_pending_array_switch_is_cancelled_on_device_scope_change(app) -> None:
     assert view._transaction_state.text() == tr("Operation cancelled because the device session changed")
 
 
-def test_array_switch_requires_fresh_readback(app) -> None:
+def test_array_switch_requires_fresh_readback(app, monkeypatch) -> None:
     live = _LiveDouble()
     view = CustomerRfControlView(live)
     _seed_service(
@@ -840,7 +860,9 @@ def test_array_switch_requires_fresh_readback(app) -> None:
     assert switch.isEnabled()
     assert switch.isChecked()
 
-    QTest.qWait(1070)
+    expires = store.rf_actuation_expiry_monotonic_s
+    assert expires is not None
+    _deliver_readback_timeout(view, expires, monkeypatch)
     assert not switch.isEnabled()
     assert not switch.isChecked()
     switch.click()

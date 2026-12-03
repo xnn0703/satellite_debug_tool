@@ -1697,6 +1697,7 @@ def test_fixture_workspace_runtime_retranslates_dynamic_status(
     from itertools import combinations
 
     from PySide6.QtCore import QPoint, QRect
+    from PySide6.QtWidgets import QSplitter
 
     from satellite_debug_tool.core.production import (
         FixtureCalibrationStore,
@@ -1726,11 +1727,15 @@ def test_fixture_workspace_runtime_retranslates_dynamic_status(
     dialog.setStyleSheet(qss.build("light", "small"))
     workspace = dialog.workspace
     workspace.set_theme("light", "small")
+    # 轨迹组横向尺寸可随本机字体变宽，手动控制仍应完整显示。
+    workspace._trajectory_group.setMinimumWidth(660)
     for spin in workspace._absolute_targets.values():
         spin.setValue(spin.minimum())
     dialog.resize(960, 620)
     dialog.show()
     qapp.processEvents()
+    splitter = workspace.findChild(QSplitter)
+    splitter.setSizes([438, 520])
     assert workspace._profile_status.text().startswith("档案有效")
 
     def assert_critical_controls_and_readouts_fit():

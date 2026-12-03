@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from itertools import count
 import json
 from pathlib import Path
 import shutil
+from types import SimpleNamespace
 
 from docx import Document
 import pytest
 from PySide6.QtWidgets import QFileDialog, QInputDialog
 
 from satellite_debug_tool.core.production import AttemptStatus, BatchStatus, ProductionRecipe, ProductionResultStore
+from satellite_debug_tool.core.production import result_store as result_store_module
 from satellite_debug_tool.core.production.archive import ARCHIVE_INDEX_NAME, ARCHIVE_SCHEMA
 from satellite_debug_tool.core.production.stage_aggregation import (
     AttemptSelection,
@@ -29,6 +32,14 @@ from satellite_debug_tool.ui.production_stage_aggregation_dialog import Producti
 _UID = "003500263133510D38363433"
 _UID_WORDS = (0x00350026, 0x3133510D, 0x38363433)
 _OTHER_UID = "111111112222222233333333"
+
+
+@pytest.fixture(autouse=True)
+def archive_observation_clock(monkeypatch):
+    # Persist a positive observation window without relying on clock resolution.
+    # Only the result store uses this clock; recorder and fleet retain real time.
+    ticks = count(1_000_000_000, 1_000_000_000)
+    monkeypatch.setattr(result_store_module, "time", SimpleNamespace(monotonic_ns=ticks.__next__))
 
 
 def _capture(path: Path, *frames: bytes) -> None:
@@ -233,8 +244,11 @@ def test_duplicate_attempt_requires_explicit_selection_and_keeps_both(tmp_path):
     device = summarize_stage_batches(batches).devices[0]
     assert device.overall_verdict == "selection_required"
     cell = device.cells[0]
-    assert [candidate.verdict for candidate in cell.candidates] == ["fail", "pass"]
-    chosen = cell.candidates[1]
+    candidates_by_source = {candidate.source_id: candidate for candidate in cell.candidates}
+    assert {key: candidate.verdict for key, candidate in candidates_by_source.items()} == {
+        batches[0].source_id: "fail", batches[1].source_id: "pass",
+    }
+    chosen = candidates_by_source[batches[1].source_id]
     key = ("TERM-01", "fixed", "static_acquisition")
     selection = AttemptSelection(chosen.source_id, chosen.attempt.attempt_id, "Replacement run accepted", "2026-11-02T00:20:00Z")
     resolved = summarize_stage_batches(batches, selections={key: selection}).devices[0]
@@ -266,7 +280,7 @@ def test_orphan_uid_recording_attaches_to_known_serial_as_evidence_only(tmp_path
     assert orphan["archive_status"] == "aborted"
     assert orphan["associated_serial_number"] == "TERM-01"
     assert orphan["device_uids"] == (_UID,)
-    assert not summary.sources[0].attempts
+    assert not next(batch for batch in summary.sources if batch.directory == aborted.resolve()).attempts
     assert summary.devices[0].fixed_verdict == "missing"
     assert summary.devices[0].overall_verdict == "missing"
 
@@ -306,6 +320,15 @@ def test_vehicle_reference_missing_after_archive_move_blocks_aggregate_pass(tmp_
     device = summarize_stage_batches([load_stage_batch(source)]).devices[0]
     assert device.vehicle_verdict == "incomplete"
     assert device.cells[0].decision.evidence_issues == ("vehicle_reference_missing",)
+
+
+def test_zero_length_observation_cannot_support_a_passing_summary(tmp_path, monkeypatch):
+    monkeypatch.setattr(result_store_module, "time", SimpleNamespace(monotonic_ns=lambda: 1_000_000_000))
+    source = tmp_path / "source"
+    _batch(source, "static_acquisition", stage="fixed")
+    device, = summarize_stage_batches([load_stage_batch(source)]).devices
+    assert device.fixed_verdict == "incomplete"
+    assert device.cells[0].decision.evidence_issues == ("observation_window_missing",)
 
 
 def test_summary_dialog_selects_an_attempt_without_editing_device_identity(tmp_path, monkeypatch):

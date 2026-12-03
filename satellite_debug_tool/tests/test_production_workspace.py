@@ -1081,8 +1081,13 @@ def test_changing_device_quantity_reflows_existing_endpoint_panels(qapp, setting
         if count == 3:
             assert workspace._devices_layout.getItemPosition(2) == (1, 0, 1, 2)
     assert workspace._devices_layout.getItemPosition(1) == (0, 1, 1, 1)
+    workspace._footer_status.setText(
+        "Waiting for current DUT identity and full analysis capture: "
+        + ", ".join(f"AFD01-REFLOW-{slot} (analysis capture pending)" for slot in range(1, 5))
+    )
     workspace.resize(900, 800)
     qapp.processEvents()
+    assert workspace.width() == 900
     assert workspace._devices_layout.getItemPosition(1) == (1, 0, 1, 1)
     assert workspace._snr_panels[2] is panels[2]
     assert workspace._snr_panels[2].serial_number == "AFD01-REFLOW-2"

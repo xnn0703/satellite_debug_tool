@@ -650,9 +650,10 @@ class CustomerRfControlView(QWidget):
     def _watch_readback_expiry(self, deadline: Optional[float]) -> None:
         if not self._view_active or deadline is None:
             return
-        remaining = ceil((deadline - time.monotonic()) * 1000)
+        # 快照仍有效时可能已跨过截止点，保留一次按当前新鲜度刷新的机会。
+        remaining = max(1, ceil((deadline - time.monotonic()) * 1000))
         scheduled = self._readback_expiry.remainingTime()
-        if remaining > 0 and (scheduled < 0 or remaining < scheduled):
+        if scheduled < 0 or remaining < scheduled:
             self._readback_expiry.start(remaining)
 
     def _refresh_array_controls(self, service: CustomerServiceState, operation_ready: bool) -> None:

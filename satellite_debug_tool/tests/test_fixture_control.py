@@ -136,9 +136,9 @@ def test_geo_motion_checks_confirmed_start_before_udp(qapplication_session, proo
     profile = fixture_model_preset("lingjing-a6-200mm").create_profile()
     config = replace(profile.to_motion_config(), stationary_window_ms=20, feedback_fresh_ms=2000)
     transport = _FakeSocket()
-    clock_offset_ns = 0
+    now_ns = 1_000_000_000
     controller = DirectMotionPlatformController(
-        config, socket_factory=lambda: transport, clock_ns=lambda: time.monotonic_ns() + clock_offset_ns,
+        config, socket_factory=lambda: transport, clock_ns=lambda: now_ns,
     )
     worker = FixtureControlWorker(profile, controller_factory=lambda _profile: controller)
     results = {}
@@ -146,15 +146,16 @@ def test_geo_motion_checks_confirmed_start_before_udp(qapplication_session, proo
     worker.request_finished.connect(lambda request_id, result: results.update({request_id: result}))
     worker.request_failed.connect(lambda request_id, error: failures.update({request_id: error}))
 
-    def feedback(pulses: tuple[int, ...], sequence: int) -> None:
-        previous_ns = controller.snapshot.feedback_monotonic_ns
+    def feedback(pulses: tuple[int, ...], sequence: int, *, advance_ms: int = 1) -> None:
+        nonlocal now_ns
+        now_ns += advance_ms * 1_000_000
+        expected_ns = now_ns
         transport.feedback(_feedback_frame(pulses, sequence=sequence, controller_time=sequence))
-        assert _wait_until(qapp, lambda: controller.snapshot.feedback_monotonic_ns > previous_ns)
+        assert _wait_until(qapp, lambda: controller.snapshot.feedback_monotonic_ns == expected_ns)
 
     def settle(pulses: tuple[int, ...], sequence: int) -> None:
         feedback(pulses, sequence)
-        time.sleep(config.stationary_window_ms / 1000.0)
-        feedback(pulses, sequence + 1)
+        feedback(pulses, sequence + 1, advance_ms=config.stationary_window_ms)
 
     center_pulses = solve_actuator_targets(config, config.center_pose).pulses
     target_pose = replace(config.center_pose, pitch_deg=1.0)
@@ -175,11 +176,11 @@ def test_geo_motion_checks_confirmed_start_before_udp(qapplication_session, proo
         cancelled = threading.Event()
 
         def change_at_dispatch(_request_id: str, _request_type: str) -> None:
-            nonlocal clock_offset_ns
+            nonlocal now_ns
             if proof_state == "cancelled":
                 cancelled.set()
             if proof_state == "stale_feedback":
-                clock_offset_ns = (config.feedback_fresh_ms + 1) * 1_000_000
+                now_ns += (config.feedback_fresh_ms + 1) * 1_000_000
 
         worker.request_started.connect(change_at_dispatch, Qt.ConnectionType.DirectConnection)
         if proof_state == "generation":
