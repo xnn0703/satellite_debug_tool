@@ -1145,12 +1145,13 @@ class FixtureDebugWorkspace(QWidget):
             )
         self._manual_labels["duration"] = QLabel(tr("Total completion time"))
         self._manual_labels["duration"].setBuddy(self._duration)
-        layout.addWidget(self._manual_labels["duration"], 4, 0)
-        layout.addWidget(self._duration, 4, 1)
-        layout.addWidget(self._closed_loop, 5, 0, 1, 2)
-        layout.addWidget(self._move, 6, 0, 1, 2)
-        layout.addWidget(self._center, 7, 0, 1, 2)
-        layout.addWidget(self._reset, 8, 0, 1, 2)
+        # 时长标签和输入框各占整行，字体和翻译变化时各自使用完整列宽。
+        layout.addWidget(self._manual_labels["duration"], 4, 0, 1, 2)
+        layout.addWidget(self._duration, 5, 0, 1, 2)
+        layout.addWidget(self._closed_loop, 6, 0, 1, 2)
+        layout.addWidget(self._move, 7, 0, 1, 2)
+        layout.addWidget(self._center, 8, 0, 1, 2)
+        layout.addWidget(self._reset, 9, 0, 1, 2)
         return group
 
     def _build_trajectory_group(self) -> QGroupBox:

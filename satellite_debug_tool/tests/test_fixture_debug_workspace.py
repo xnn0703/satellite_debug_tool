@@ -1735,7 +1735,9 @@ def test_fixture_workspace_runtime_retranslates_dynamic_status(
     dialog.show()
     qapp.processEvents()
     splitter = workspace.findChild(QSplitter)
+    splitter.widget(0).setMaximumWidth(438)
     splitter.setSizes([438, 520])
+    workspace._manual_group.layout().setColumnMinimumWidth(1, 180)
     assert workspace._profile_status.text().startswith("档案有效")
 
     def assert_critical_controls_and_readouts_fit():
@@ -1753,6 +1755,9 @@ def test_fixture_workspace_runtime_retranslates_dynamic_status(
             assert spin.suffix().strip() == "°"
             editor = spin.lineEdit()
             assert editor.fontMetrics().horizontalAdvance(editor.text()) <= editor.width()
+        assert workspace._duration.visibleRegion().boundingRect() == workspace._duration.rect()
+        duration_editor = workspace._duration.lineEdit()
+        assert duration_editor.fontMetrics().horizontalAdvance(duration_editor.text()) <= duration_editor.width()
 
         readouts = (
             workspace._reference_attitude,
@@ -1778,6 +1783,14 @@ def test_fixture_workspace_runtime_retranslates_dynamic_status(
     assert workspace._manual_labels["roll"].text() == "Target roll"
     assert workspace._manual_labels["pitch"].text() == "Target pitch"
     assert workspace._manual_labels["yaw"].text() == "Target yaw"
+    duration_label = workspace._manual_labels["duration"]
+    assert duration_label.text() == "Total completion time"
+    # 原生 Windows 报告该英文标签有 273 px 的文字宽度。
+    for font_px in range(10, 41):
+        duration_label.setStyleSheet(f"font-size: {font_px}px;")
+        if duration_label.fontMetrics().horizontalAdvance(duration_label.text()) >= 273:
+            break
+    assert duration_label.fontMetrics().horizontalAdvance(duration_label.text()) >= 273
 
     workspace._on_ms_connection_changed(True, "MS-TEST")
     assert "Waiting for attitude" in workspace._reference_attitude.text()
