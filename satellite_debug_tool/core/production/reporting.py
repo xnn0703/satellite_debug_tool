@@ -25,8 +25,15 @@ from docx.shared import Cm, Mm, Pt, RGBColor
 
 from satellite_debug_tool import __app_name_cn__, __version__
 
+from .archive import (
+    read_recording_metadata,
+    sanitize_path_component,
+    stage_artifact_basename,
+    stage_identity_component,
+)
 from .models import AttemptStatus, BatchStatus
 from .presentation import tracking_reason_text
+from .recipe import VEHICLE_TEST_IDS
 from .report_analysis import build_report_analysis, project_attempt_outcomes, render_report_charts
 from .result_store import ProductionResultStore, ResultStoreError
 
@@ -39,7 +46,6 @@ _TERMINAL_ATTEMPT_STATUSES = {
     AttemptStatus.ABORTED.value,
 }
 _FORMAL_VERDICTS = {"PASS", "FAIL", "INCOMPLETE", "ABORTED"}
-_INVALID_PATH_CHARACTERS = re.compile(r"[<>:\"/\\|?*\x00-\x1f]")
 
 
 
@@ -80,14 +86,6 @@ class ReportArtifact:
 
 
 
-def sanitize_path_component(value: object, *, fallback: str = "unknown") -> str:
-    text = _INVALID_PATH_CHARACTERS.sub("_", str(value or "").strip())
-    text = re.sub(r"\s+", "_", text).strip(" ._")
-    if text in {"", ".", ".."}:
-        return fallback
-    return text[:128]
-
-
 def automatic_device_verdict(attempts: Sequence[Mapping[str, Any]]) -> str:
     statuses = {str(item.get("status", "")) for item in attempts}
     if not statuses or any(status not in _TERMINAL_ATTEMPT_STATUSES for status in statuses):
@@ -122,11 +120,13 @@ class ProductionReportService:
         batch_output_dir: str | Path,
         report_root: str | Path,
         branding: ReportBranding = ReportBranding(),
+        stage: str = "",
     ) -> None:
         self.store = store
         self.batch_output_dir = Path(batch_output_dir).expanduser().resolve()
         self.report_root = Path(report_root).expanduser().resolve()
         self.branding = branding
+        self.stage = stage
 
     def archive_batch(self, batch_id: str, *, progress=None) -> tuple[ReportArtifact, ...]:
         batch = self.store.get_batch(batch_id)
@@ -180,26 +180,29 @@ class ProductionReportService:
             )
         verdict = str(frozen["automatic_verdict"])
         final_verdict = str(snapshot.get("report_verdict", verdict))
+        records = self.store.list_report_artifacts(batch_id, serial_number)
+        committed = next((
+            record for record in reversed(records)
+            if record["status"] in {"generated_v1", "reviewed_v2", "not_generated"}
+        ), None)
+        if committed is not None:
+            return self._committed_artifact(frozen, committed)
+
         directory = self._artifact_directory(snapshot)
+        document_path: Optional[Path] = None
+        status = "generated_v1" if verdict in _FORMAL_VERDICTS else "not_generated"
+        if status == "generated_v1":
+            document_path = directory / _report_document_name(snapshot, "")
+            if document_path.exists() and not any(
+                item["version"] == 1 and item["status"] == "generation_failed"
+                for item in records
+            ):
+                raise ResultStoreError(f"report artifact already exists: {document_path.name}")
         directory.mkdir(parents=True, exist_ok=True)
         report_stage("packaging")
         evidence_path, evidence_entries = self._write_evidence_zip(snapshot, directory)
-        document_path: Optional[Path] = None
-        status = "generated_v1" if verdict in _FORMAL_VERDICTS else "not_generated"
         try:
-            if verdict in _FORMAL_VERDICTS:
-                document_path = directory / _report_document_name(snapshot, "")
-                if document_path.exists():
-                    records = self.store.list_report_artifacts(batch_id, serial_number)
-                    failed = any(
-                        item["version"] == 1 and item["status"] == "generation_failed"
-                        for item in records
-                    )
-                    if not failed:
-                        raise ResultStoreError(
-                            f"report artifact already exists: {document_path.name}"
-                        )
-                    document_path.unlink()
+            if document_path is not None:
                 report_stage("document")
                 self._write_docx(snapshot, document_path, version=1, review=None)
             manifest_path = self._write_manifest(
@@ -257,6 +260,40 @@ class ProductionReportService:
             document_path=document_path,
             evidence_path=evidence_path,
             manifest_path=manifest_path,
+        )
+
+    @staticmethod
+    def _committed_artifact(
+        frozen: Mapping[str, Any], record: Mapping[str, Any],
+    ) -> ReportArtifact:
+        serial = str(record["serial_number"])
+        version = int(record["version"])
+        status = str(record["status"])
+
+        def require_file(key: str) -> Path:
+            path = Path(record[key])
+            if not path.is_file():
+                raise ResultStoreError(
+                    f"committed report artifact is missing: {serial} V{version:02d} "
+                    f"({key}: {record[key] or 'path unavailable'})"
+                )
+            return path
+
+        document = None if status == "not_generated" else require_file("document_path")
+        evidence = require_file("evidence_path")
+        manifest = require_file("manifest_path")
+        return ReportArtifact(
+            batch_id=str(record["batch_id"]),
+            serial_number=serial,
+            report_id=str(frozen["report_id"]),
+            version=version,
+            status=status,
+            automatic_verdict=str(frozen["automatic_verdict"]),
+            final_verdict=str(record["final_verdict"]),
+            directory=manifest.parent,
+            document_path=document,
+            evidence_path=evidence,
+            manifest_path=manifest,
         )
 
     def review(
@@ -363,12 +400,16 @@ class ProductionReportService:
         date_text = finished.astimezone().strftime("%Y%m%d")
         model = str(device.get("hardware_type") or batch["recipe_json"].get("product") or "unknown").upper()
         safe_model = sanitize_path_component(model)
-        safe_serial = sanitize_path_component(serial_number)
+        safe_serial = stage_identity_component(serial_number) if self.stage else sanitize_path_component(serial_number)
         safe_batch = sanitize_path_component(batch_id)
         report_id = f"RPT-{date_text}-{safe_model}-{safe_serial}-{safe_batch}"
         document_basename = (
             f"{safe_model}_{safe_serial}_测试报告_{finished.astimezone().strftime('%Y%m%d%H%M')}"
         )
+        if self.stage:
+            document_basename = stage_artifact_basename(
+                serial_number, self.stage, finished.astimezone()
+            )
         configuration = _read_json_file(self.batch_output_dir / "production_configuration.json")
         branding = self.branding.to_mapping()
         configured_branding = configuration.get("station_profile", {}).get("report_branding")
@@ -381,7 +422,9 @@ class ProductionReportService:
                 }
             )
         events = self.store.list_events(batch_id)
-        sdb_files = self._device_sdb_files_for_serial(serial_number)
+        sdb_files = self._device_sdb_files_for_serial(
+            serial_number, stage=self.stage, uid=str(device.get("device_uid") or ""),
+        )
         analysis = build_report_analysis(
             sdb_files,
             attempts,
@@ -392,7 +435,7 @@ class ProductionReportService:
             int(item.get("product_samples", 0)) + int(item.get("legacy_samples", 0))
             for item in analysis.get("source_files", [])
         )
-        quality_reasons: list[str] = []
+        quality_reasons = self._vehicle_reference_quality(attempts, events)
         if not sdb_files:
             quality_reasons.append("device SDB is missing")
         if analysis.get("source_errors"):
@@ -429,6 +472,9 @@ class ProductionReportService:
             "schema_version": 3,
             "report_id": report_id,
             "document_basename": document_basename,
+            **({
+                "stage": self.stage, "stage_identity_component": safe_serial,
+            } if self.stage else {}),
             "automatic_verdict": verdict,
             "report_verdict": report_verdict,
             **project_attempt_outcomes(attempts),
@@ -452,6 +498,44 @@ class ProductionReportService:
             },
         }
 
+    def _vehicle_reference_quality(
+        self, attempts: Sequence[Mapping[str, Any]], events: Sequence[Mapping[str, Any]]
+    ) -> list[str]:
+        vehicle_attempts = [
+            attempt for attempt in attempts
+            if attempt["test_id"] in VEHICLE_TEST_IDS and attempt.get("started_monotonic_ns") is not None
+        ]
+        if not vehicle_attempts:
+            return []
+        started = [event for event in events if event["event_type"] == "vehicle_reference_started"]
+        finished = [event["payload_json"] for event in events if event["event_type"] == "vehicle_reference_finished"]
+        if self.stage != "vehicle" and not started and not finished:
+            return []
+        finished_by_path = {str(payload.get("reference_path") or ""): payload for payload in finished}
+        paths = set()
+        for attempt in vehicle_attempts:
+            reference = next((
+                event for event in reversed(started)
+                if event["monotonic_ns"] <= attempt["started_monotonic_ns"]
+            ), None)
+            if reference is None:
+                paths.add("" if started or not finished else str(finished[-1].get("reference_path") or ""))
+            else:
+                paths.add(str(reference["payload_json"].get("reference_path") or ""))
+        reasons = []
+        for path in sorted(paths):
+            result = finished_by_path.get(path, {})
+            directory = (self.batch_output_dir / path).resolve()
+            if (
+                not path
+                or result.get("status") != "complete"
+                or not directory.is_relative_to(self.batch_output_dir)
+                or not (directory / "manifest.json").is_file()
+            ):
+                detail = f"：{path}" if path else ""
+                reasons.append(f"车载 MS-6222 参考录制收尾证据不完整{detail}")
+        return reasons
+
     def _artifact_directory(self, snapshot: Mapping[str, Any]) -> Path:
         batch = snapshot["batch"]
         device = snapshot["device"]
@@ -462,7 +546,7 @@ class ProductionReportService:
             self.report_root
             / date_dir
             / sanitize_path_component(model)
-            / sanitize_path_component(device["serial_number"])
+            / (snapshot.get("stage_identity_component") or sanitize_path_component(device["serial_number"]))
             / sanitize_path_component(batch["batch_id"])
         )
 
@@ -545,13 +629,42 @@ class ProductionReportService:
         }
 
     def _device_sdb_files(self, snapshot: Mapping[str, Any]) -> tuple[Path, ...]:
-        return self._device_sdb_files_for_serial(str(snapshot["device"]["serial_number"]))
+        device = snapshot["device"]
+        return self._device_sdb_files_for_serial(
+            str(device["serial_number"]), stage=str(snapshot.get("stage", "")),
+            uid=str(device.get("device_uid") or ""),
+        )
 
-    def _device_sdb_files_for_serial(self, serial: str) -> tuple[Path, ...]:
-        candidates = self.batch_output_dir / "devices" / serial / "evidence"
-        if not candidates.is_dir():
+    def _device_sdb_files_for_serial(
+        self, serial: str, *, stage: str = "", uid: str = "",
+    ) -> tuple[Path, ...]:
+        root = self.batch_output_dir / "devices"
+        if not root.is_dir():
             return ()
-        return tuple(sorted(path for path in candidates.glob("*.sdb") if path.is_file()))
+        legacy = sanitize_path_component(serial)
+        if not stage:
+            directories = {root / serial / "evidence", root / legacy / "evidence"}
+            return tuple(sorted(
+                path for directory in directories for path in directory.glob("*.sdb") if path.is_file()
+            ))
+
+        stage_identity = stage_identity_component(serial)
+        candidates = []
+        for device_directory in root.iterdir():
+            if device_directory.name not in {serial, legacy, stage_identity}:
+                continue
+            for path in (device_directory / "evidence").glob("*.sdb"):
+                if not path.is_file():
+                    continue
+                metadata = read_recording_metadata(path)
+                if metadata:
+                    if metadata.get("serial_number") == serial and (
+                        not uid or metadata.get("device_uid") == uid
+                    ):
+                        candidates.append(path)
+                elif device_directory.name in {serial, stage_identity}:
+                    candidates.append(path)
+        return tuple(sorted(candidates))
 
     def _write_manifest(
         self,
@@ -563,12 +676,13 @@ class ProductionReportService:
         review: Optional[Mapping[str, Any]] = None,
     ) -> Path:
         reports = []
-        document_paths = set()
-        document_paths.update(directory.glob(f"{snapshot['report_id']}_V*.docx"))
-        document_paths.update(
-            directory.glob(f"{snapshot.get('document_basename') or snapshot['report_id']}*.docx")
+        prefixes = (
+            f"{snapshot['report_id']}_V",
+            snapshot.get("document_basename") or snapshot["report_id"],
         )
-        for path in sorted(document_paths):
+        for path in sorted(directory.glob("*.docx")):
+            if not path.name.startswith(prefixes):
+                continue
             reports.append({"name": path.name, "sha256": _sha256_file(path)})
         payload = {
             "schema": "satellite-debug-tool/device-report-manifest",

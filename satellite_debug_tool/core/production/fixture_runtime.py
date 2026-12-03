@@ -98,6 +98,18 @@ class FixtureRuntime(QObject):
         for fixture in self._facts:
             self.set_state(fixture, FixtureRuntimeState.NEEDS_BINDING, "")
 
+    def bind_vehicle_reference(self, reference) -> None:
+        self.clear_bindings()
+        self._reference_profile_id = reference.profile_id
+        self.set_state(
+            "reference", FixtureRuntimeState.CONFIGURED,
+            f"{reference.serial_port} @ {reference.baud_rate}",
+        )
+        self.set_state(
+            "vehicle", FixtureRuntimeState.CONFIGURED,
+            "Operator confirmation required before vehicle motion",
+        )
+
     def set_state(
         self,
         fixture: str,

@@ -15,6 +15,7 @@ from satellite_debug_tool.core.production import (
     FixtureRuntimeState,
     ResultStoreError,
 )
+from satellite_debug_tool.core.production.vehicle_execution_hardware import VehicleReferenceCalibration
 from satellite_debug_tool.tests.test_production_configuration_workspace import _catalog
 from satellite_debug_tool.tests.test_production_recipe import valid_recipe
 from satellite_debug_tool.ui.production_workspace import ProductionWorkspace
@@ -67,7 +68,7 @@ def test_created_batch_keeps_frozen_recipe_and_ready_facts_after_catalog_changes
     products, powers, references, stations = catalog.load_full_catalog()
     catalog.save_catalog(
         [replace(products[0], revision=2, supply_voltage_v=18.0,
-                 tests={"locked_drive": {"enabled": True}})],
+                 tests={"locked_rocking": {"enabled": True}})],
         [replace(powers[0], revision=2, host="192.168.1.109")],
         [replace(stations[0], revision=2)],
         references,
@@ -141,14 +142,28 @@ def test_bench_fixture_lights_use_runtime_facts_and_keep_unrelated_vehicle_gray(
     assert workspace._fixture_runtime.fact("vehicle").state is state
 
 
-def test_vehicle_recipe_marks_manual_gate_red_and_ready_bench_fixtures_gray(layout_workspace) -> None:
+def test_vehicle_recipe_shows_reference_and_operator_gate_without_bench_fixtures(layout_workspace) -> None:
     workspace, catalog = layout_workspace
     products, powers, references, stations = catalog.load_full_catalog()
+    vehicle_reference = replace(
+        references[0], profile_id="ms6222-vehicle", display_name="车载 MS-6222",
+        serial_port="COM8", installation_id="vehicle-installation", calibration_id="vehicle-alignment",
+    )
+    calibration = VehicleReferenceCalibration("vehicle-alignment", (0.0, 0.0, 0.0))
+    workspace._settings.set(
+        "production.vehicle_reference_calibrations", {vehicle_reference.sha256: calibration.to_payload()},
+    )
     catalog.save_catalog(
         [replace(products[0], tests={"locked_drive": {"enabled": True}})],
-        powers, stations, references,
+        powers, stations, [*references, vehicle_reference],
     )
     workspace.refresh_production_configurations()
+    workspace._vehicle_reference_combo.setCurrentIndex(
+        workspace._vehicle_reference_combo.findData(vehicle_reference.profile_id)
+    )
+    assert workspace.recipe.stage == "vehicle"
+    assert workspace._resolved_configuration.reference_profile == vehicle_reference
+    workspace._fixture_runtime.set_state("power", FixtureRuntimeState.READY, "bench power feedback")
     workspace._fixture_runtime.set_state("motion", FixtureRuntimeState.READY, "controller feedback confirmed")
     workspace._fixture_runtime.set_state("reference", FixtureRuntimeState.READY, "valid reference frames")
 
@@ -157,8 +172,10 @@ def test_vehicle_recipe_marks_manual_gate_red_and_ready_bench_fixtures_gray(layo
     assert rendered["vehicle"].state_source == "Manual gate"
     assert "Operator confirmation required" in rendered["vehicle"].evidence
     assert rendered["motion"].level == "irrelevant"
-    assert rendered["reference"].level == "irrelevant"
-    assert rendered["power"].level == "pending"
+    assert rendered["reference"].level == "good"
+    assert rendered["reference"].state_source == "Ready"
+    assert "valid reference frames" in rendered["reference"].evidence
+    assert rendered["power"].level == "irrelevant"
 
     workspace._fixture_runtime.set_state("vehicle", FixtureRuntimeState.READY, "operator confirmed")
     ready = {item.fixture_id: item for item in workspace._fixture_strip.fixtures}

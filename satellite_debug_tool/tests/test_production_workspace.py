@@ -459,7 +459,7 @@ def test_batch_creation_reports_evidence_recorder_start_failure(
     monkeypatch.setattr(
         workspace._fleet,
         "arm_batch_recording",
-        lambda _batch_id, _output: False,
+        lambda _batch_id, _output, *, stage="": False,
     )
 
     workspace._on_create_batch()
@@ -553,7 +553,7 @@ def test_batch_creation_reports_existing_evidence_owner_without_partial_batch(
     monkeypatch.setattr(
         workspace._fleet,
         "arm_batch_recording",
-        lambda _batch_id, _output: (_ for _ in ()).throw(
+        lambda _batch_id, _output, *, stage="": (_ for _ in ()).throw(
             RuntimeError("fleet evidence recording already belongs to another batch")
         ),
     )
@@ -664,6 +664,80 @@ def test_one_online_device_can_start_and_late_device_does_not_join(
     assert workspace._abort_archive is None or not workspace._abort_archive.isRunning()
     assert workspace.shutdown()
     workspace.close()
+
+
+def test_vehicle_only_start_reads_sn_and_uid_without_bench_or_previous_batch(
+    qapp, settings, tmp_path: Path, monkeypatch,
+) -> None:
+    from dataclasses import replace
+
+    from satellite_debug_tool.core.production import BatchStatus, FleetDatagram
+    from satellite_debug_tool.core.production.vehicle_execution_hardware import (
+        VehicleExecutionHardware,
+        VehicleReferenceCalibration,
+    )
+    from satellite_debug_tool.tests.test_production_configuration_workspace import _catalog
+    from satellite_debug_tool.tests.test_production_fleet import _hardware_identity, _identity
+    from satellite_debug_tool.ui.production_workspace import ProductionWorkspace
+
+    catalog = _catalog(tmp_path / "vehicle-catalog.json")
+    products, _, references, _ = catalog.load_full_catalog()
+    template = replace(products[0], tests={"locked_drive": {"enabled": True, "duration_s": 30}})
+    catalog.save_catalog([template], [], [], references)
+    reference = references[0]
+    settings.set("production.product_template_id", template.template_id)
+    settings.set("production.vehicle_reference_calibrations", {
+        reference.sha256: VehicleReferenceCalibration(reference.calibration_id, (0, 0, 0)).to_payload()
+    })
+    prepared = []
+    monkeypatch.setattr(VehicleExecutionHardware, "start", lambda self: prepared.append(self))
+    workspace = ProductionWorkspace(settings, configuration_store=catalog)
+    workspace._batch_id_edit.setText("VEHICLE-OFFLINE-NO-DESK-RESULTS")
+    workspace._operator_edit.setText("operator")
+    workspace._output_edit.setText(str(tmp_path / "car-only-output"))
+    assert workspace.recipe.stage == "vehicle"
+    assert workspace._station_profile_combo.count() == 0
+    workspace._on_begin_automatic_test()
+    batch_id = workspace.batch["batch_id"]
+    assert workspace.batch["status"] == BatchStatus.READY.value
+
+    for frame in (
+        _identity("AFD01C-READBACK", model="AFD01C", service_protocol=8),
+        _hardware_identity((1, 2, 3)),
+    ):
+        workspace._fleet._on_datagram(FleetDatagram(
+            endpoint=("127.0.0.1", 4004), data=frame, wall_time_ns=time.time_ns(),
+            monotonic_ns=time.monotonic_ns(),
+        ))
+        qapp.processEvents()
+    _mark_analysis_capture_ready(workspace)
+    _, reason = workspace._evaluate_start_gate()
+    assert not reason, reason
+    workspace._preparation.tick()
+
+    assert workspace.batch["status"] == BatchStatus.RUNNING.value
+    assert workspace._production_power_worker is None
+    assert prepared == [workspace._execution_hardware]
+    assert workspace._participant_serials == ("AFD01C-READBACK",)
+    row, = workspace.result_store.list_devices(batch_id)
+    assert (row["serial_number"], row["device_uid"]) == (
+        "AFD01C-READBACK", "000000010000000200000003",
+    )
+    attempt, = workspace.result_store.list_attempts(batch_id)
+    assert attempt["test_id"] == "locked_drive"
+    workspace.abort_batch()
+    deadline = time.monotonic() + 5
+    while (workspace._abort_coordinator.active or
+           (workspace._abort_archive is not None and workspace._abort_archive.isRunning())) and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(.002)
+    qapp.processEvents()
+    index = json.loads((workspace.batch_output_dir / "batch_archive_index.json").read_text())
+    assert index["stage"] == "vehicle"
+    assert index["devices"][0]["serial_number"] == "AFD01C-READBACK"
+    workspace._prepare_next_batch()
+    assert workspace.batch is None
+    assert workspace._abort_coordinator.state.value == "idle"
 
 
 def test_unconfigured_external_ins_is_skipped_without_blocking_single_device_start(
@@ -1045,20 +1119,25 @@ def test_hidden_production_workspace_toggles_without_changing_engineering_tabs(
     qapp.processEvents()
 
 
+@pytest.mark.parametrize("restore_pending", (False, True))
 def test_complete_batch_archives_reports_in_background(
-    qapp, settings, tmp_path: Path
+    qapp, settings, tmp_path: Path, monkeypatch, restore_pending: bool,
 ) -> None:
     """完成收尾立即返回；报告归档在后台 worker 完成，期间入口被守卫。"""
+
+    from types import SimpleNamespace
 
     from PySide6.QtCore import QCoreApplication
 
     from satellite_debug_tool.core.production import (
         AttemptStatus,
         BatchStatus,
+        DeviceSessionState,
         ProductionRecipe,
         ProductionResultStore,
         ResultStoreError,
     )
+    from satellite_debug_tool.core.production.fleet import ProductionCaptureState
     from satellite_debug_tool.i18n import tr
     from satellite_debug_tool.ui.production_workspace import ProductionWorkspace
 
@@ -1106,7 +1185,29 @@ def test_complete_batch_archives_reports_in_background(
     workspace._batch_coordinator._output_dir = output
     workspace._batch_coordinator._batch = store.get_batch("BATCH-BG")
     try:
-        workspace._begin_complete_batch(source="manual")
+        with monkeypatch.context() as scoped:
+            if restore_pending:
+                pending = SimpleNamespace(
+                    serial_number=serial, endpoint=("192.168.1.12", 4004), slot=1,
+                    state=DeviceSessionState.IDENTIFIED, recording_armed=True,
+                    capture_state=ProductionCaptureState.RESTORING,
+                )
+
+                def finalize():
+                    pending.recording_armed = pending.capture_state is ProductionCaptureState.RESTORING
+
+                scoped.setattr(workspace._fleet, "sessions", lambda: (pending,))
+                scoped.setattr(workspace._fleet, "finalize_recordings", finalize)
+            workspace._begin_complete_batch(source="auto")
+            if restore_pending:
+                assert workspace.batch["status"] == BatchStatus.RUNNING.value
+                assert workspace._archive_worker is None
+                assert workspace._pending_complete_source == "auto"
+                QCoreApplication.processEvents()
+                assert workspace._archive_worker is None
+                pending.capture_state = ProductionCaptureState.RESTORED
+                workspace._fleet.session_updated.emit(pending)
+                QCoreApplication.processEvents()
 
         assert workspace._archive_worker is not None
         assert workspace._archive_worker.isRunning()

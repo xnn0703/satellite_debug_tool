@@ -10,7 +10,7 @@ import json
 import math
 from pathlib import Path
 import re
-from typing import Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from satellite_debug_tool import __version__
 from satellite_debug_tool.core.motion_platform import CONTINUOUS_TRAJECTORY_PERIOD_MS
@@ -25,8 +25,11 @@ from satellite_debug_tool.core.production.fixture_profile import (
     FixtureProfileStore,
     WorkstationFixtureProfile,
 )
-from satellite_debug_tool.core.production.recipe import TIMED_TEST_IDS, resolve_test_plan
+from satellite_debug_tool.core.production.recipe import TIMED_TEST_IDS, VEHICLE_TEST_IDS, resolve_test_plan
 from satellite_debug_tool.core.production.tracking_criteria import TrackingCriteriaPolicy
+
+if TYPE_CHECKING:
+    from satellite_debug_tool.core.production.vehicle_execution_hardware import VehicleReferenceCalibration
 
 
 PRODUCTION_CONFIGURATION_SCHEMA = "satellite-debug-tool/production-configuration"
@@ -565,13 +568,12 @@ class ResolvedProductionConfiguration:
         product = ProductTestTemplate.from_mapping(strip_hash(payload["product_template"]))
         power = PowerSupplyProfile.from_mapping(strip_hash(payload["power_profile"]))
         station = StationProfile.from_mapping(strip_hash(payload["station_profile"]))
-        motion = WorkstationFixtureProfile.from_mapping(
-            strip_hash(payload["motion_profile"]), verify_hash=False
-        )
+        motion = WorkstationFixtureProfile.from_mapping(payload["motion_profile"])
         reference = ReferenceSensorProfile.from_mapping(strip_hash(payload["reference_profile"]))
-        calibration = FixtureCalibration.from_mapping(strip_hash(payload["fixture_calibration"]))
+        calibration = FixtureCalibration.from_mapping(payload["fixture_calibration"])
         device_count = payload["device_count"]
-        total = payload["total_current_a"]
+        supply = payload.get("combined_supply", {})
+        total = payload.get("total_current_a", supply.get("current_a"))
         resolved = cls(
             product_template=product,
             power_profile=power,
@@ -581,6 +583,7 @@ class ResolvedProductionConfiguration:
             fixture_calibration=calibration,
             device_count=int(device_count),
             total_current_a=float(total),
+            total_power_w=float(payload.get("total_power_w", supply.get("power_w", product.supply_voltage_v * total))),
         )
         return resolved
 
@@ -682,6 +685,58 @@ class ResolvedProductionConfiguration:
             "duration_policy": duration_policy,
             "tests": tests,
             "resolved_configuration": snapshot,
+            "resolved_configuration_sha256": self.sha256,
+        }
+
+
+@dataclass(frozen=True)
+class ResolvedVehicleConfiguration:
+    product_template: ProductTestTemplate
+    reference_profile: ReferenceSensorProfile
+    vehicle_calibration: VehicleReferenceCalibration
+    device_count: int
+
+    def __post_init__(self) -> None:
+        enabled = {test_id for test_id, spec in self.product_template.tests.items() if spec["enabled"]}
+        if not enabled or not enabled <= VEHICLE_TEST_IDS:
+            raise ProductionConfigurationError("Select a vehicle-only production template")
+        if not 1 <= self.device_count <= 4:
+            raise ProductionConfigurationError("device_count must be within 1..4")
+        if self.reference_profile.calibration_id != self.vehicle_calibration.calibration_id:
+            raise ProductionConfigurationError("Vehicle reference calibration does not match the reference profile")
+
+    def to_snapshot(self) -> dict[str, Any]:
+        return {
+            "schema": "satellite-debug-tool/production-vehicle-configuration",
+            "schema_version": 1,
+            "product_template": self.product_template.to_payload(),
+            "reference_profile": self.reference_profile.to_payload(),
+            "vehicle_calibration": self.vehicle_calibration.to_payload(),
+            "power": {"source": "vehicle", "control": "operator"},
+            "device_count": self.device_count,
+        }
+
+    @property
+    def sha256(self) -> str:
+        return _sha256(self.to_snapshot())
+
+    def to_recipe_payload(self) -> dict[str, Any]:
+        template = self.product_template
+        tests, duration_policy = resolve_test_plan(template.tests, template.duration_policy)
+        return {
+            "schema_version": 2,
+            "recipe_id": f"{template.template_id}-R{template.revision}",
+            "product": template.product,
+            "target_device_count": self.device_count,
+            "expected": _copy_mapping(template.expected, "expected"),
+            "fixtures": {
+                "power_profile": "vehicle_manual",
+                "reference_sensor": self.reference_profile.profile_id,
+                "vehicle": {"driver": "manual"},
+            },
+            "duration_policy": duration_policy,
+            "tests": tests,
+            "resolved_configuration": self.to_snapshot(),
             "resolved_configuration_sha256": self.sha256,
         }
 

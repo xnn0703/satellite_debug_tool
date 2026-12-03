@@ -250,7 +250,8 @@ class DataImporter:
     """Open historical recordings without materializing their frame regions."""
 
     @staticmethod
-    def open_sdb(filepath: Union[str, Path]) -> SdbFile:
+    def open_sdb(filepath: Union[str, Path], *, write_index: bool = True) -> SdbFile:
+        """Load a recording, optionally keeping a rebuilt index in memory only."""
         path = Path(filepath)
         try:
             file_size = path.stat().st_size
@@ -314,6 +315,7 @@ class DataImporter:
             data_offset=data_offset,
             data_end=data_end,
             footer_present=footer_present,
+            write_index=write_index,
         )
         summary = dict(scan["summary"])
         counts = {int(key): int(value) for key, value in scan["counts"].items()}
@@ -367,6 +369,7 @@ class DataImporter:
         data_offset: int,
         data_end: int,
         footer_present: bool,
+        write_index: bool = True,
     ) -> dict:
         source_stat = path.stat()
         index_path = path.with_suffix(path.suffix + ".sdbi")
@@ -399,7 +402,8 @@ class DataImporter:
                 "footer_present": bool(footer_present),
             }
         )
-        DataImporter._write_index(index_path, payload)
+        if write_index:
+            DataImporter._write_index(index_path, payload)
         return payload
 
     @staticmethod

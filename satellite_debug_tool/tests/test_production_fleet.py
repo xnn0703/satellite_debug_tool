@@ -810,3 +810,109 @@ def test_cached_device_first_identity_is_recorded_when_shared_runtime_parses_fir
         assert paths[endpoint].read_bytes().count(frame) == 1
     finally:
         controller.stop()
+
+
+def test_stage_recording_keeps_multiple_same_second_segments_and_unknown_uid(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    import json
+
+    from satellite_debug_tool.core.production import fleet
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 3, 1, 30, 12, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(fleet, "datetime", FrozenDatetime)
+    controller = _controller()
+    endpoint = ("192.168.1.12", 4004)
+    assert controller.arm_batch_recording("BATCH-STAGE", tmp_path, stage="vehicle")
+    controller._on_datagram(_datagram(endpoint, _identity(""), 1))
+    controller._on_datagram(_datagram(endpoint, _hardware_identity((1, 2, 3)), 2))
+    session = controller.sessions()[0]
+    unknown = controller.finalize_recordings()[endpoint]
+    assert unknown is not None and session.device_uid in unknown.name
+    unknown_metadata = json.loads(unknown.with_suffix(".sdb.json").read_text())
+    assert unknown_metadata["identity_status"] == "pending"
+    assert unknown_metadata["serial_number"] == ""
+
+    controller._on_datagram(_datagram(endpoint, _identity("AFD01-REC", timestamp=2), 3))
+    segments = []
+    for _ in range(2):
+        assert controller.arm_batch_recording("BATCH-STAGE", tmp_path, stage="vehicle")
+        segments.append(controller.finalize_recordings()[endpoint])
+    assert segments[0] != segments[1]
+    local_stamp = FrozenDatetime.now().strftime("%Y%m%d-%H%M%S")
+    for path in segments:
+        assert path.name.startswith(f"AFD01-REC_动中通_{local_stamp}")
+        assert path.read_bytes().endswith(SDB_FOOTER)
+        metadata = json.loads(path.with_suffix(".sdb.json").read_text())
+        assert metadata["stage"] == "vehicle"
+        assert metadata["identity_status"] == "confirmed"
+        assert datetime.fromisoformat(metadata["started_at"]).utcoffset() is not None
+    controller.stop()
+
+
+def test_completed_fleet_group_releases_slots_without_stopping_customer(tmp_path, qapp, monkeypatch):
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from shiboken6 import isValid
+
+    from satellite_debug_tool.core.session import CustomerAttachmentScope
+
+    controller = _controller()
+    assert controller.start()
+    directory = controller.session_directory
+    old_endpoints = tuple((f"192.168.1.{index}", 4004) for index in range(11, 15))
+    first_endpoint = old_endpoints[0]
+    customer = directory.acquire_customer_attachment(
+        first_endpoint, "customer-group-test", CustomerAttachmentScope(first_endpoint, 1),
+    )
+    runtime = customer.runtime
+    try:
+        assert controller.arm_batch_recording("OLD-GROUP", tmp_path / "old")
+        for index, endpoint in enumerate(old_endpoints):
+            controller.inject_datagram(_datagram(endpoint, _identity(f"AFD01-OLD-{index}")))
+        old_group = controller.sessions()
+        assert len(old_group) == 4
+        armed_sessions = [session for session in old_group if session.recording_armed]
+        assert armed_sessions
+        assert not controller.reset_group_discovery()
+        assert controller.sessions() == old_group
+        assert all(session.recording_armed for session in armed_sessions)
+
+        closed = controller.finalize_recordings()
+        for session in armed_sessions:
+            path = closed[session.endpoint]
+            assert path is not None and path.read_bytes().endswith(SDB_FOOTER)
+        new_endpoints = (old_endpoints[1], *((f"192.168.1.{index}", 4004) for index in range(15, 18)))
+        # Exercise a partial release, including the former facet on the shared Customer Runtime.
+        with monkeypatch.context() as blocked:
+            blocked.setattr(old_group[1], "release_attachment", lambda: False)
+            assert not controller.reset_group_discovery()
+            assert controller.sessions() == old_group
+            assert old_group[0].attachment is None
+            assert old_group[1].attachment is not None
+            controller.inject_datagram(_datagram(new_endpoints[1], _identity("AFD01-TOO-EARLY")))
+            assert controller.sessions() == old_group
+
+        assert controller.reset_group_discovery()
+        assert not controller.sessions()
+        assert controller.is_running
+        assert controller.hub.broker.isRunning()
+        assert directory.runtime(first_endpoint) is runtime
+        assert customer.connected
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert not any(isValid(session) for session in old_group)
+
+        for index, endpoint in enumerate(new_endpoints):
+            controller.inject_datagram(_datagram(endpoint, _identity(f"AFD01-NEW-{index}")))
+        replacement = controller.sessions()
+        assert [session.endpoint for session in replacement] == list(new_endpoints)
+        assert [session.slot for session in replacement] == [1, 2, 3, 4]
+        assert [session.serial_number for session in replacement] == [
+            f"AFD01-NEW-{index}" for index in range(4)
+        ]
+    finally:
+        controller.stop()
+        assert customer.release()
+        assert controller.hub.broker.shutdown()

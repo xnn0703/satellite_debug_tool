@@ -84,8 +84,8 @@ def test_bench_scenarios_require_motion_and_reference(scenario: str) -> None:
 
 
 @pytest.mark.parametrize("scenario", SCENARIO_TEST_IDS[3:])
-def test_vehicle_scenarios_require_operator_gate(scenario: str) -> None:
-    assert fixture_requirements(_recipe(scenario)) == frozenset({"power", "vehicle"})
+def test_vehicle_scenarios_require_reference_and_operator_gate(scenario: str) -> None:
+    assert fixture_requirements(_recipe(scenario)) == frozenset({"reference", "vehicle"})
 
 
 def test_combined_scenarios_preserve_all_fixture_requirements() -> None:

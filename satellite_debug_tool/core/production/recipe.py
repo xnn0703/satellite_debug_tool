@@ -20,6 +20,20 @@ _FORMAL_MINIMUM_OBSERVATION_S = 3600
 TIMED_TEST_IDS = frozenset({
     "static_acquisition", "locked_rocking", "power_on_rocking", "locked_drive", "power_on_drive",
 })
+VEHICLE_TEST_IDS = frozenset({"locked_drive", "power_on_drive"})
+FIXED_TEST_IDS = TIMED_TEST_IDS - VEHICLE_TEST_IDS
+
+
+def production_test_stage(tests: Mapping[str, Any]) -> str:
+    """由启用的工况确定单阶段归档，历史混合工况保留原合同。"""
+    enabled = {key for key, config in tests.items() if config["enabled"]}
+    vehicle = enabled.intersection(VEHICLE_TEST_IDS)
+    fixed = enabled.intersection(FIXED_TEST_IDS)
+    if vehicle and not fixed:
+        return "vehicle"
+    if fixed and not vehicle:
+        return "fixed"
+    return ""
 
 
 def resolve_test_plan(tests: Mapping[str, Any], duration_policy: Mapping[str, Any]) -> tuple[dict, dict]:
@@ -126,6 +140,10 @@ class ProductionRecipe:
     @property
     def canonical_json(self) -> str:
         return self._canonical_json
+
+    @property
+    def stage(self) -> str:
+        return production_test_stage(self.payload["tests"])
 
     def duration_for(self, test_id: str) -> float:
         payload = self.payload

@@ -9,6 +9,7 @@ from enum import Enum
 import inspect
 import ipaddress
 import math
+import os
 from pathlib import Path
 import time
 from typing import Callable, Optional
@@ -61,6 +62,9 @@ from satellite_debug_tool.io.recording_path_registry import (
     RecordingPathError,
     RecordingPathRegistry,
 )
+
+
+from .archive import stage_artifact_basename, stage_identity_component, write_recording_metadata
 
 
 Endpoint = tuple[str, int]
@@ -406,6 +410,8 @@ class DeviceSession(QObject):
         self._recorder_lease: SessionRecorderLease | None = None
         self._recording_batch_id = ""
         self._recording_root: Optional[Path] = None
+        self._recording_stage = ""
+        self._recording_started_at: Optional[datetime] = None
         self._recording_final_path: Optional[Path] = None
         self._recording_complete: Optional[bool] = None
         self._runtime_record_overrides: dict[tuple[int, int, bytes], bool] = {}
@@ -577,7 +583,7 @@ class DeviceSession(QObject):
     def clear_snr_history(self) -> None:
         self._snr_history.clear()
 
-    def arm_recording(self, batch_id: str, output_root: str | Path) -> bool:
+    def arm_recording(self, batch_id: str, output_root: str | Path, *, stage: str = "") -> bool:
         if self.recording_armed:
             if self._recording_batch_id != str(batch_id):
                 raise RuntimeError(
@@ -597,7 +603,8 @@ class DeviceSession(QObject):
         staging = root / "_staging"
         staging.mkdir(parents=True, exist_ok=True)
         endpoint_slug = f"{self.endpoint[0].replace('.', '_')}-{self.endpoint[1]}"
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        started_at = datetime.now(timezone.utc).astimezone()
+        stamp = started_at.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         path = staging / f"slot{self.slot}-{endpoint_slug}-{stamp}.sdb"
         reservation = None
         try:
@@ -616,6 +623,7 @@ class DeviceSession(QObject):
                     "mode": "production",
                     "capture_profile": "production_support_full_required",
                     "batch_id": str(batch_id),
+                    **({"stage": stage, "started_at": started_at.isoformat()} if stage else {}),
                     "slot": self.slot,
                     "endpoint": f"{self.endpoint[0]}:{self.endpoint[1]}",
                 },
@@ -642,6 +650,8 @@ class DeviceSession(QObject):
         self._recorder_lease = recorder_lease
         self._recording_batch_id = str(batch_id)
         self._recording_root = root
+        self._recording_stage = stage
+        self._recording_started_at = started_at
         self._recording_final_path = None
         self._recording_complete = None
         self._capture_restored_monotonic_ns = 0
@@ -1255,6 +1265,11 @@ class DeviceSession(QObject):
             return None
         identity_dir = self.serial_number or self.device_uid or "_unidentified"
         root = self._recording_root or source.parent
+        if self._recording_stage:
+            destination = self._archive_stage_recording(source, root)
+            self._recording_final_path = destination
+            self.recording_changed.emit(self)
+            return destination
         destination_dir = root / "devices" / identity_dir / "evidence"
         destination_dir.mkdir(parents=True, exist_ok=True)
         destination = destination_dir / source.name
@@ -1268,7 +1283,43 @@ class DeviceSession(QObject):
             destination = source
         self._recording_final_path = destination
         self.recording_changed.emit(self)
-        return destination if complete else destination
+        return destination
+
+    def _archive_stage_recording(self, source: Path, root: Path) -> Path:
+        uid = self.device_uid
+        serial = self.serial_number if uid and self.state is DeviceSessionState.IDENTIFIED else ""
+        identity = serial or uid
+        identity_directory = stage_identity_component(identity)
+        start = self._recording_started_at
+        assert start is not None
+        basename = stage_artifact_basename(identity, self._recording_stage, start)
+        directory = root / "devices" / identity_directory / "evidence"
+        metadata = {
+            "stage": self._recording_stage,
+            "started_at": start.isoformat(),
+            "finished_at": datetime.now().astimezone().isoformat(),
+            "serial_number": serial,
+            "device_uid": uid,
+            "identity_status": "confirmed" if serial else "pending",
+            "complete": self._recording_complete,
+        }
+        destination = source
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            reservation = RecordingPathRegistry.default().reserve_unique(directory / f"{basename}.sdb")
+            try:
+                os.close(reservation.take_fd())
+                source.replace(reservation.path)
+            except OSError:
+                reservation.discard_failed_file()
+                raise
+            finally:
+                reservation.release()
+            destination = reservation.path
+            write_recording_metadata(destination, **metadata)
+        except (OSError, RecordingPathError):
+            self._recording_complete = False
+        return destination
 
 
 class FleetController(QObject):
@@ -1337,6 +1388,7 @@ class FleetController(QObject):
         self._mac_for_endpoint: dict[Endpoint, str] = {}
         self._recording_batch_id = ""
         self._recording_root: Optional[Path] = None
+        self._recording_stage = ""
         self._recording_participant_keys: Optional[frozenset[str]] = None
         self._batch_gate_owner = ""
         self._batch_gateways: dict[Endpoint, RuntimeOperationGateway] = {}
@@ -1351,6 +1403,7 @@ class FleetController(QObject):
         self._admission_in_progress: set[Endpoint] = set()
         self._candidate_rejections = 0
         self._admission_enabled = False
+        self._group_discovery_reset_pending = False
         self._observed_runtimes: dict[Endpoint, EndpointSessionRuntime] = {}
         self._hub.datagram_received.connect(self._on_broker_datagram)
         self._hub.listening.connect(self._on_listening)
@@ -1463,7 +1516,43 @@ class FleetController(QObject):
         self.status_changed.emit("stopped")
         return recordings
 
-    def arm_batch_recording(self, batch_id: str, output_root: str | Path) -> bool:
+    def reset_group_discovery(self) -> bool:
+        """Release a completed group's Production facets while retaining discovery."""
+        if (
+            self._recording_batch_id or self.recording_finalize_pending
+            or self._batch_gate_owner or self.batch_gate_release_pending
+            or self._admission_in_progress
+        ):
+            return False
+        previous_group = self.sessions()
+        self._group_discovery_reset_pending = True
+        for session in previous_group:
+            try:
+                if not session.release_attachment():
+                    return False
+            except RuntimeError as exc:
+                self.error.emit(str(exc))
+                return False
+
+        self._sessions.clear()
+        self._sessions_by_serial.clear()
+        self._sessions_by_uid.clear()
+        self._sessions_by_mac.clear()
+        self._serial_for_endpoint.clear()
+        self._uid_for_endpoint.clear()
+        self._mac_for_endpoint.clear()
+        self._subscription_sent_ns.clear()
+        self._retired_endpoints.clear()
+        self._candidates.clear()
+        self._candidate_cooldown_until.clear()
+        self._admitted_candidate_datagrams.clear()
+        for session in previous_group:
+            session.blockSignals(True)
+            session.deleteLater()
+        self._group_discovery_reset_pending = False
+        return True
+
+    def arm_batch_recording(self, batch_id: str, output_root: str | Path, *, stage: str = "") -> bool:
         normalized_batch_id = str(batch_id)
         if (
             self._recording_batch_id
@@ -1485,6 +1574,7 @@ class FleetController(QObject):
             )
         self._recording_batch_id = normalized_batch_id
         self._recording_root = Path(output_root).expanduser().resolve()
+        self._recording_stage = stage
         self._recording_participant_keys = None
         success = True
         for session in self.sessions():
@@ -1638,6 +1728,7 @@ class FleetController(QObject):
             return result
         self._recording_batch_id = ""
         self._recording_root = None
+        self._recording_stage = ""
         self._recording_participant_keys = None
         return result
 
@@ -1705,6 +1796,8 @@ class FleetController(QObject):
         *,
         allow_injected_transport: bool,
     ) -> None:
+        if self._group_discovery_reset_pending:
+            return
         now_ns = time.monotonic_ns()
         retired_until_ns = self._retired_endpoints.get(datagram.endpoint, 0)
         if retired_until_ns > now_ns:
@@ -1918,7 +2011,10 @@ class FleetController(QObject):
         datagram: FleetDatagram,
         records: tuple[object, ...],
     ) -> None:
-        if not self._admission_enabled or datagram.endpoint in self._sessions:
+        if (
+            not self._admission_enabled or self._group_discovery_reset_pending
+            or datagram.endpoint in self._sessions
+        ):
             return
         if datagram.endpoint in self._admission_in_progress:
             return
@@ -2096,7 +2192,8 @@ class FleetController(QObject):
         attachment = session.attachment
         if attachment is not None and not attachment.runtime.capability_identity_ready(attachment.capability):
             return True
-        if session.arm_recording(self._recording_batch_id, self._recording_root):
+        options = {"stage": self._recording_stage} if self._recording_stage else {}
+        if session.arm_recording(self._recording_batch_id, self._recording_root, **options):
             return True
         self.error.emit(
             "cannot create evidence recording for "

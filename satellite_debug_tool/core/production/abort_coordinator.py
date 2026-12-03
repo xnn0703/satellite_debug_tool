@@ -64,6 +64,16 @@ class ProductionAbortCoordinator(QObject):
     def active(self) -> bool:
         return self.state is AbortState.STOPPING
 
+    def reset(self) -> None:
+        if self.active:
+            raise RuntimeError("abort cleanup is active")
+        if self._cleanup is not None:
+            self._cleanup.deleteLater()
+            self._cleanup = None
+        self._power = None
+        self._error = ""
+        self.state = AbortState.IDLE
+
     def request(self, *, stop_progress: Callable[[], None], power=None,
                 cleanup: Optional[Callable[[], object]] = None) -> None:
         if self.state is not AbortState.IDLE:

@@ -150,6 +150,13 @@ class TrackingEvaluator:
     def interruption_limit(self) -> int:
         return math.ceil(self.policy.interruptions_per_30min * self.duration_s / 1800.0)
 
+    def has_fresh_stable_lock(self, now: float) -> bool:
+        return (
+            self.acquired and self.healthy_duration_s >= self.policy.acquisition_stable_s
+            and self._last_valid_at is not None
+            and 0 <= now - self._last_valid_at <= self.policy.maximum_sample_gap_s
+        )
+
     def start(self, started_at: float, power_on_monotonic_s: Optional[float] = None) -> None:
         if self.started_at is not None:
             raise RuntimeError("tracking evaluator has already started")

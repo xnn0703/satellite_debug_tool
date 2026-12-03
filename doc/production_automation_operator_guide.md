@@ -27,7 +27,14 @@
 - 终态且资源收尾完成后使用“下一批次”。它清理上一批运行状态并保留可复用设置，下一次“开始测试”分配新的批次 ID 和独立输出。
 - 中止批次会执行受控停止、收尾和证据归档；夹具故障或证据缺口可使相关结果成为 `INCOMPLETE`。如果资源或录制仍在收尾，等待页面状态明确完成后再继续。
 
-## 4. 结果位置与证据边界
+## 4. 定点与车载分开执行
+
+1. 用定点电脑选择只启用定点工况的模板，按工位容量分批执行。每批归档后即可取得逐台定点报告及 SDB。换组时交还上一组设备连接，点击「下一批次」，由上位机重新识别本组设备。
+2. 用车载电脑选择只启用「锁定后行驶跟踪」「行驶中上电跟踪」中所需工况的定制模板。选择本机 MS-6222 档案，在「车载参考安装标定」确认终端安装角和航向修正。两台电脑各自保存自己的批次。
+3. 点击「开始测试」。上位机从本次在线设备读取 SN 与 UID，等待设备数量、身份、完整采集和参考满足当前工况所需条件。锁定后行驶先等待稳定锁定，再标记车辆实际起步。行驶中上电按页面顺序标记设备断电、车辆起步、设备供电。人工供电标记保留操作员时间，可信实测回执用于物理上电到锁定时长。
+4. 批次归档后，在各机的批次目录内取得报告、SDB 及 `batch_archive_index.json`。正式文件名含 SN、阶段和日期时间。需要跨电脑复核时搬移整套已收尾批次目录，使用「汇总测试归档」导入，在有补测候选时选择采用项并填写依据，再导出总报告和证据索引。
+
+## 5. 结果位置与证据边界
 
 - 默认批次数据目录：`<设置中的录制目录>/自动化测试/YYYY-MM-DD/<batch_id>/`；批次冻结后，以页面显示的实际路径为准。历史批次仍使用创建时冻结的目录。
 - 默认报告位于批次目录的 `reports/`；夹具、设备 SDB、配置快照、质量分析和归档清单由批次证据结构关联。自定义路径及迁移后的旧路径以页面显示值为准。
@@ -39,4 +46,5 @@
 - 当前工作区、启动和状态语义：根目录 `AGENTS.md`。
 - 型号预置、单入口启动、自动收尾、保存路径和报告结论：[`M51 计划`](M51_automation_presets_workflow_reports_plan.md)、[`M51 验收标准`](M51_automation_presets_workflow_reports_acceptance.md)、[`M51 开发记录`](M51_automation_presets_workflow_reports_dev_log.md)。
 - 跟踪判据、逐项时长与B2电流：[`M54 计划`](M54_tracking_criteria_plan.md)、[`M54 验收标准`](M54_tracking_criteria_acceptance.md)、[`M54 开发记录`](M54_tracking_criteria_dev_log.md)。
+- 定点、车载独立建批与跨电脑归档见 [M81 计划](M81_production_two_stage_campaign_plan.md)及 [M81 验收标准](M81_production_two_stage_campaign_acceptance.md)。
 - 实际执行顺序、页面投影与共享供电 MS-6222 时序：`satellite_debug_tool/core/production/presentation.py`、`run_coordinator.py`、`execution_hardware.py`、`satellite_debug_tool/ui/production_workspace.py`、`reporting.py`。

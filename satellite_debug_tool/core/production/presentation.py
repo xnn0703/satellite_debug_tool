@@ -73,6 +73,8 @@ def fixture_requirements(recipe: ProductionRecipe | None) -> frozenset[str]:
         return frozenset()
 
     enabled = frozenset(enabled_production_tests(recipe))
+    if recipe.stage == "vehicle":
+        return frozenset({"reference", "vehicle"})
     required = {"power"}
     if enabled.intersection(_BENCH_TEST_IDS):
         required.update(("motion", "reference"))

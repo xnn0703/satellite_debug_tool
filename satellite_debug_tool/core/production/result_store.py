@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import hashlib
 import ipaddress
@@ -12,6 +12,7 @@ import sqlite3
 import threading
 import time
 from typing import Any, Iterator, Mapping, Optional, Sequence
+from uuid import uuid4
 
 from .models import (
     ATTEMPT_TRANSITIONS,
@@ -63,6 +64,13 @@ class ProductionResultStore:
         with self._lock:
             self._connection.close()
 
+    def checkpoint_archive(self) -> None:
+        """把已提交归档记录合入主文件，以便整套证据移交。"""
+        with self._lock:
+            busy, _, _ = self._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if busy:
+            raise ResultStoreError("batch database is busy while preparing the archive")
+
     def __enter__(self) -> "ProductionResultStore":
         return self
 
@@ -92,6 +100,8 @@ class ProductionResultStore:
         weather: str = "",
         ambient_temperature_c: float | None = None,
         ambient_humidity_percent: float | None = None,
+        stage: str = "",
+        station: str = "",
     ) -> dict[str, Any]:
         batch_id = _required_text(batch_id, "batch_id", 96)
         operator = _required_text(operator, "operator", 128)
@@ -129,7 +139,12 @@ class ProductionResultStore:
                     batch_id,
                     None,
                     "batch_created",
-                    {"recipe_sha256": recipe.sha256},
+                    {
+                        "recipe_sha256": recipe.sha256,
+                        "source_id": uuid4().hex,
+                        "stage": stage,
+                        "station": station,
+                    },
                 )
         except sqlite3.IntegrityError as exc:
             raise ResultStoreError(f"batch already exists: {batch_id}") from exc
@@ -1407,35 +1422,35 @@ def scan_suspended_batches(storage_root: str | Path) -> list[dict[str, Any]]:
     if not root.is_dir():
         return []
     found: list[dict[str, Any]] = []
-    for database in sorted(root.glob("*/*/batch.sqlite3")):
+    databases = set(root.glob("*/batch.sqlite3")) | set(root.glob("*/*/batch.sqlite3"))
+    for database in sorted(databases):
         try:
-            store = ProductionResultStore(database)
-        except (OSError, ResultStoreError, sqlite3.Error):
+            uri = database.resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as connection:
+                batches = connection.execute(
+                    "SELECT batch_id, COALESCE(finished_utc, created_utc), operator "
+                    "FROM batches WHERE status = ? ORDER BY finished_utc DESC",
+                    (BatchStatus.SUSPENDED.value,),
+                )
+                for batch_id, finished, operator in batches:
+                    devices = connection.execute(
+                        "SELECT serial_number FROM devices WHERE batch_id = ? AND status = 'participant' "
+                        "ORDER BY slot", (batch_id,),
+                    )
+                    pending = connection.execute(
+                        "SELECT DISTINCT test_id FROM attempts WHERE batch_id = ? AND status = ? "
+                        "ORDER BY test_id", (batch_id, AttemptStatus.PENDING.value),
+                    )
+                    found.append({
+                        "batch_id": batch_id,
+                        "finished_utc": finished,
+                        "operator": operator,
+                        "output_dir": str(database.parent),
+                        "serials": [serial for serial, in devices],
+                        "pending_tests": [test for test, in pending],
+                    })
+        except (OSError, sqlite3.Error):
             continue
-        try:
-            for row in store._fetchall(
-                "SELECT * FROM batches WHERE status = ? ORDER BY finished_utc DESC",
-                (BatchStatus.SUSPENDED.value,),
-            ):
-                batch = _row_dict(row)
-                devices = store.list_devices(batch["batch_id"])
-                pending = [
-                    item["test_id"]
-                    for item in store.list_attempts(batch["batch_id"])
-                    if item["status"] == AttemptStatus.PENDING.value
-                ]
-                found.append({
-                    "batch_id": batch["batch_id"],
-                    "finished_utc": batch.get("finished_utc") or batch.get("created_utc"),
-                    "operator": batch.get("operator", ""),
-                    "output_dir": str(database.parent),
-                    "serials": [item["serial_number"] for item in devices],
-                    "pending_tests": pending,
-                })
-        except (ResultStoreError, sqlite3.Error):
-            continue
-        finally:
-            store.close()
     return found
 
 

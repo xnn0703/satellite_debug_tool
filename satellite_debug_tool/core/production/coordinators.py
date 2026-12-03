@@ -87,7 +87,7 @@ class BatchCoordinator(QObject):
         self._release_lease()
 
     def reset_terminal_batch(self) -> None:
-        """Release the terminal batch so one workspace can own the next batch."""
+        """Release the saved batch so one workspace can own the next batch."""
 
         if self._batch is None:
             return
@@ -95,6 +95,7 @@ class BatchCoordinator(QObject):
             BatchStatus.COMPLETED.value,
             BatchStatus.INCOMPLETE.value,
             BatchStatus.ABORTED.value,
+            BatchStatus.SUSPENDED.value,
         }:
             raise ResultStoreError("only a terminal batch can be reset")
         if self.lease_active:
@@ -117,6 +118,8 @@ class BatchCoordinator(QObject):
         weather: str = "",
         ambient_temperature_c: float | None = None,
         ambient_humidity_percent: float | None = None,
+        stage: str = "",
+        station: str = "",
     ) -> dict:
         if self._batch is not None:
             raise ResultStoreError("a batch is already active in this workspace")
@@ -132,6 +135,8 @@ class BatchCoordinator(QObject):
                 weather=weather,
                 ambient_temperature_c=ambient_temperature_c,
                 ambient_humidity_percent=ambient_humidity_percent,
+                stage=stage,
+                station=station,
             )
         except Exception:
             store.close()
@@ -226,6 +231,7 @@ class BatchCoordinator(QObject):
             return self.complete()
         updated = store.transition_batch(batch["batch_id"], BatchStatus.SUSPENDED)
         self._batch = updated
+        self._release_lease()
         self.changed.emit(dict(updated))
         return dict(updated)
 

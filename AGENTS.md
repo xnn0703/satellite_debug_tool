@@ -120,6 +120,8 @@ Production   Fleet + EndpointSessionDirectory → ProductionConfigurationStore �
 
 ### 关键约定
 
+- **M81 定点与车载独立执行**：只启用车载工况的模板从正式「开始测试」入口，以本机 MS-6222、安装标定和实际装车设备为准入事实。正式定点和车载批次从本次在线设备自动读取 SN/UID、独立结算及归档。车载起步与供电按事件来源留证，物理上电指标消费可信供电回执。批次索引以稳定来源标识和相对路径支持跨电脑移交，收尾后可按 SN/UID 汇总。见 `doc/M81_production_two_stage_campaign_*.md`。
+
 - **M80 设备温度、风扇与 Modem 能力**：可选 Product `0x36` 声明温度通道能力和各路风扇类型、状态与样本，AFD01 的部件健康继续取 `0x23`。UFD45 单独显示 ACU、变频 LNB/BUC 和阵列预留。Product Store 对当前连接与遥测代际保留布局和温度历史。Modem 三按钮按已认证会话的实时 `modem_power_control` 授权呈现；事务租约独立决定启用、进度和回执。见 `doc/M80_capability_driven_device_monitoring_*.md`。
 
 - **M78 UFD45 射频与波束证据**：已认证客户会话的稳定录制租约仅开放 Product v11 的 GEO 目标、实际控制模式和手动波束事务。采集档位请求在精确回执后释放独立事务，录制持续持有 recorder。停止录制等待在途射频请求结束，再关闭 SDB 并恢复客户档位。UFD45 总览极化读取可选 `0x33` 的实际 RX SPI 写出码，三维轨迹使用 `0x21` 中连续有效的最近五秒指向。见 `doc/M78_ufd45_rf_recording_and_beam_readback_*.md`。

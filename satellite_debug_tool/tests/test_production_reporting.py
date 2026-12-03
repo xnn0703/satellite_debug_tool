@@ -633,7 +633,9 @@ def test_path_components_are_safe_and_bounded() -> None:
     assert len(sanitize_path_component("A" * 500)) == 128
 
 
-def test_two_devices_receive_separate_self_contained_archives(tmp_path: Path) -> None:
+def test_two_devices_receive_separate_archives_after_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     output = tmp_path / "raw" / "BATCH-02"
     output.mkdir(parents=True)
     recipe = ProductionRecipe.from_mapping(valid_recipe())
@@ -664,7 +666,38 @@ def test_two_devices_receive_separate_self_contained_archives(tmp_path: Path) ->
             batch_output_dir=output,
             report_root=tmp_path / "reports",
         )
+        write_docx = service._write_docx
+
+        def fail_second_device(snapshot, *args, **kwargs):
+            if snapshot["device"]["serial_number"] == serials[1]:
+                raise OSError("second device temporary DOCX failure")
+            write_docx(snapshot, *args, **kwargs)
+
+        with monkeypatch.context() as failure:
+            failure.setattr(service, "_write_docx", fail_second_device)
+            with pytest.raises(OSError, match="second device"):
+                service.archive_batch("BATCH-02")
+        first = store.get_report_artifact("BATCH-02", serials[0], 1)
+        second = store.get_report_artifact("BATCH-02", serials[1], 1)
+        assert first["status"] == "generated_v1"
+        assert second["status"] == "generation_failed"
+        first_reports = {
+            field: Path(first[field]).read_bytes()
+            for field in ("document_path", "evidence_path", "manifest_path")
+        }
+        write_evidence = service._write_evidence_zip
+
+        def reject_first_rewrite(snapshot, *args, **kwargs):
+            assert snapshot["device"]["serial_number"] == serials[1]
+            return write_evidence(snapshot, *args, **kwargs)
+
+        monkeypatch.setattr(service, "_write_evidence_zip", reject_first_rewrite)
         artifacts = service.archive_batch("BATCH-02")
+        assert store.get_report_artifact("BATCH-02", serials[0], 1) == first
+        assert store.get_report_artifact("BATCH-02", serials[1], 1)["status"] == "generated_v1"
+        for field, original_bytes in first_reports.items():
+            assert getattr(artifacts[0], field) == Path(first[field])
+            assert Path(first[field]).read_bytes() == original_bytes
         assert [item.serial_number for item in artifacts] == list(serials)
         assert artifacts[0].directory != artifacts[1].directory
         for artifact in artifacts:
@@ -834,3 +867,150 @@ def test_batch_weather_overrides_station_environment_in_report(tmp_path: Path) -
         assert "23.5 °C" not in text
     finally:
         store.close()
+
+
+def test_stage_archive_index_preserves_evidence_after_directory_move(tmp_path: Path) -> None:
+    from satellite_debug_tool.core.production.archive import write_batch_archive_index
+
+    store, output, serial = _terminal_batch(tmp_path, (AttemptStatus.PASS,))
+    try:
+        evidence = _write_valid_device_sdb(output, serial)
+        fixture = output / "fixtures" / "run" / "ms6222_raw.jsonl"
+        fixture.parent.mkdir(parents=True)
+        fixture.write_text("{}\n", encoding="utf-8")
+        service = ProductionReportService(
+            store, batch_output_dir=output, report_root=output / "reports", stage="fixed"
+        )
+        artifacts = service.archive_batch("BATCH-01")
+        assert artifacts[0].document_path.name.startswith(f"{serial}_定点_")
+        batch = store.get_batch("BATCH-01")
+        devices = store.list_devices("BATCH-01")
+        index_path = write_batch_archive_index(
+            output, batch=batch, devices=devices, artifacts=artifacts,
+            stage="fixed", source_id="laptop-a-batch-01", station="bench-a",
+        )
+    finally:
+        store.close()
+    movable = output.rename(tmp_path / "received")
+    index_path = write_batch_archive_index(movable, batch=batch, devices=devices, artifacts=())
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    device = index["devices"][0]
+    assert index["source_id"] == "laptop-a-batch-01"
+    assert index["stage"] == "fixed"
+    assert index["station"] == "bench-a"
+    assert device["device_uid"] == "111111112222222233333333"
+    assert device["sdb_paths"] == [evidence.relative_to(output).as_posix()]
+    for path in (
+        index["database_path"], device["document_path"], device["manifest_path"],
+        device["evidence_path"], *device["sdb_paths"], *index["fixture_paths"],
+        *index["log_paths"],
+    ):
+        assert path and not Path(path).is_absolute()
+        assert (movable / path).is_file()
+
+
+@pytest.mark.parametrize(("stage", "test_id", "reference_status", "manifest_exists", "incomplete"), (
+    ("vehicle", "locked_drive", None, False, True),
+    ("vehicle", "power_on_drive", "incomplete", True, True),
+    ("vehicle", "power_on_drive", "complete", False, True),
+    ("vehicle", "power_on_drive", "complete", True, False),
+    ("", "locked_drive", "incomplete", True, True),
+    ("", "locked_drive", None, False, False),
+    ("", "static_acquisition", "incomplete", True, False),
+))
+def test_report_data_quality_accounts_for_vehicle_reference_archive(
+    tmp_path, stage, test_id, reference_status, manifest_exists, incomplete,
+):
+    store, output, serial = _terminal_batch(tmp_path, (AttemptStatus.PASS,), test_ids=(test_id,))
+    try:
+        _write_valid_device_sdb(output, serial)
+        reference = "fixtures/vehicle_reference/session"
+        if manifest_exists:
+            manifest = output / reference / "manifest.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text("{}", encoding="utf-8")
+        if reference_status is not None:
+            attempt_start = store.list_attempts("BATCH-01")[0]["started_monotonic_ns"]
+            store.record_event(
+                "BATCH-01", "vehicle_reference_started", {"reference_path": reference},
+                monotonic_ns=attempt_start - 1,
+            )
+            store.record_event("BATCH-01", "vehicle_reference_finished", {
+                "reference_path": reference, "status": reference_status,
+            })
+        service = ProductionReportService(
+            store, batch_output_dir=output, report_root=output / "reports", stage=stage,
+        )
+        snapshot = service._build_snapshot("BATCH-01", serial)
+        reasons = snapshot["data_quality"]["reasons"]
+        assert any(reason.startswith("车载 MS-6222 参考录制收尾证据不完整") for reason in reasons) is incomplete
+        assert snapshot["automatic_verdict"] == "PASS"
+        assert snapshot["report_verdict"] == ("INCOMPLETE" if incomplete else "PASS")
+    finally:
+        store.close()
+
+
+
+@pytest.mark.parametrize("field", ("document_path", "evidence_path", "manifest_path"))
+def test_archive_retry_preserves_committed_record_with_missing_file(tmp_path, field):
+    store, output, serial = _terminal_batch(tmp_path, (AttemptStatus.PASS,))
+    try:
+        service = ProductionReportService(store, batch_output_dir=output, report_root=output / "reports")
+        artifact = service.archive_device("BATCH-01", serial)
+        committed = store.get_report_artifact("BATCH-01", serial, 1)
+        getattr(artifact, field).unlink()
+
+        with pytest.raises(ResultStoreError, match=f"committed report artifact is missing: .*{field}"):
+            service.archive_batch("BATCH-01")
+
+        assert store.get_report_artifact("BATCH-01", serial, 1) == committed
+        assert not getattr(artifact, field).exists()
+    finally:
+        store.close()
+
+
+def test_stage_archives_keep_sanitized_and_casefold_serial_collisions_separate(tmp_path):
+    from satellite_debug_tool.core.production.archive import stage_identity_component, write_recording_metadata
+
+    serials = ("AFD/A", "AFD_A", "afd_a")
+    uids = tuple(f"{index:024X}" for index in range(1, 4))
+    names = tuple(stage_identity_component(serial) for serial in serials)
+    assert names[1] == "AFD_A"
+    assert stage_identity_component("CON.txt").startswith("SN-CON.txt~")
+    assert len({item.casefold() for item in names}) == len(serials)
+    output = tmp_path / "batch"
+    output.mkdir()
+    with ProductionResultStore(output / "batch.sqlite3") as store:
+        store.create_batch("BATCH-03", ProductionRecipe.from_mapping(valid_recipe()), operator="tester", output_dir=output)
+        for slot, (serial, uid, name) in enumerate(zip(serials, uids, names), start=1):
+            store.register_device("BATCH-03", serial_number=serial, device_uid=uid, slot=slot)
+            path = output / "devices" / name / "evidence" / "segment.sdb"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(serial.encode("ascii"))
+            write_recording_metadata(path, serial_number=serial, device_uid=uid, identity_status="confirmed")
+        # Earlier phase-aware builds used a shared sanitized directory.
+        legacy = output / "devices" / "AFD_A" / "evidence" / "earlier.sdb"
+        legacy.write_bytes(b"AFD/A legacy segment")
+        write_recording_metadata(legacy, serial_number=serials[0], device_uid=uids[0], identity_status="confirmed")
+        store.start_batch("BATCH-03", serials, ("identity",))
+        for attempt in store.list_attempts("BATCH-03"):
+            _finish_attempt(store, int(attempt["attempt_id"]), AttemptStatus.PASS)
+        store.transition_batch("BATCH-03", BatchStatus.COMPLETED)
+
+        service = ProductionReportService(
+            store, batch_output_dir=output, report_root=output / "reports", stage="fixed",
+        )
+        artifacts = {artifact.serial_number: artifact for artifact in service.archive_batch("BATCH-03")}
+        assert len({artifact.report_id.casefold() for artifact in artifacts.values()}) == len(serials)
+        assert len({str(artifact.directory).casefold() for artifact in artifacts.values()}) == len(serials)
+        for serial, name in zip(serials, names):
+            artifact = artifacts[serial]
+            assert artifact.document_path.name.startswith(f"{name}_定点_")
+            with zipfile.ZipFile(artifact.evidence_path) as archive:
+                recordings = {
+                    archive.read(path) for path in archive.namelist() if path.endswith(".sdb")
+                }
+            expected = {serial.encode("ascii")}
+            if serial == serials[0]:
+                expected.add(b"AFD/A legacy segment")
+            assert recordings == expected

@@ -26,14 +26,20 @@ class ProductionStartPreparation(QObject):
         self._timer.setInterval(250)
         self._timer.timeout.connect(self.tick)
 
-    def begin(self) -> None:
+    def begin(self, *, require_power: bool = True) -> None:
         if self.state not in {PreparationState.IDLE, PreparationState.STOPPED}:
             raise RuntimeError("production preparation is already active")
-        self.state = PreparationState.PREPARING_POWER
+        if require_power:
+            self.state = PreparationState.PREPARING_POWER
+        else:
+            self._wait_for_devices()
 
     def confirm_power(self) -> None:
         if self.state is not PreparationState.PREPARING_POWER:
             raise RuntimeError("production power confirmation requires a preparing owner")
+        self._wait_for_devices()
+
+    def _wait_for_devices(self) -> None:
         self.state = PreparationState.WAITING_DEVICES
         self._timer.start()
         self.tick()

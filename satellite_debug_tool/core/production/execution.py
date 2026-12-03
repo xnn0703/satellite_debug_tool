@@ -127,7 +127,9 @@ class ProductionExecution(QObject):
         self.store, self.batch_id, self.recipe = store, batch_id, recipe
         self.fleet = fleet
         self.fixture_telemetry = fixture_telemetry
+        self.reference_angles: Optional[Callable[[int], Optional[tuple[float, float, float]]]] = None
         self.sessions = {session.serial_number: session for session in participants}
+        self._uids = {serial: getattr(session, "device_uid", "") for serial, session in self.sessions.items()}
         enabled = {item["test_id"] for item in store.list_attempts(batch_id)
                    if item["status"] == AttemptStatus.PENDING.value}
         flow_pool = (
@@ -166,6 +168,7 @@ class ProductionExecution(QObject):
         self._power_cycle_started_at = 0.0
         self._component_temperatures_start: dict[str, dict[str, float]] = {}
         self._pending_start_evidence: dict | None = None
+        self._power_on_time_source = ""
         self._motion_requested = False
         self.fixture_ready: Callable[[], tuple[bool, str]] = lambda: (False, "Waiting for fixture preparation and start confirmation")
         self.preparation_reason: Callable[[], str] = lambda: "Waiting for fixture preparation and start confirmation"
@@ -220,7 +223,7 @@ class ProductionExecution(QObject):
         if request.test_id in {"static_acquisition", "locked_rocking", "power_on_rocking",
                                "locked_drive", "power_on_drive"}:
             self.run.set_observation_duration(self.recipe.duration_for(request.test_id))
-        if request.test_id == "locked_rocking":
+        if request.test_id in self._PRELOCK_TEST_IDS:
             for serial in self.sessions:
                 evaluator = TrackingEvaluator(self.policy, self.policy.acquisition_timeout_s +
                                                self.policy.recovery_stable_s + 1)
@@ -334,23 +337,26 @@ class ProductionExecution(QObject):
     ) -> Optional[float]:
         """姿态模式误差：设备 INS 姿态相对 MS-6222 参考的三轴最大绝对差。"""
 
-        if not evaluator.attitude_mode or self.fixture_telemetry is None:
+        if not evaluator.attitude_mode:
             return None
         attitude_mask = (1 << 6) | (1 << 7) | (1 << 8)
         if record.valid_mask & attitude_mask != attitude_mask:
             return None
-        readout = self.fixture_telemetry.reference_readout(
-            now_ns=int(received_at * 1_000_000_000)
-        )
-        angles = getattr(readout, "angles", None)
+        now_ns = round(received_at * 1_000_000_000)
+        if self.reference_angles is not None:
+            angles = self.reference_angles(now_ns)
+        elif self.fixture_telemetry is not None:
+            angles = self.fixture_telemetry.reference_readout(now_ns=now_ns).angles
+        else:
+            angles = None
         if angles is None:
             return None
         device = (record.roll_deg, record.pitch_deg, record.yaw_deg)
         worst = 0.0
         for actual, reference in zip(device, angles):
-            delta = abs(float(actual) - float(reference))
-            if delta > 180.0:
-                delta = 360.0 - delta
+            if not math.isfinite(actual) or not math.isfinite(reference):
+                return None
+            delta = abs((float(actual) - float(reference) + 180.0) % 360.0 - 180.0)
             worst = max(worst, delta)
         return worst
 
@@ -378,12 +384,17 @@ class ProductionExecution(QObject):
         self._start_window(test_id, evidence)
 
     _VEHICLE_TEST_IDS = frozenset({"locked_drive", "power_on_drive"})
+    _PRELOCK_TEST_IDS = frozenset({"locked_rocking", "locked_drive"})
     _GNSS_FIXED_CODES = frozenset({1, 2, 3, 4, 5})
 
     def _power_on_anchor(self, test_id: str, evidence: Mapping[str, object]) -> float:
         """上电计时锚点：上电工况用恢复供电回执，其余工况为窗口起点。"""
 
-        if test_id in ("power_on_rocking", "power_on_drive"):
+        if test_id == "power_on_drive":
+            restored_ns = int(evidence.get("physical_power_on_monotonic_ns", 0) or 0)
+            if restored_ns > 0:
+                return restored_ns / 1_000_000_000.0
+        if test_id == "power_on_rocking":
             restored_ns = int(evidence.get("power_restored_monotonic_ns", 0) or 0)
             if restored_ns > 0:
                 return restored_ns / 1_000_000_000.0
@@ -396,8 +407,14 @@ class ProductionExecution(QObject):
         started = self.run.observation_started_at
         attitude_mode = test_id in self._VEHICLE_TEST_IDS
         power_on_s = self._power_on_anchor(test_id, evidence)
+        self._power_on_time_source = ""
+        if test_id == "power_on_drive":
+            self._power_on_time_source = (
+                "physical_readback" if evidence.get("physical_power_on_monotonic_ns")
+                else "physical_power_on_pending"
+            )
         self._evaluators = {serial: TrackingEvaluator(
-            self.policy, duration, acquisition_required=test_id != "locked_rocking",
+            self.policy, duration, acquisition_required=test_id not in self._PRELOCK_TEST_IDS,
             attitude_mode=attitude_mode)
             for serial in self.sessions}
         for evaluator in self._evaluators.values():
@@ -442,17 +459,27 @@ class ProductionExecution(QObject):
         if self._stopped or not self._finishing_observation:
             return
         results = {}
+        fixture_reasons = tuple(str(reason) for reason in evidence.get("quality_reasons", ()))
         for serial, evaluator in self._evaluators.items():
             outcome = evaluator.finish(self.run.observation_deadline)
-            results[serial] = DeviceStepResult(outcome.passed, {
-                "criteria": "tracking_criteria_v1", "tracking_criteria": outcome.metrics,
+            metrics = dict(outcome.metrics)
+            metrics["quality_reasons"] = list(dict.fromkeys((*metrics["quality_reasons"], *fixture_reasons)))
+            if self._power_on_time_source:
+                metrics["power_on_time_source"] = self._power_on_time_source
+            if self._power_on_time_source == "physical_power_on_pending":
+                for key in ("power_on_monotonic_s", "lock_elapsed_s", "attitude_aligned_elapsed_s",
+                            "tracking_lock_elapsed_s", "gnss_lock_elapsed_s", "modem_online_elapsed_s"):
+                    metrics[key] = None
+            results[serial] = DeviceStepResult(outcome.passed and not fixture_reasons, {
+                "criteria": "tracking_criteria_v1", "tracking_criteria": metrics,
                 "performance_verdict": outcome.performance_verdict,
-                "data_quality": outcome.data_quality, "fixture_finish": dict(evidence),
+                "data_quality": "INCOMPLETE" if fixture_reasons else outcome.data_quality,
+                "fixture_finish": dict(evidence),
                 "component_temperatures": {
                     "start": self._component_temperatures_start.get(serial, {}),
                     "end": self._component_temperatures(serial),
                 },
-            }, incomplete=outcome.incomplete)
+            }, incomplete=outcome.incomplete or bool(fixture_reasons and outcome.performance_verdict != "FAIL"))
         self.run.complete_step(results)
 
     def fail(self, reason: str) -> None:
@@ -514,6 +541,10 @@ class ProductionExecution(QObject):
             if session.serial_number and session.serial_number != serial:
                 self.fail("Participant identity changed: " + serial)
                 return
+            uid = getattr(session, "device_uid", "")
+            if self._uids[serial] and uid and uid != self._uids[serial]:
+                self.fail("Participant identity changed: " + serial)
+                return
             scope = (session.core.generation, session.core.product_store.telemetry_epoch)
             if scope != self._scope[serial] and self._power_cycle_pending:
                 self.store.record_event(self.batch_id, "power_cycle_scope_changed", {
@@ -537,7 +568,7 @@ class ProductionExecution(QObject):
                 if self.run.observe((), acquired_serials=acquired, maximum_gap_s=self.policy.maximum_sample_gap_s):
                     self._finishing_observation = True
                     self.observation_complete.emit(test)
-            elif test == "locked_rocking":
+            elif test in self._PRELOCK_TEST_IDS:
                 self._prelock_ready()
             return
         if test == "firmware_verification":
@@ -710,7 +741,7 @@ class ProductionExecution(QObject):
 
     def _observation(self) -> None:
         if self.run.state is ProductionRunState.WAITING_PREREQUISITE:
-            if self.run.current_test_id == "locked_rocking":
+            if self.run.current_test_id in self._PRELOCK_TEST_IDS:
                 if not self._prelock_ready():
                     return
             self.run.confirm_prerequisites(evidence={
@@ -752,6 +783,17 @@ class ProductionExecution(QObject):
         if ready:
             self._motion_requested = True
         return ready
+
+    def vehicle_start_ready(self) -> bool:
+        now = self.clock()
+        return (
+            self.run.current_test_id == "locked_drive"
+            and self.run.state is ProductionRunState.ARMED
+            and bool(self._prelock_evaluators)
+            and now - self._preparation_started_at <= self.policy.acquisition_timeout_s
+            and all(evaluator.has_fresh_stable_lock(now) and self.sessions[serial].is_online()
+                    for serial, evaluator in self._prelock_evaluators.items())
+        )
 
     def _prelock_ready(self) -> bool:
         """逐帧判定器确认运动前稳定，250ms界面节奏不遗漏中间失锁。"""
