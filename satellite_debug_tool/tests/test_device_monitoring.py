@@ -215,7 +215,7 @@ def test_switching_endpoint_projects_its_monitoring_and_modem_capability(qapplic
             identity = _identity(model)
             frames = (
                 _meta_info(identity.serial_number, hardware_type=model.lower()),
-                _identity_frame(identity), _capability(True), build_frame(0x36, report),
+                _identity_frame(identity), _capability(True, table_ver=67), build_frame(0x36, report),
             )
             for packet in frames:
                 assert runtime.feed_datagram(_datagram(endpoint, packet, monotonic_s=time.monotonic()))
@@ -226,7 +226,12 @@ def test_switching_endpoint_projects_its_monitoring_and_modem_capability(qapplic
         assert {"converter", "tx_array", "rx_array", "fan_1", "fan_2"} <= afd_view._component_widgets.keys()
         assert afd_view._component_details["fan_1"].text() == "1980 RPM"
         assert afd_view._component_details["fan_2"].text() == "2130 RPM"
-        assert not window._customer._modem_reset_button.isHidden()
+        modem_buttons = (
+            window._customer._modem_reset_button,
+            window._customer._modem_on_button,
+            window._customer._modem_off_button,
+        )
+        assert all(not button.isHidden() and button.isEnabled() for button in modem_buttons)
 
         directory.select_endpoint(ufd_endpoint)
         ufd_view = window._customer.session_page("overview", ensure=True)
@@ -235,7 +240,7 @@ def test_switching_endpoint_projects_its_monitoring_and_modem_capability(qapplic
         assert "converter" not in ufd_view._component_widgets
         assert ufd_view._component_details["fan_1"].text() == "25%"
         assert ufd_view._component_details["fan_2"].text() == "25%"
-        assert window._customer._modem_reset_button.isHidden()
+        assert all(button.isHidden() for button in modem_buttons)
         directory.select_endpoint(afd_endpoint)
         assert window._customer.session_page("overview") is afd_view
         assert afd_view._component_details["fan_1"].text() == "1980 RPM"

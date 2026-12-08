@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from satellite_debug_tool.core.data import DataStore, GnssStore, OrbitStore, StateStore
@@ -473,7 +473,19 @@ def test_product_identity_loads_model_without_profile_ready(app) -> None:
     assert attitude.loaded == ["afd01"]
 
 
-def test_customer_overview_shows_independent_rx_tx_polarization(app) -> None:
+@pytest.mark.parametrize(
+    ("language", "expected"),
+    [
+        (LANGUAGE_ZH_CN, "接收 右旋圆极化 / 发射 左旋圆极化"),
+        (LANGUAGE_EN_US, "RX Right circular / TX Left circular"),
+    ],
+)
+def test_customer_overview_shows_independent_rx_tx_polarization(
+    app, monkeypatch, language, expected,
+) -> None:
+    monkeypatch.delenv("SATELLITE_DEBUG_LOCALE", raising=False)
+    manager = get_translation_manager()
+    original_language = manager.preference
     live = _LiveDouble()
     live.products.feed(
         ServiceIdentity(1, 100, 0x17, "AFD01", "AFD01-0001", "0.0.130", "", 2)
@@ -481,20 +493,34 @@ def test_customer_overview_shows_independent_rx_tx_polarization(app) -> None:
     live.products.feed(
         ServiceSlowState(
             1, 100, (1 << 5) | (1 << 6),
-            0.0, 0.0, 0.0, 0.0, 0.0, 2, 3, False,
+            0.0, 0.0, 0.0, 0.0, 0.0, 3, 2, False,
         )
     )
     view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=False)
 
-    view.refresh()
+    try:
+        manager.set_preference(language)
+        view.show()
+        view.refresh()
 
-    text = view._beam_values["polarization"].value.text()
-    assert not view._beam_values["polarization"].isHidden()
-    assert view._beam_values["rx_polarization"].isHidden()
-    assert view._beam_values["tx_polarization"].isHidden()
-    assert "/" in text
-    assert format_polarization(2) in text
-    assert format_polarization(3) in text
+        label = view._beam_values["polarization"].value
+        assert label.isVisibleTo(view)
+        assert view._beam_values["rx_polarization"].isHidden()
+        assert view._beam_values["tx_polarization"].isHidden()
+        assert label.text() == expected
+        for width in (1280, 720):
+            view.resize(width, 950)
+            app.processEvents()
+            content = label.contentsRect()
+            flags = label.alignment().value
+            if label.wordWrap():
+                flags |= Qt.TextFlag.TextWordWrap.value
+            text_bounds = label.fontMetrics().boundingRect(content, flags, expected)
+            assert text_bounds.width() <= content.width()
+            assert label.heightForWidth(label.width()) <= label.height()
+    finally:
+        view.close()
+        manager.set_preference(original_language)
 
 
 @pytest.mark.parametrize(
@@ -1182,7 +1208,9 @@ def test_overview_uses_ufd45_monitoring_cards_and_independent_fan_readouts(
         assert view._component_details["array"].text() == tr("Protocol support pending")
         assert view._component_details["lnb"].text() == "LNB · -3.5 °C"
         assert view._component_details["buc"].text() == f"BUC · {tr('Pending')}"
+        assert view._component_widgets["buc"].property("stale") is False
         assert view._component_details["fan_1"].text() == tr("Default output")
+        assert view._component_widgets["fan_1"].property("stale") is False
         assert view._component_details["fan_2"].text() == tr("Output error")
 
         live.products.feed(ServiceDeviceMonitor(1, 2100, temperatures, (
@@ -1234,6 +1262,112 @@ def test_overview_uses_ufd45_monitoring_cards_and_independent_fan_readouts(
         view.close()
 
 
+def test_afd01_component_blocks_retain_stale_readings_until_next_report(app, monkeypatch):
+    now = [10.0]
+    monkeypatch.setattr("satellite_debug_tool.core.product.service_store.time.monotonic", lambda: now[0])
+    live = _LiveDouble()
+    live.products.feed(ServiceIdentity(1, 1000, 0x17, "AFD01B2", "HEALTH-TEST", "0.0.131", "", 8))
+    converter = ServiceComponentValue(0x07, True, 0.0, 12.0, 0)
+    array = ServiceComponentValue(0x0F, True, 35.0, 24.0, 0x24)
+    live.products.feed(ServiceComponentHealth(1, 2000, converter, array, array))
+    view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=False)
+    try:
+        keys = ("converter", "tx_array", "rx_array")
+        anchors = {key: view._component_widgets[key] for key in keys}
+        readouts = {
+            "converter": f"0.0 °C · 12.0 V · {tr('Not supported')}",
+            "tx_array": "35.0 °C · 24.0 V · 0x24",
+            "rx_array": "35.0 °C · 24.0 V · 0x24",
+        }
+        for key, anchor in anchors.items():
+            assert view._component_details[key].text() == f"{tr('Online')} · {readouts[key]}"
+
+        now[0] = 13.0
+        temperatures = tuple(
+            ServiceMonitorTemperature(channel, MonitorTemperatureSource.LEGACY, False, 0, 0.0)
+            for channel in (MonitorTemperatureId.CONVERTER, MonitorTemperatureId.TX_ARRAY, MonitorTemperatureId.RX_ARRAY)
+        )
+        fan = ServiceMonitorFan(1, MonitorFanMetric.RPM, MonitorFanStatus.READY, True, 5000, 1250)
+        live.products.feed(ServiceDeviceMonitor(1, 5000, temperatures, (fan,)))
+        view.refresh()
+        for key, anchor in anchors.items():
+            assert view._component_widgets[key] is anchor
+            assert view._component_details[key].text() == f"— · {readouts[key]}"
+            assert anchor.property("stale") is True
+            assert anchor.isEnabled()
+        assert view._component_details["fan_1"].text() == "1250 RPM"
+        assert view._component_widgets["fan_1"].property("stale") is False
+        assert view._component_widgets["external_power"].property("stale") in (None, False)
+
+        live.products.feed(ServiceComponentHealth(1, 5000, converter, array, array))
+        view.refresh()
+        for key, anchor in anchors.items():
+            assert view._component_widgets[key] is anchor
+            assert view._component_details[key].text() == f"{tr('Online')} · {readouts[key]}"
+            assert anchor.property("stale") is False
+    finally:
+        view.close()
+
+
+def test_ufd45_converter_channels_age_and_recover_independently(app, monkeypatch):
+    now = [10.0]
+    monkeypatch.setattr("satellite_debug_tool.core.product.service_store.time.monotonic", lambda: now[0])
+    live = _LiveDouble()
+    live.products.feed(ServiceIdentity(1, 1000, 0x17, "UFD45", "CONVERTER-TEST", "0.0.33", "", 11))
+    lnb = ServiceMonitorTemperature(MonitorTemperatureId.LNB, MonitorTemperatureSource.SAMPLED, True, 1900, 0.0)
+    buc = ServiceMonitorTemperature(MonitorTemperatureId.BUC, MonitorTemperatureSource.SAMPLED, True, 2000, 7.0)
+    live.products.feed(ServiceDeviceMonitor(1, 2000, (lnb, buc), ()))
+    view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=False)
+    try:
+        lnb_anchor = view._component_widgets["lnb"]
+        buc_anchor = view._component_widgets["buc"]
+        assert lnb_anchor.parentWidget() is buc_anchor.parentWidget()
+        assert view._component_details["lnb"].text() == "LNB · 0.0 °C"
+
+        now[0] = 15.0
+        buc = ServiceMonitorTemperature(MonitorTemperatureId.BUC, MonitorTemperatureSource.SAMPLED, True, 7000, 8.0)
+        live.products.feed(ServiceDeviceMonitor(1, 7000, (lnb, buc), ()))
+        view.refresh()
+        assert view._component_details["lnb"].text() == "LNB · 0.0 °C"
+        assert lnb_anchor.property("stale") is True
+        assert lnb_anchor.isEnabled()
+        assert view._component_details["buc"].text() == "BUC · 8.0 °C"
+        assert buc_anchor.property("stale") is False
+        assert lnb_anchor.parentWidget().property("stale") in (None, False)
+
+        manager = get_translation_manager()
+        original_language = manager.preference
+        try:
+            with monkeypatch.context() as locale_env:
+                locale_env.delenv("SATELLITE_DEBUG_LOCALE", raising=False)
+                for language in (LANGUAGE_EN_US, LANGUAGE_ZH_CN):
+                    manager.set_preference(language)
+                    assert view._component_details["lnb"].text() == "LNB · 0.0 °C"
+                    assert lnb_anchor.accessibleDescription() == tr("{value} (stale)", value="LNB · 0.0 °C")
+        finally:
+            manager.set_preference(original_language)
+
+        lnb_invalid = ServiceMonitorTemperature(
+            MonitorTemperatureId.LNB, MonitorTemperatureSource.SAMPLED, False, 0, 0.0,
+        )
+        live.products.feed(ServiceDeviceMonitor(1, 7100, (lnb_invalid, buc), ()))
+        view.refresh()
+        assert view._component_details["lnb"].text() == "LNB · —"
+        assert lnb_anchor.property("stale") is True
+
+        lnb_new = ServiceMonitorTemperature(
+            MonitorTemperatureId.LNB, MonitorTemperatureSource.SAMPLED, True, 7200, -2.5,
+        )
+        live.products.feed(ServiceDeviceMonitor(1, 7200, (lnb_new, buc), ()))
+        view.refresh()
+        assert view._component_widgets["lnb"] is lnb_anchor
+        assert view._component_details["lnb"].text() == "LNB · -2.5 °C"
+        assert lnb_anchor.property("stale") is False
+        assert buc_anchor.property("stale") is False
+    finally:
+        view.close()
+
+
 @pytest.mark.parametrize(("model", "metric", "value", "readout", "second_fan"), [
     ("AFD01A", MonitorFanMetric.PWM, 4375, "43.75%", False),
     ("AFD01B2", MonitorFanMetric.RPM, 1250, "1250 RPM", True),
@@ -1271,7 +1405,17 @@ def test_overview_retains_legacy_afd_temperatures_and_displays_each_fan(
         now[0] += 4.0
         view.refresh()
         assert view._component_widgets["fan_1"] is anchor
-        assert view._component_details["fan_1"].text() == tr("{value} (stale)", value=readout)
+        assert view._component_details["fan_1"].text() == readout
+        assert anchor.property("stale") is True
+        if second_fan:
+            assert view._component_details["fan_2"].text() == tr("No tachometer feedback")
+
+        fans[0] = ServiceMonitorFan(1, metric, MonitorFanStatus.READY, True, 6000, value)
+        live.products.feed(ServiceDeviceMonitor(1, 6000, temperatures, tuple(fans)))
+        view.refresh()
+        assert view._component_widgets["fan_1"] is anchor
+        assert view._component_details["fan_1"].text() == readout
+        assert anchor.property("stale") is False
     finally:
         view.close()
 

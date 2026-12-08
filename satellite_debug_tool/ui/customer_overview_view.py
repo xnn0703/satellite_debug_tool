@@ -601,11 +601,14 @@ class CustomerOverviewView(QWidget):
         ):
             metric = _MetricValue(title, unit)
             metric.setObjectName("customerBeamValue")
+            if key in ("polarization", "rx_polarization", "tx_polarization"):
+                metric.title.setWordWrap(True)
+                metric.value.setWordWrap(True)
             metric.setSizePolicy(
                 QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
             )
             self._beam_values[key] = metric
-            footer_layout.addWidget(metric, 1)
+            footer_layout.addWidget(metric, 2 if key == "polarization" else 1)
             if key in ("rx_polarization", "tx_polarization"):
                 metric.hide()
         self._beam_layout.addWidget(beam_footer)
@@ -662,8 +665,7 @@ class CustomerOverviewView(QWidget):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
         )
         self._component_layout = QGridLayout(self._component_panel)
-        self._component_layout.setHorizontalSpacing(0)
-        self._component_layout.setVerticalSpacing(2)
+        self._component_layout.setSpacing(4)
         self._component_widgets: dict[str, QWidget] = {}
         self._component_names: dict[str, QLabel] = {}
         self._component_details: dict[str, QLabel] = {}
@@ -1536,6 +1538,7 @@ class CustomerOverviewView(QWidget):
         self, key: str, item: QWidget, *, title: Optional[str], nested: bool = False
     ) -> None:
         item.setObjectName("customerComponentAction" if nested else "customerComponentItem")
+        item.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QVBoxLayout(item)
         layout.setContentsMargins(0, 1, 0, 1)
         layout.setSpacing(1)
@@ -1552,6 +1555,7 @@ class CustomerOverviewView(QWidget):
         detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         detail.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         layout.addWidget(detail)
+        layout.addStretch()
         history = isinstance(item, ComponentTemperatureAnchor)
         self._component_readouts[(key, history)] = (item, name, detail)
 
@@ -1591,6 +1595,7 @@ class CustomerOverviewView(QWidget):
             self._converter_temperature_name = QLabel(tr("Converter temperature"))
             self._converter_temperature_name.setObjectName("customerComponentName")
             layout.addWidget(self._converter_temperature_name)
+            layout.addStretch()
             self._converter_temperature_card = card
         return self._converter_temperature_card
 
@@ -1640,7 +1645,8 @@ class CustomerOverviewView(QWidget):
                 if converter not in self._component_cards:
                     self._component_cards.append(converter)
                 item = self._temperature_readout(entry, converter)
-                converter.layout().addWidget(item)
+                layout = converter.layout()
+                layout.insertWidget(layout.count() - 1, item)
             else:
                 self._component_cards.append(self._temperature_readout(entry, self._component_panel))
 
@@ -1667,12 +1673,20 @@ class CustomerOverviewView(QWidget):
                 item.show()
         self._component_panel.setVisible(bool(self._component_cards))
 
-    def _set_component_detail(self, key: str, text: str) -> None:
+    def _set_component_detail(self, key: str, text: str, *, stale: bool = False) -> None:
+        item = self._component_widgets[key]
         label = self._component_details[key]
+        if set_semantic_property(item, "stale", stale):
+            name = self._component_names.get(key)
+            if name is not None:
+                refresh_semantic_style(name)
+            refresh_semantic_style(label)
         if label.text() != text:
             label.setText(text)
             label.setToolTip(text)
-            self._component_widgets[key].setAccessibleDescription(text)
+        description = tr("{value} (stale)", value=text) if stale else text
+        if item.accessibleDescription() != description:
+            item.setAccessibleDescription(description)
 
     def _refresh_components(self, snapshot: ProductSnapshot) -> None:
         monitoring = snapshot.device_monitoring
@@ -1685,42 +1699,51 @@ class CustomerOverviewView(QWidget):
             self._component_structure = structure
             self._build_component_cards(monitoring)
         for entry in monitoring.temperatures:
-            self._set_component_detail(entry.key, self._temperature_text(entry))
+            text, stale = self._temperature_detail(entry)
+            self._set_component_detail(entry.key, text, stale=stale)
         for fan in monitoring.fans:
             key = f"fan_{fan.index}"
             title = tr("Fan {index}", index=fan.index)
             metric = "FG" if fan.metric is MonitorFanMetric.RPM else "PWM"
             self._component_names[key].setText(f"{title} · {metric}")
-            self._set_component_detail(key, self._fan_text(fan))
+            self._set_component_detail(
+                key, self._fan_text(fan), stale=fan.value.availability is Availability.STALE
+            )
         if monitoring.waiting:
             self._set_component_detail("waiting", tr("Waiting for monitoring data"))
 
-    def _temperature_text(self, entry: MonitorTemperature) -> str:
+    def _temperature_detail(self, entry: MonitorTemperature) -> tuple[str, bool]:
         component = entry.health
         if entry.source is MonitorTemperatureSource.LEGACY:
             online = "—"
-            if component.online.value is not None:
+            if component.online.availability is Availability.VALID and component.online.value is not None:
                 online = tr("Online") if component.online.value else tr("Offline")
-            return " · ".join((
+            fields = (component.online, component.temperature_c, component.voltage_v, component.version)
+            stale = any(field.availability is Availability.STALE for field in fields)
+            version = (
+                str(component.version.value)
+                if component.version.value is not None else _availability_placeholder(component.version)
+            )
+            text = " · ".join((
                 online,
                 self._format_component_value(component.temperature_c, "°C"),
                 self._format_component_value(component.voltage_v, "V"),
-                self._display(component.version),
+                version,
             ))
+            return text, stale
 
+        value = component.temperature_c
         if entry.source is MonitorTemperatureSource.PROTOCOL_PENDING:
             text = tr("Protocol support pending")
         elif entry.source is MonitorTemperatureSource.SOURCE_PENDING:
             text = tr("Temperature source pending")
-        elif component.temperature_c.value is not None:
-            text = self._format_component_value(component.temperature_c, "°C")
-        elif component.temperature_c.availability is Availability.STALE:
-            text = tr("Stale")
+        elif value.value is not None:
+            text = self._format_component_value(value, "°C")
         else:
-            text = self._display(component.temperature_c)
+            text = _availability_placeholder(value)
         if entry.key in _CONVERTER_TEMPERATURES:
             text = f"{tr(_TEMPERATURE_TITLES[entry.key])} · {text}"
-        return text
+        return text, value.availability is Availability.STALE
 
     @staticmethod
     def _fan_text(fan: MonitorFan) -> str:
@@ -1730,8 +1753,6 @@ class CustomerOverviewView(QWidget):
         if fan.value.value is not None:
             number = float(fan.value.value)
             readout = f"{number:.0f} RPM" if fan.metric is MonitorFanMetric.RPM else f"{number:g}%"
-        if fan.value.availability is Availability.STALE:
-            readout = tr("Stale") if readout is None else tr("{value} (stale)", value=readout)
         return " · ".join(part for part in (readout, status) if part) or _availability_placeholder(fan.value)
 
     def _show_component_temperature_history(self, component_key: str) -> None:
@@ -1791,8 +1812,7 @@ class CustomerOverviewView(QWidget):
     def _format_component_value(value: ProductValue[float], unit: str) -> str:
         if value.value is None:
             return "—"
-        text = f"{float(value.value):.1f} {unit}"
-        return tr("{value} (stale)", value=text) if value.availability == Availability.STALE else text
+        return f"{float(value.value):.1f} {unit}"
 
     def set_theme(self, theme: str, _scale: str = "small") -> None:
         self._theme = theme
@@ -1854,12 +1874,23 @@ class CustomerOverviewView(QWidget):
             f"#customerSnrReadout[density='dense'] #customerMetricTitle {{ font-size: 10px; }}"
             f"#customerSnrReadout[density='dense'] #customerMetricValue {{ font-size: 23px; }}"
             f"#customerSnrReadout[availability='stale'] #customerMetricValue {{ color: {pal['text_3']}; }}"
-            f"#customerComponentItem {{ border-right: 1px solid {pal['border']}; }}"
-            f"QPushButton#customerComponentItem:hover, QPushButton#customerComponentItem:focus, "
-            f"QPushButton#customerComponentAction:hover, QPushButton#customerComponentAction:focus "
+            f"#customerComponentItem {{ background: {pal['card']}; "
+            f"border: 1px solid {pal['border']}; border-radius: 4px; padding: 0; }}"
+            f"#customerComponentAction {{ background: transparent; "
+            f"border: 1px solid transparent; border-radius: 3px; padding: 0; }}"
+            f"QPushButton#customerComponentItem:hover, QPushButton#customerComponentAction:hover "
             f"{{ background: {pal['card_2']}; }}"
+            f"#customerComponentItem[stale='true'], #customerComponentAction[stale='true'] "
+            f"{{ background: {pal['card_2']}; border-color: {pal['border']}; }}"
+            f"QPushButton#customerComponentItem:focus, QPushButton#customerComponentAction:focus "
+            f"{{ border-color: {pal['focus']}; }}"
             f"#customerComponentName {{ color: {pal['text_2']}; font-size: 10px; }}"
-            f"#customerComponentDetail {{ color: {pal['text']}; font-family: '{S.monospace_family()}'; font-weight: 600; }}"
+            f"#customerComponentDetail {{ color: {pal['text']}; font-size: 12px; "
+            f"font-family: '{S.monospace_family()}'; font-weight: 600; }}"
+            f"#customerComponentItem[stale='true'] #customerComponentName, "
+            f"#customerComponentItem[stale='true'] #customerComponentDetail, "
+            f"#customerComponentAction[stale='true'] #customerComponentDetail "
+            f"{{ color: {pal['text_3']}; }}"
             f"#customerComponentItem[density='dense'] #customerComponentName {{ font-size: 9px; }}"
             f"#customerComponentItem[density='dense'] #customerComponentDetail {{ font-size: 10px; }}"
         )
