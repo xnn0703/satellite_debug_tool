@@ -1667,7 +1667,6 @@ class EndpointSessionRuntime(QObject):
                 self._debug_capabilities = None
         elif (
             isinstance(record, ProfileSemanticsReport)
-            and record.table_ver == 1
             and self._debug_profile_identity is not None
             and self._debug_profile_identity[0] == 2
         ):

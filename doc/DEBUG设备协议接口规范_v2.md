@@ -391,7 +391,7 @@ reserved        uint32
 **DATA 段格式**：
 
 ```
-table_ver      uint8
+table_ver      uint8         语义表内容修订号，表内容变更时递增
 channel_count  uint8
 channel[N]:
     channel_id   uint8

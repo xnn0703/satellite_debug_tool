@@ -34,9 +34,9 @@ def _meta(*, model: str = "afd01c", firmware: str = "0.0.135_beta") -> bytes:
     return build_frame(CmdType.META_INFO, payload)
 
 
-def _capability(supported: bool) -> bytes:
+def _capability(supported: bool, *, table_ver: int = 1) -> bytes:
     name = MODEM_POWER_CAPABILITY.encode("ascii")
-    return build_frame(CmdType.PROFILE_SEMANTICS, bytes([1, 0, 0, 1, len(name)]) + name + bytes([supported]))
+    return build_frame(CmdType.PROFILE_SEMANTICS, bytes([table_ver, 0, 0, 1, len(name)]) + name + bytes([supported]))
 
 
 def _ack(request: int, action: ModemPowerAction, stage: str, level: str, code: RespCode = RespCode.SUCCESS) -> bytes:
@@ -85,19 +85,20 @@ def modem(tmp_path, monkeypatch, qapplication_session):
         broker.stop_broker()
 
 
-def test_modem_sends_one_debug_control_and_requires_the_matching_result(modem) -> None:
+@pytest.mark.parametrize("table_ver", [1, 67])
+def test_modem_sends_one_debug_control_and_requires_the_matching_result(modem, table_ver: int) -> None:
     controller, binding, _, feed, commands = modem
     assert controller.status is ModemPowerStatus.OFFLINE
     assert not controller.authorized
     feed(_meta())
     assert controller.status is ModemPowerStatus.CAPABILITY_PENDING
     assert not controller.authorized
-    feed(build_frame(CmdType.PROFILE_SEMANTICS, bytes([1, 0, 0, 0])))
+    feed(build_frame(CmdType.PROFILE_SEMANTICS, bytes([table_ver, 0, 0, 0])))
     assert not controller.authorized
-    feed(_capability(False))
+    feed(_capability(False, table_ver=table_ver))
     assert controller.status is ModemPowerStatus.UNSUPPORTED
     assert not controller.authorized
-    feed(_capability(True))
+    feed(_capability(True, table_ver=table_ver))
     assert controller.status is ModemPowerStatus.READY
     assert controller.authorized
 

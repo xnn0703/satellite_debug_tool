@@ -30,3 +30,7 @@
 - 使用 GPIO 电平读回确认执行。实际电源轨、低电平持续时间及重新建立 Modem 通信由实机验收。
 
 两端实现后同步更新 DEBUG v2 接口规范、产品维护说明、开发记录和 [验收标准](M77_modem_power_control_acceptance.md)。
+
+## 现场修正（2026-12-04）
+
+- AFD01C 的现场录制包含有效 `PROFILE_SEMANTICS`，`table_ver=67` 且 `modem_power_control=1`。会话层按表修订号 1 筛选，导致三项操作隐藏。由同一会话接纳 DEBUG v2 解码成功的语义表，按能力条目发布授权。设备身份、会话代际、协议版本和事务租约继续沿用原门禁。
