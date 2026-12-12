@@ -9,6 +9,8 @@ from satellite_debug_tool.core.session import OtaState, ParameterOperation
 from satellite_debug_tool.core.protocol import (
     CommandResponse,
     MetaInfo,
+    PARA_FLAG_READ_ONLY,
+    PARA_FLAG_REQUIRES_REBOOT,
     ParaEntry,
     ParaTableReport,
     ParaType,
@@ -17,6 +19,7 @@ from satellite_debug_tool.core.protocol import (
     RespCode,
     SubCmd,
 )
+from satellite_debug_tool.core.protocol.codec_v2 import decode_para_table_report
 from satellite_debug_tool.ui.device_view import CapabilityUiState, DeviceView
 
 
@@ -40,6 +43,43 @@ class FakeWorker:
 def _frame_data(frame: bytes) -> bytes:
     length = int.from_bytes(frame[4:6], "little")
     return frame[6:6 + length]
+
+
+def test_prototype_device_label_follows_current_connection(qapp):
+    view = DeviceView(profile_store=ProfileStore(cache=None))
+    view.set_worker(FakeWorker())
+    view._on_frame_received(MetaInfo(2, "0.0.140", "afd01c", "AFD01C-T-202609N001"))
+    assert view._info_labels["hw_type"].text() == "AFD01C-T"
+    assert view._info_labels["device_sn"].text() == "AFD01C-T-202609N001"
+    assert view._hw_type == "afd01c"
+
+    view.set_worker(None)
+    assert view._info_labels["hw_type"].text() == "—"
+    view.set_worker(FakeWorker())
+    view._on_frame_received(MetaInfo(2, "0.0.130", "afd01c", "AFD01C-202609N001"))
+    assert view._info_labels["hw_type"].text() == "afd01c"
+    assert view._info_labels["device_sn"].text() == "AFD01C-202609N001"
+    view.deleteLater()
+
+
+def test_prototype_parameter_report_uses_existing_read_only_uint8_row(qapp):
+    flags = PARA_FLAG_READ_ONLY | PARA_FLAG_REQUIRES_REBOOT
+    payload = (
+        b"\x04\x02\x0aDeviceType"
+        + bytes((ParaType.STRING, PARA_FLAG_READ_ONLY))
+        + b"\x08AFD01C-T\x0cis_prototype"
+        + bytes((ParaType.UINT8, flags))
+        + b"\x011"
+    )
+    view = DeviceView(profile_store=ProfileStore(cache=None))
+    view._on_para_table_received(decode_para_table_report(payload))
+    assert view._para_table.cellWidget(0, 2).text() == "AFD01C-T"
+    assert view._para_table.item(1, 0).text() == "⚠ is_prototype"
+    assert view._para_table.item(1, 1).text() == "UINT8"
+    assert view._para_table.cellWidget(1, 2).text() == "1"
+    assert view._para_table.cellWidget(1, 2).isReadOnly()
+    assert not view._para_table.cellWidget(1, 3).isEnabled()
+    view.deleteLater()
 
 
 def test_esa01_without_capability_disables_parameters_and_ota(qapp):

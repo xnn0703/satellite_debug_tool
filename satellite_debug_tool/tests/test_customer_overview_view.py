@@ -446,7 +446,25 @@ def test_customer_overview_hides_live_clear_button_in_playback(app) -> None:
     assert view._clear_btn.isHidden()
 
 
-def test_product_identity_loads_model_without_profile_ready(app) -> None:
+@pytest.mark.parametrize(
+    ("model", "serial", "expected_model"),
+    [
+        ("AFD01A", "AFD01A-T-202609N001", "AFD01A-T"),
+        ("AFD01B2", "AFD01B2-T-202609N001", "AFD01B2-T"),
+        ("AFD01C", "AFD01C-T-202609N001", "AFD01C-T"),
+        ("AFD01D", "AFD01D-T-202609N001", "AFD01D-T"),
+        ("AFD01C", "AFD01C-202609N001", "AFD01C"),
+        ("AFD01C", "", "AFD01C"),
+        ("AFD01C", "AFD01D-T-202609N001", "AFD01C"),
+        ("AFD01C", "AFD01C-T-202613N001", "AFD01C"),
+        ("AFD01C", "AFD01C-T-202609N000", "AFD01C"),
+        ("AFD01C", "AFD01C-T-202609N001-extra", "AFD01C"),
+        ("AFD01", "AFD01-T-202609N001", "AFD01"),
+    ],
+)
+def test_product_identity_loads_canonical_cad_and_displays_verified_model(
+    app, model: str, serial: str, expected_model: str
+) -> None:
     class _AttitudeDouble:
         def __init__(self) -> None:
             self.loaded: list[str] = []
@@ -465,12 +483,15 @@ def test_product_identity_loads_model_without_profile_ready(app) -> None:
     attitude = _AttitudeDouble()
     view._attitude = attitude
     live.products.feed(
-        ServiceIdentity(1, 1, 0x17, "AFD01", "AFD01-0001", "0.0.130", "", 2)
+        ServiceIdentity(1, 1, 0x17 if serial else 0x15, model, serial, "0.0.130", "", 8)
     )
 
     view.refresh()
 
-    assert attitude.loaded == ["afd01"]
+    assert attitude.loaded == [model.lower()]
+    assert view._identity_label.text().startswith(f"{expected_model} | ")
+    if serial:
+        assert serial in view._identity_label.text()
 
 
 @pytest.mark.parametrize(

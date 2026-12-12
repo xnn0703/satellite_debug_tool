@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, fields, is_dataclass, replace
 from enum import Enum
 from typing import Generic, Optional, TypeVar
 
+from satellite_debug_tool.core.product.identity import device_model_label
 from satellite_debug_tool.core.protocol.frame_v2 import (
     MonitorFanMetric,
     MonitorFanStatus,
@@ -193,6 +194,15 @@ class DeviceIdentity:
     main_firmware: ProductValue[str] = field(default_factory=ProductValue.unsupported)
     boot_firmware: ProductValue[str] = field(default_factory=ProductValue.unsupported)
     protocol_version: ProductValue[str] = field(default_factory=ProductValue.unsupported)
+
+    @property
+    def display_model(self) -> ProductValue[str]:
+        """Display the model using the confirmed serial from this identity snapshot."""
+        model = self.model.value
+        if model is None or self.serial_number.availability != Availability.VALID:
+            return self.model
+        label = device_model_label(model, self.serial_number.value)
+        return replace(self.model, value=label) if label != model else self.model
 
 
 @dataclass(frozen=True)

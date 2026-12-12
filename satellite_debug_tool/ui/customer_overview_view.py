@@ -985,7 +985,7 @@ class CustomerOverviewView(QWidget):
             if model_key and model_key != self._last_model:
                 self._attitude.try_load_device_model(model_key)
                 self._last_model = model_key
-        model = self._display(snapshot.identity.model)
+        model = self._display(snapshot.identity.display_model)
         serial = self._display(snapshot.identity.serial_number)
         firmware = self._display(snapshot.identity.main_firmware)
         if self._device_online():

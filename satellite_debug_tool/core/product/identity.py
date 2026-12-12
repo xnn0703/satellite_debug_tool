@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 
 _IDENTITY_PLACEHOLDERS = frozenset({
     "",
@@ -26,6 +28,22 @@ _IDENTITY_PLACEHOLDERS = frozenset({
 })
 
 
+_AFD01_PROTOTYPE_MODELS = frozenset({"AFD01A", "AFD01B2", "AFD01C", "AFD01D"})
+
+
+def device_model_label(model: str, serial_number: str | None) -> str:
+    """Project an AFD01 prototype label from the firmware's complete serial number."""
+    canonical_model = model.strip().upper()
+    if canonical_model in _AFD01_PROTOTYPE_MODELS and serial_number:
+        label = f"{canonical_model}-T"
+        prefix = f"{label}-"
+        if serial_number.startswith(prefix):
+            suffix = serial_number[len(prefix):]
+            if re.fullmatch(r"[0-9]{4}(?:0[1-9]|1[0-2])N[0-9]{3}", suffix) and suffix[-3:] != "000":
+                return label
+    return model
+
+
 def verified_identity_text(value: object) -> str:
     """Return a usable immutable identity fact or an empty string."""
 
@@ -43,4 +61,4 @@ def verified_device_uid(value: object) -> str:
     return compact
 
 
-__all__ = ["verified_device_uid", "verified_identity_text"]
+__all__ = ["device_model_label", "verified_device_uid", "verified_identity_text"]

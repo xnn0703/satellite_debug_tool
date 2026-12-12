@@ -583,13 +583,15 @@ def _ota_product_session(
     product_serial_number: str | None = None,
     debug_firmware: str | None = None,
     product_firmware: str | None = None,
+    product: str = "AFD01",
 ) -> tuple[DeviceSessionCore, OtaController, list[OtaStatus]]:
+    hardware = product.lower()
     debug_version = debug_firmware or firmware
     product_version = product_firmware or firmware
     profile = ProfileStore(cache=None)
-    profile.apply_meta(MetaInfo(2, debug_version, "afd01", serial_number))
+    profile.apply_meta(MetaInfo(2, debug_version, hardware, serial_number))
     profile.apply_profile_semantics(
-        "afd01",
+        hardware,
         ProfileSemanticsReport(
             table_ver=1,
             capabilities=[
@@ -605,12 +607,12 @@ def _ota_product_session(
     core.attach_transport(object(), lambda _frame: True)
     core.apply_records(
         (
-            MetaInfo(2, debug_version, "afd01", serial_number),
+            MetaInfo(2, debug_version, hardware, serial_number),
             ServiceIdentity(
                 1,
                 10,
                 0x17,
-                "AFD01",
+                product,
                 product_serial_number or serial_number,
                 product_version,
                 "",
@@ -624,15 +626,18 @@ def _ota_product_session(
     return core, controller, statuses
 
 
-def _verified_package(version: str, *, policy: str = "upgrade_only") -> FirmwarePackage:
-    firmware = f"AFD01-{version}".encode("ascii")
+def _verified_package(
+    version: str, *, policy: str = "upgrade_only", product: str = "AFD01"
+) -> FirmwarePackage:
+    hardware = product.lower()
+    firmware = f"{product}-{version}".encode("ascii")
     return FirmwarePackage(
         path=Path("release.sfpkg"),
-        product="AFD01",
-        hardware_types=("afd01",),
+        product=product,
+        hardware_types=(hardware,),
         version=version,
         version_policy=policy,
-        firmware_name="afd01.bin",
+        firmware_name=f"{hardware}.bin",
         firmware=firmware,
         firmware_sha256=hashlib.sha256(firmware).hexdigest(),
         key_id="test-release",
@@ -802,6 +807,40 @@ def test_verified_ota_requires_same_identity_and_exact_target_version(
     )
 
     assert statuses[-1] is OtaStatus.TARGET_VERSION_CONFIRMED
+    assert not ota.active
+
+
+@pytest.mark.parametrize(
+    ("version", "returned_serial", "expected_status"),
+    [
+        ("0.0.141", "AFD01C-T-202609N001", OtaStatus.TARGET_VERSION_CONFIRMED),
+        ("0.0.130", "AFD01C-202609N001", OtaStatus.RETURN_IDENTITY_CHANGED),
+    ],
+)
+def test_prototype_ota_binds_complete_serial_after_reboot(
+    qapplication_session, version: str, returned_serial: str, expected_status: OtaStatus
+) -> None:
+    core, ota, statuses = _ota_product_session(
+        product="AFD01C", firmware="0.0.140", serial_number="AFD01C-T-202609N001"
+    )
+    token = ota.configure_verified_package(
+        _verified_package(version, product="AFD01C", policy="allow_downgrade")
+    )
+    assert token is not None
+    assert ota.start(pause_debug=False, required_artifact=token)
+    ota._enter_wait_reboot()
+    core.end_connection()
+    core.begin_connection(
+        endpoint=("192.168.1.12", 4004),
+        transport=object(),
+        sender=lambda _frame: True,
+        handshake_enabled=False,
+    )
+    core.apply_records((
+        MetaInfo(2, version, "afd01c", returned_serial),
+        ServiceIdentity(1, 11, 0x17, "AFD01C", returned_serial, version, "", 8),
+    ))
+    assert statuses[-1] is expected_status
     assert not ota.active
 
 

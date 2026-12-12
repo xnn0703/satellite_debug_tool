@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from satellite_debug_tool.core.product.identity import device_model_label
 from satellite_debug_tool.core.protocol import (
     MetaInfo,
     ParaEntry,
@@ -642,7 +643,7 @@ class DeviceView(QWidget):
     # ---- 设备信息 ----
 
     def _update_info_labels(self):
-        self._info_labels["hw_type"].setText(self._hw_type)
+        self._info_labels["hw_type"].setText(device_model_label(self._hw_type, self._device_sn))
         self._info_labels["fw_ver"].setText(self._fw_ver)
         self._info_labels["device_sn"].setText(self._device_sn)
         self._info_labels["protocol_ver"].setText(f"v{self._protocol_ver}")

@@ -46,11 +46,13 @@ class _LiveDouble(QObject):
         hardware_type: str = "afd01",
         product_identity: str = "AFD01",
         service_protocol: int = 2,
+        serial_number: str | None = None,
     ) -> None:
         super().__init__()
+        serial = serial_number or f"{product_identity}-CUSTOMER"
         self._profiles = ProfileStore()
         self._profiles.apply_meta(
-            MetaInfo(2, "0.0.130", hardware_type, f"{product_identity}-CUSTOMER")
+            MetaInfo(2, "0.0.130", hardware_type, serial)
         )
         self._session = DeviceSessionCore(profile_store=self._profiles)
         self._products = self._session.product_store
@@ -62,7 +64,7 @@ class _LiveDouble(QObject):
                 10,
                 0x17,
                 product_identity,
-                f"{product_identity}-CUSTOMER",
+                serial,
                 "0.0.130",
                 "",
                 service_protocol,
@@ -265,7 +267,7 @@ def test_afd01c_accepts_only_matching_encrypted_product(
     assert afd01_device.loaded is None
 
 
-@pytest.mark.parametrize("product", ("AFD01A", "AFD01B2", "AFD01D"))
+@pytest.mark.parametrize("product", ("AFD01A", "AFD01B2", "AFD01C", "AFD01D"))
 def test_new_afd01_variant_ota_accepts_only_its_encrypted_product(
     app, tmp_path: Path, encryption_material, product: str
 ) -> None:
@@ -277,11 +279,16 @@ def test_new_afd01_variant_ota_accepts_only_its_encrypted_product(
         _package(path, encryption_key, hardware=name.lower(), product=name)
         packages[name] = path
 
+    serial = f"{product}-T-202609N001"
     live = _LiveDouble(
-        hardware_type=product.lower(), product_identity=product, service_protocol=8
+        hardware_type=product.lower(), product_identity=product, service_protocol=8,
+        serial_number=serial,
     )
     device = _DeviceDouble()
     view = CustomerMaintenanceView(live, device, _SettingsDouble(), encryption_keys=keys)
+    view.refresh()
+    assert view._identity_labels["model"].text() == f"{product}-T"
+    assert view._identity_labels["serial"].text() == serial
     for name, path in packages.items():
         device.loaded = None
         assert view.load_package(path) is (name == product)

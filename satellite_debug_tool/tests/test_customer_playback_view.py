@@ -30,12 +30,14 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
-def _identity(timestamp: int = 10) -> bytes:
-    payload = struct.pack("<BII", 1, timestamp, 0x17)
-    for text in ("AFD01", "AFD01-PLAYBACK", "0.0.130", ""):
+def _identity(
+    timestamp: int = 10, *, model: str = "AFD01", serial: str = "AFD01-PLAYBACK"
+) -> bytes:
+    payload = struct.pack("<BII", 1, timestamp, 0x17 if serial else 0x15)
+    for text in (model, serial, "0.0.130", ""):
         encoded = text.encode("utf-8")
         payload += bytes([len(encoded)]) + encoded
-    payload += b"\x02"
+    payload += bytes([2 if model == "AFD01" else 8])
     return build_frame(CmdType.SERVICE_IDENTITY, payload)
 
 
@@ -108,6 +110,42 @@ def test_v3_playback_is_static_customer_curve_analysis(app, tmp_path: Path) -> N
     assert set(view.data_store.get_all_channels()) <= {
         f"ch_{channel_id:02d}" for channel_id in range(9)
     }
+
+
+def test_prototype_sdb_displays_label_with_canonical_identity(app, tmp_path: Path) -> None:
+    path = tmp_path / "prototype.sdb"
+    serial = "AFD01C-T-202609N001"
+    recorder = DataRecorder(path, format_version=SDB_VERSION_V3)
+    assert recorder.start()
+    assert recorder.write_frame(_identity(model="AFD01C", serial=serial))
+    assert recorder.write_frame(_fast(100, 11.0, 1.0))
+    assert recorder.stop()
+
+    view = CustomerPlaybackView(_SettingsDouble(), enable_3d=False)
+    assert view.load_file(path)
+    assert view._identity_parts[:2] == ("AFD01C", serial)
+    assert f"AFD01C-T · {serial}" in view._identity_label.text()
+
+
+def test_playback_uses_latest_identity_when_recorded_serial_becomes_unavailable(
+    app, tmp_path: Path
+) -> None:
+    path = tmp_path / "prototype-without-serial.sdb"
+    recorder = DataRecorder(
+        path,
+        format_version=SDB_VERSION_V3,
+        metadata={"identity": {"model": "AFD01C", "serial_number": "AFD01C-T-202609N001"}},
+    )
+    assert recorder.start()
+    assert recorder.write_frame(_identity(model="AFD01C", serial=""))
+    assert recorder.write_frame(_fast(100, 11.0, 1.0))
+    assert recorder.stop()
+
+    view = CustomerPlaybackView(_SettingsDouble(), enable_3d=False)
+    assert view.load_file(path)
+    assert view._identity_parts[:2] == ("AFD01C", "")
+    assert "AFD01C ·" in view._identity_label.text()
+    assert "AFD01C-T" not in view._identity_label.text()
 
 
 def test_v2_product_service_recording_remains_readable(app, tmp_path: Path) -> None:

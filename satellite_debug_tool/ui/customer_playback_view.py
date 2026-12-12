@@ -31,6 +31,7 @@ from satellite_debug_tool.core.product import (
     CustomerPlaybackChannel,
     customer_channel_entries,
 )
+from satellite_debug_tool.core.product.identity import device_model_label
 from satellite_debug_tool.core.profile import ProfileStore
 from satellite_debug_tool.core.protocol import (
     GnssCnrReport,
@@ -327,8 +328,7 @@ class CustomerPlaybackView(QWidget):
         if identity is not None:
             if identity.valid_mask & (1 << 0):
                 model = identity.model
-            if identity.valid_mask & (1 << 1):
-                serial = identity.serial_number
+            serial = identity.serial_number if identity.valid_mask & (1 << 1) else ""
             if identity.valid_mask & (1 << 2):
                 firmware = identity.main_firmware
         if source_profile is not None and source_hw:
@@ -336,7 +336,8 @@ class CustomerPlaybackView(QWidget):
             meta = None if profile is None else profile.meta
             model = model or source_hw
             if meta is not None:
-                serial = serial or meta.device_sn
+                if identity is None:
+                    serial = serial or meta.device_sn
                 firmware = firmware or meta.fw_ver
         return model, serial, firmware
 
@@ -441,7 +442,7 @@ class CustomerPlaybackView(QWidget):
                 count=self._loaded_count,
             )
         model, serial, firmware = self._identity_parts
-        identity_values = [value for value in (model, serial, firmware) if value]
+        identity_values = [value for value in (device_model_label(model, serial), serial, firmware) if value]
         if identity_values:
             set_translatable_text(
                 "Device: {identity}",

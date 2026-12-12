@@ -369,7 +369,7 @@ class CustomerMaintenanceView(QWidget):
     def refresh(self) -> None:
         snapshot = self._store.snapshot()
         identity = snapshot.identity
-        self._identity_labels["model"].setText(self._text(identity.model))
+        self._identity_labels["model"].setText(self._text(identity.display_model))
         self._identity_labels["serial"].setText(self._text(identity.serial_number))
         self._identity_labels["device_uid"].setText(self._text(identity.device_uid))
         self._identity_labels["mac_address"].setText(self._text(identity.mac_address))

@@ -296,32 +296,32 @@ def test_afd01_variant_recipe_registers_matching_device(
     from satellite_debug_tool.ui.production_workspace import ProductionWorkspace
     from satellite_debug_tool.tests.test_production_fleet import _identity
 
+    settings.set("production.discovery_cidr", "127.0.0.0/30")
     workspace = ProductionWorkspace(settings)
     assert workspace.load_recipe_file(
-        _write_recipe(tmp_path / f"{product}.json", product=product)
+        _write_recipe(tmp_path / f"{product}.json", product=product, target_device_count=2)
     )
     workspace._batch_id_edit.setText(f"PILOT-{product.upper()}")
     workspace._operator_edit.setText("operator-a")
     workspace._output_edit.setText(str(tmp_path / "output"))
     workspace.create_batch()
-    workspace._fleet._on_datagram(
-        FleetDatagram(
-            endpoint=("127.0.0.1", 4004),
-            data=_identity(
-                f"{product.upper()}-UI-001",
-                model=product.upper(),
-                service_protocol=8,
-            ),
-            wall_time_ns=time.time_ns(),
-            monotonic_ns=time.monotonic_ns(),
+    model = product.upper()
+    serials = (f"{model}-202609N001", f"{model}-T-202609N001")
+    for index, serial in enumerate(serials, start=1):
+        workspace._fleet._on_datagram(
+            FleetDatagram(
+                endpoint=(f"127.0.0.{index}", 4004),
+                data=_identity(serial, model=model, service_protocol=8),
+                wall_time_ns=time.time_ns(),
+                monotonic_ns=time.monotonic_ns(),
+            )
         )
-    )
     qapp.processEvents()
     _mark_analysis_capture_ready(workspace)
 
-    devices = workspace.result_store.list_devices(f"PILOT-{product.upper()}")
+    devices = workspace.result_store.list_devices(f"PILOT-{model}")
     assert [(item["serial_number"], item["hardware_type"]) for item in devices] == [
-        (f"{product.upper()}-UI-001", product.upper())
+        (serial, model) for serial in serials
     ]
     assert workspace._start_button.isEnabled()
     workspace.close()
