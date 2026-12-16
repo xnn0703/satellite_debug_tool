@@ -846,6 +846,15 @@ class MainWindow(ApplicationWindowActions, QMainWindow):
 
 
 
+    def start_motion_network(self) -> None:
+        from satellite_debug_tool.core.production.motion_network_system import system_network
+        from satellite_debug_tool.ui.motion_network import MotionNetwork
+
+        network = MotionNetwork(self._fixture_runtime, self._settings, system_network())
+        self._fixture_runtime.network = network
+        network.status.connect(self._on_status_message)
+        network.check()
+
     def _on_open_settings(self):
         """点击 ⚙ 设置按钮：弹出路径配置弹窗。"""
         active_endpoint = (
@@ -875,6 +884,7 @@ class MainWindow(ApplicationWindowActions, QMainWindow):
             profile_store=profile_store,
             device_udp_port_editable=lambda: not self._udp_broker.has_active_demand,
             scope=scope,
+            motion_network=self._fixture_runtime.network,
         )
         accepted = dlg.exec() == QDialog.DialogCode.Accepted
         if accepted and scope == SETTINGS_SCOPE_CUSTOMER:
@@ -890,6 +900,8 @@ class MainWindow(ApplicationWindowActions, QMainWindow):
 
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        if self._fixture_runtime.network is not None:
+            self._fixture_runtime.network.cancel_pending()
         if not self._customer.close_shell_for_shutdown():
             event.ignore()
             return
@@ -986,4 +998,6 @@ class MainWindow(ApplicationWindowActions, QMainWindow):
         if not self._launch_pending_update():
             event.ignore()
             return
+        if self._fixture_runtime.network is not None:
+            self._fixture_runtime.network.close()
         super().closeEvent(event)

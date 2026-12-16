@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from enum import Enum
+from functools import cache
 from typing import Generic, Optional, TypeVar
 
 from satellite_debug_tool.core.product.identity import device_model_label
@@ -421,7 +422,10 @@ def stamp_snapshot_received(snapshot, received_monotonic_s: Optional[float]):
     return _map_product_values(snapshot, stamp)
 
 
+@cache
 def pending_product_snapshot() -> ProductSnapshot:
+    """等待态仅含冻结的空值，所有会话复用同一份快照。"""
+
     def pending(value: ProductValue) -> ProductValue:
         return replace(value, availability=Availability.PENDING)
 

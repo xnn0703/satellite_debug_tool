@@ -2037,6 +2037,7 @@ def test_product_source_resolver_never_mixes_service_and_legacy(
     pending = resolver.snapshot(now_monotonic=10.5)
     assert resolver.state is ProductSourceState.PENDING
     assert pending.operation.snr_db.availability is Availability.PENDING
+    assert resolver.snapshot(now_monotonic=10.6) is pending
 
     legacy = resolver.snapshot(now_monotonic=12.1)
     assert legacy.source == "legacy_v2"

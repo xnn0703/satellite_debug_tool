@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from satellite_debug_tool.core.config import Settings
 from satellite_debug_tool.core.protocol import CmdType, build_frame
+from satellite_debug_tool.ui.customer_device_list import CustomerDeviceList, CustomerDeviceRow
 from satellite_debug_tool.ui.engineering_session_host import ENGINEERING_SHARED_UDP
 from satellite_debug_tool.ui.main_window import MainWindow
 from satellite_debug_tool.ui.settings_dialog import (
@@ -67,6 +68,30 @@ def _wait_until(predicate, *, timeout_ms: int = 1000) -> bool:
             return True
         QTest.qWait(5)
     return bool(predicate())
+
+
+def test_device_selection_updates_only_changed_rows(qapplication_session, monkeypatch) -> None:
+    directory = CustomerDeviceList()
+    first, second = ("127.0.0.1", 9001), ("127.0.0.1", 9002)
+    entries = [{"endpoint": first}, {"endpoint": second}]
+    directory.set_devices(entries, first)
+    applied = []
+    original = CustomerDeviceRow._apply_snapshot
+
+    def record(row: CustomerDeviceRow) -> None:
+        applied.append(row.endpoint)
+        original(row)
+
+    monkeypatch.setattr(CustomerDeviceRow, "_apply_snapshot", record)
+    directory.set_devices(entries, second)
+    assert [row.isChecked() for row in directory.rows] == [False, True]
+    assert applied == []
+    entries[0]["display_identity"] = "SN-01"
+    directory.set_devices(entries[::-1], second)
+    assert applied == [first]
+    assert [row.endpoint for row in directory.rows] == [second, first]
+    assert directory._rows_layout.indexOf(directory.rows[0]) == 0
+    directory.deleteLater()
 
 
 def test_two_endpoints_share_one_socket_route_once_and_switch_fixed_pages(

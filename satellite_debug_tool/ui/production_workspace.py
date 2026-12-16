@@ -597,6 +597,7 @@ class ProductionWorkspace(QWidget):
         fixture = FixtureDebugWorkspace(
             self._settings,
             self._fixture_control_lease,
+            fixture_runtime=self._fixture_runtime,
             profile_store=self._fixture_runtime.profile_store,
             calibration_store=self._fixture_runtime.calibration_store,
             reference_lease=self._ms6222_control_lease,
@@ -2036,6 +2037,9 @@ class ProductionWorkspace(QWidget):
             self.status_message.emit(message, 8000)
 
     def start_batch(self) -> dict:
+        network = self._fixture_runtime.network
+        if network is not None and "motion" not in fixture_requirements(self._recipe):
+            network.cancel_pending()
         if isinstance(self._resolved_configuration, ResolvedVehicleConfiguration):
             _, reason = self._evaluate_start_gate(require_devices=False)
             if reason:
@@ -2108,6 +2112,14 @@ class ProductionWorkspace(QWidget):
         resolved = self._resolved_configuration
         if resolved is None:
             raise ResultStoreError("production configuration is not resolved")
+        network = self._fixture_runtime.network
+        if network is not None and "motion" in fixture_requirements(self._recipe):
+            batch_id = self._batch["batch_id"]
+            network.require(self, resolved.motion_profile)
+            _, reason = self._evaluate_start_gate(require_devices=False)
+            if (reason or self._resolved_configuration is not resolved
+                    or self._batch["batch_id"] != batch_id or self._production_power_worker is not None):
+                raise ResultStoreError(reason or tr("Batch preparation changed. Start again."))
         profile = resolved.power_profile
         if profile.driver_id != "gwinstek_psw80_27":
             raise ResultStoreError(f"unsupported production power driver: {profile.driver_id}")

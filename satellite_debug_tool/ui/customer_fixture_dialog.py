@@ -26,6 +26,7 @@ class CustomerFixtureDialog(QDialog):
         self.workspace = FixtureDebugWorkspace(
             settings,
             runtime.fixture_lease,
+            fixture_runtime=runtime,
             profile_store=runtime.profile_store,
             calibration_store=runtime.calibration_store,
             reference_lease=runtime.reference_lease,

@@ -67,6 +67,10 @@ def run_application(edition, window_factory, *, started=None):
         window.unlock_production_for_session()
     stage("show-window")
     window.show()
+    if (edition is Edition.OPS and not smoke and health_context is None
+            and app.platformName() in ("cocoa", "windows")
+            and not settings.read_only_recovery and not settings.device_configuration_blocked):
+        window.start_motion_network()
     if smoke:
         import json
         import psutil

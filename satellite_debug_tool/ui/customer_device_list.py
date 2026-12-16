@@ -337,7 +337,7 @@ class CustomerDeviceList(QWidget):
             row.deleteLater()
 
         ordered_rows: list[CustomerDeviceRow] = []
-        for snapshot in snapshots:
+        for index, snapshot in enumerate(snapshots):
             row = self._rows.get(snapshot.endpoint)
             if row is None:
                 row = CustomerDeviceRow(snapshot, self._rows_widget)
@@ -347,10 +347,10 @@ class CustomerDeviceList(QWidget):
                     )
                 )
                 self._rows[snapshot.endpoint] = row
-            else:
+            elif row.snapshot != snapshot:
                 row.set_snapshot(snapshot)
-            self._rows_layout.removeWidget(row)
-            self._rows_layout.addWidget(row)
+            if self._rows_layout.indexOf(row) != index:
+                self._rows_layout.insertWidget(index, row)
             ordered_rows.append(row)
 
         self._snapshots = snapshots

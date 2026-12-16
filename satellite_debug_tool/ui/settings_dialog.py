@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Slot
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -61,12 +61,14 @@ class SettingsDialog(QDialog):
         profile_store: Optional[ProfileStore] = None,
         device_udp_port_editable: Optional[Callable[[], bool]] = None,
         scope: str = SETTINGS_SCOPE_PRODUCTION,
+        motion_network=None,
     ) -> None:
         super().__init__(parent)
         self._settings = settings
         self._profile_store = profile_store
         self._device_udp_port_editable = device_udp_port_editable
         self._scope = str(scope)
+        self._motion_network = motion_network
         from satellite_debug_tool.edition import Edition, edition_of
         self._operations = edition_of(settings) is Edition.OPS
         if not self._operations and self._scope != SETTINGS_SCOPE_CUSTOMER:
@@ -225,6 +227,10 @@ class SettingsDialog(QDialog):
         )
         self._btn_chart_groups.clicked.connect(self._on_open_chart_groups)
         self._btn_chart_groups.setEnabled(self._profile_store is not None)
+        if self._operations and self._motion_network is not None and not self._recovery_active:
+            network_button = QPushButton(tr("Motion platform network"))
+            network_button.clicked.connect(self._open_motion_network)
+            chart_row.addWidget(network_button)
         chart_row.addWidget(self._btn_chart_groups)
         outer.addLayout(chart_row)
 
@@ -369,6 +375,14 @@ class SettingsDialog(QDialog):
         )
         if directory:
             edit.setText(directory)
+
+    @Slot()
+    def _open_motion_network(self) -> None:
+        from satellite_debug_tool.ui.motion_network import NetworkSettings
+
+        dialog = NetworkSettings(self._motion_network, self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def _on_accept(self) -> None:
         # 写入 settings（去掉首尾空格，空字符串清空配置）

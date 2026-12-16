@@ -43,6 +43,8 @@ class FixtureRuntime(QObject):
         calibration_store: FixtureCalibrationStore | None = None,
     ) -> None:
         super().__init__(parent)
+        # 普通运维会话在主窗口显示后装配，调试与生产入口共享。
+        self.network = None
         self.fixture_lease = FixtureControlLease()
         self.reference_lease = Ms6222ControlLease()
         self.profile_store = profile_store or FixtureProfileStore()

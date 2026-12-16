@@ -74,6 +74,7 @@ from satellite_debug_tool.core.production import (
     FixtureModelPreset,
     FixtureProfileError,
     FixtureProfileStore,
+    FixtureRuntime,
     FixtureQualificationConfig,
     FixtureQualificationController,
     FixtureQualificationResult,
@@ -732,6 +733,7 @@ class FixtureDebugWorkspace(QWidget):
         settings: Settings,
         lease: FixtureControlLease,
         *,
+        fixture_runtime: Optional[FixtureRuntime] = None,
         profile_store: Optional[FixtureProfileStore] = None,
         calibration_store: Optional[FixtureCalibrationStore] = None,
         session_root: Optional[Path] = None,
@@ -744,6 +746,7 @@ class FixtureDebugWorkspace(QWidget):
     ) -> None:
         super().__init__(parent)
         self._settings = settings
+        self._fixture_runtime = fixture_runtime
         self._profile_store = profile_store or FixtureProfileStore()
         self._calibration_store = calibration_store or FixtureCalibrationStore()
         self._session_coordinator = FixtureSessionCoordinator(
@@ -1740,11 +1743,18 @@ class FixtureDebugWorkspace(QWidget):
         except (FixtureLeaseError, FixtureProfileError, MotionPlatformError, OSError, RuntimeError) as exc:
             self._show_error(str(exc))
 
-    def start_engineering_session(self) -> Path:
+    def start_engineering_session(self, *, qualification: bool = False) -> Path:
         if self._profile is None:
             raise FixtureProfileError("no fixture profile is selected")
         if not all(check.isChecked() for check in self._safety_checks):
             raise MotionPlatformError("all motion safety confirmations are required")
+        if self._fixture_runtime is not None and self._fixture_runtime.network is not None:
+            profile = self._profile
+            self._fixture_runtime.network.require(self, profile)
+            if self._profile is not profile or not all(check.isChecked() for check in self._safety_checks):
+                raise MotionPlatformError(tr("Platform setup changed. Start again."))
+        if qualification:
+            self._require_qualification_reference()
         context = self._session_coordinator.begin(
             self._profile,
             operator=str(self._settings.get("production.last_operator", "") or ""),
@@ -1911,19 +1921,20 @@ class FixtureDebugWorkspace(QWidget):
             self._show_error(str(exc))
             self._update_start_gate()
 
+    def _require_qualification_reference(self) -> None:
+        if not self._ms_connected or self._ms_worker is None:
+            raise MotionPlatformError("MS-6222 reference must be connected")
+        if (self._latest_valid_ins_ns <= 0
+                or time.monotonic_ns() - self._latest_valid_ins_ns > 1_000_000_000):
+            raise MotionPlatformError("MS-6222 has no recent valid attitude frame")
+
     def _start_qualification(self) -> None:
         self._qualification_start_pending = False
         if self._profile is None:
             raise FixtureProfileError("no fixture profile is selected")
-        if not self._ms_connected or self._ms_worker is None:
-            raise MotionPlatformError("MS-6222 reference must be connected")
-        if (
-            self._latest_valid_ins_ns <= 0
-            or time.monotonic_ns() - self._latest_valid_ins_ns > 1_000_000_000
-        ):
-            raise MotionPlatformError("MS-6222 has no recent valid attitude frame")
+        self._require_qualification_reference()
         if not self.session_active:
-            self.start_engineering_session()
+            self.start_engineering_session(qualification=True)
         if self._control is None:
             raise MotionPlatformError("fixture control is not active")
         qualification = FixtureQualificationController(
