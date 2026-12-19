@@ -8,8 +8,12 @@ import time
 from typing import Any, Callable, Optional
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QBoxLayout,
     QButtonGroup,
+    QSizePolicy,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -159,6 +163,15 @@ class CustomerRfControlView(QWidget):
         title.setObjectName("customerControlTitle")
         return title
 
+    @staticmethod
+    def _parameter_apply_button(submit: Callable[[], None]) -> QPushButton:
+        button = QPushButton()
+        # 鼠标点击时保留输入框焦点，交由提交入口校验原文，避免失焦时 Qt 恢复旧值。
+        button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        button.setMinimumHeight(34)
+        button.clicked.connect(submit)
+        return button
+
     def _build_legacy_rf_form(self) -> QWidget:
         form = QWidget()
         form.setObjectName("customerRfSettings")
@@ -196,9 +209,7 @@ class CustomerRfControlView(QWidget):
         self._range_hint.setObjectName("customerRangeHint")
         self._range_hint.setWordWrap(True)
         action_row.addWidget(self._range_hint, 1)
-        self._apply_rf_btn = QPushButton(tr("Apply RF settings"))
-        self._apply_rf_btn.setMinimumHeight(34)
-        self._apply_rf_btn.clicked.connect(self._request_rf)
+        self._apply_rf_btn = self._parameter_apply_button(self._request_rf)
         action_row.addWidget(self._apply_rf_btn)
         rf_layout.addLayout(action_row)
         return form
@@ -209,20 +220,36 @@ class CustomerRfControlView(QWidget):
         layout.addWidget(self._array_title)
         self._array_roles = (QLabel(), QLabel())
         self._array_switches = (QPushButton(), QPushButton())
-        arrays = QGridLayout()
+        self._pa_switch: Optional[QPushButton] = None
+        self._array_grid = arrays = QGridLayout()
         arrays.setColumnStretch(0, 1)
         arrays.setHorizontalSpacing(10)
         arrays.setVerticalSpacing(5)
         for role, (label, switch) in enumerate(zip(self._array_roles, self._array_switches)):
             arrays.addWidget(label, role, 0)
-            switch.setObjectName("customerArraySwitch")
-            switch.setCheckable(True)
-            switch.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect, True)
-            switch.setFixedSize(50, 28)
+            self._configure_switch(switch)
             switch.clicked.connect(lambda checked, array=role: self._request_array_switch(array, checked))
             arrays.addWidget(switch, role, 1)
         layout.addLayout(arrays)
         return band
+
+    @staticmethod
+    def _configure_switch(switch: QPushButton) -> None:
+        switch.setObjectName("customerArraySwitch")
+        switch.setCheckable(True)
+        switch.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect, True)
+        switch.setFixedSize(50, 28)
+
+    def _build_pa_row(self) -> None:
+        self._pa_label = QLabel()
+        self._pa_switch = QPushButton()
+        self._configure_switch(self._pa_switch)
+        self._pa_switch.clicked.connect(self._request_pa)
+        self._pa_off = QPushButton()
+        self._pa_off.clicked.connect(self._request_pa)
+        self._array_grid.addWidget(self._pa_label, 2, 0)
+        self._array_grid.addWidget(self._pa_switch, 2, 1, Qt.AlignmentFlag.AlignRight)
+        self._array_grid.addWidget(self._pa_off, 2, 1, Qt.AlignmentFlag.AlignRight)
 
     def _build_beam_band(self) -> QFrame:
         band, layout = self._control_band()
@@ -230,8 +257,14 @@ class CustomerRfControlView(QWidget):
         layout.addWidget(self._mode_title)
         modes = QHBoxLayout()
         self._mode_readback = QLabel("—")
-        self._mode_readback.setObjectName("customerReadback")
-        modes.addWidget(self._mode_readback, 1)
+        self._beam_readbacks = (QLabel(), QLabel())
+        self._readbacks = QHBoxLayout()
+        self._readbacks.setSpacing(16)
+        for label in (self._mode_readback, *self._beam_readbacks):
+            label.setObjectName("customerReadback")
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            self._readbacks.addWidget(label)
+        modes.addLayout(self._readbacks, 1)
         self._auto_btn = QPushButton()
         self._manual_btn = QPushButton()
         self._mode_group = QButtonGroup(self)
@@ -377,9 +410,7 @@ class CustomerRfControlView(QWidget):
         self._geo_if = QLabel("—")
         self._geo_if.setObjectName("customerRangeHint")
         action_row.addWidget(self._geo_if, 1)
-        self._geo_apply = QPushButton()
-        self._geo_apply.setMinimumHeight(34)
-        self._geo_apply.clicked.connect(self._request_manual_geo)
+        self._geo_apply = self._parameter_apply_button(self._request_manual_geo)
         action_row.addWidget(self._geo_apply)
         layout.addLayout(action_row)
 
@@ -467,8 +498,21 @@ class CustomerRfControlView(QWidget):
         self._mark_manual_geo_dirty()
         self._update_manual_geo_fields()
 
+    def _commit_numeric_inputs(self, *fields: QWidget) -> bool:
+        # macOS 点击应用时焦点可能留在输入框，读取 value() 前先提交当前表单的有效文本。
+        for field in fields:
+            if isinstance(field, QAbstractSpinBox) and field.isVisibleTo(self):
+                if not field.hasAcceptableInput():
+                    field.setFocus()
+                    self._on_control_status(ProductControlStatus.INVALID_REQUEST, {})
+                    return False
+                field.interpretText()
+        return True
+
     @Slot()
     def _request_manual_geo(self) -> None:
+        if not self._commit_numeric_inputs(*self._geo_fields):
+            return
         mode = ManualGeoMode(self._geo_mode.currentData())
         include_tx = self._geo_tx_option.isChecked()
         self._controller.request_manual_geo(
@@ -585,6 +629,8 @@ class CustomerRfControlView(QWidget):
         field.setSuffix(" MHz")
         field.setKeyboardTracking(False)
         field.setRange(0.0, 100000.0)
+        # 关闭键盘跟踪后，首个字符到数值提交之间的草稿由编辑框报告。
+        field.lineEdit().textEdited.connect(self._mark_rf_dirty)
         field.valueChanged.connect(self._mark_rf_dirty)
         return field
 
@@ -600,7 +646,8 @@ class CustomerRfControlView(QWidget):
         combo.currentIndexChanged.connect(self._mark_rf_dirty)
         return combo
 
-    def _mark_rf_dirty(self, *_args) -> None:
+    @Slot()
+    def _mark_rf_dirty(self) -> None:
         self._rf_dirty = True
 
     def _on_store_updated(self) -> None:
@@ -627,22 +674,21 @@ class CustomerRfControlView(QWidget):
         reported_manual = reported_mode.availability == Availability.VALID and reported_mode.value == ControlMode.MANUAL
         self._readback_expiry.stop()
         self._refresh_array_controls(service_state, operation_ready)
+        self._refresh_pointing(snapshot, service_state, operation_ready)
         self._refresh_beam_controls(snapshot, service_state)
 
         if manual_geo_device:
             if not service_state.rf_controls_ready:
-                self._watch_mode_expiry(reported_mode)
+                self._watch_fast_expiry(reported_mode)
             manual_source = reported_manual and not service_state.rf_controls_ready
             self._refresh_manual_geo(
                 service_state.manual_geo_control_ready,
                 apply_allowed=manual_source or service_state.manual_geo_direct_apply_ready,
             )
         else:
-            self._refresh_legacy_rf(
-                snapshot, operation_ready and service_state.rf_control_ready, reported_manual, service_state.rf_controls_ready,
-            )
+            self._refresh_legacy_rf(snapshot, service_state, operation_ready, reported_manual)
 
-    def _watch_mode_expiry(self, value: ProductValue) -> None:
+    def _watch_fast_expiry(self, value: ProductValue) -> None:
         received = value.received_monotonic_s
         if value.availability == Availability.VALID and received is not None:
             self._watch_readback_expiry(received + PRODUCT_FAST_STATE_STALE_SECONDS)
@@ -677,6 +723,70 @@ class CustomerRfControlView(QWidget):
             switch.setAccessibleDescription(description)
             switch.setEnabled(operation_ready and known)
 
+    def _refresh_pointing(
+        self, snapshot: ProductSnapshot, service: CustomerServiceState, operation_ready: bool,
+    ) -> None:
+        report = self._store.beam_pointing
+        record = report.value
+        fresh = report.availability == Availability.VALID
+        if service.beam_pointing_supported:
+            self._watch_fast_expiry(report)
+        for index, label in enumerate(self._beam_readbacks):
+            label.setVisible(service.beam_pointing_supported)
+            if not service.beam_pointing_supported:
+                label.clear()
+                continue
+            role = tr("RX") if index == 0 else tr("TX")
+            sample = (record.rx, record.tx)[index] if record else None
+            if record and record.disabled_mask & (1 << index):
+                value = tr("Array off")
+            elif sample is not None:
+                value = tr("Off-axis {theta}°  Azimuth {phi}°",
+                           theta=f"{sample.theta_deg:.2f}", phi=f"{sample.phi_deg:.2f}")
+            else:
+                value = "—"
+            label.setText(f"{role}  {value}")
+            label.setToolTip(tr("Last beam command written to this array"))
+            set_semantic_property(label, "stale", report.availability == Availability.STALE)
+
+        if service.tx_pa_supported and self._pa_switch is None:
+            self._build_pa_row()
+        if self._pa_switch is None:
+            return
+        pa = record.pa_enabled if fresh else None
+        self._pa_label.setVisible(service.tx_pa_supported)
+        self._pa_switch.setVisible(service.tx_pa_supported and pa is not None)
+        self._pa_off.setVisible(service.tx_pa_supported and pa is None)
+        title = tr("TX array PA")
+        self._pa_label.setText(title if pa is not None else tr("TX array PA · awaiting readback"))
+        self._pa_switch.setAccessibleName(title)
+        self._pa_switch.setText("●")
+        self._pa_switch.setChecked(pa is True)
+        self._pa_off.setText(tr("Turn PA off"))
+        allowed = operation_ready and self._controller.tx_pa_allowed(pa is False, snapshot.operation)
+        self._pa_switch.setEnabled(allowed and pa is not None)
+        self._pa_off.setEnabled(allowed and pa is None)
+
+    @Slot(bool)
+    def _request_pa(self, enabled: bool) -> None:
+        button = self.sender()
+        self.refresh()
+        if button.isEnabled() and not button.isHidden() and (button is self._pa_off or enabled != button.isChecked()):
+            self._controller.request_tx_pa(enabled)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._layout_readbacks()
+
+    def _layout_readbacks(self) -> None:
+        labels = [label for label in (self._mode_readback, *self._beam_readbacks) if not label.isHidden()]
+        needed = sum(label.sizeHint().width() for label in labels) + 16 * (len(labels) - 1)
+        wide = self.width() >= needed + 320
+        self._readbacks.setDirection(QBoxLayout.Direction.LeftToRight if wide else QBoxLayout.Direction.TopToBottom)
+        self._readbacks.setSpacing(16 if wide else 4)
+        for index, label in enumerate(labels):
+            self._readbacks.setStretch(index, max(1, label.sizeHint().width()) if wide else 0)
+
     def _request_array_switch(self, role: int, enabled: bool) -> None:
         # Repaint from the device before dispatch, including freshness and lease checks.
         self.refresh()
@@ -702,6 +812,7 @@ class CustomerRfControlView(QWidget):
             ControlMode.AUTO: tr("Device readback: automatic"),
             ControlMode.MANUAL: tr("Device readback: manual"),
         }.get(actual_mode, tr("Device readback unavailable")))
+        self._layout_readbacks()
         mode_ready = (
             ready
             and self._controller.transaction_available_for(ServiceControlOp.SET_CONTROL_MODE)
@@ -709,7 +820,7 @@ class CustomerRfControlView(QWidget):
         self._auto_btn.setEnabled(mode_ready and mode_known and actual_mode != ControlMode.AUTO)
         self._manual_btn.setEnabled(mode_ready and mode_known and actual_mode != ControlMode.MANUAL)
         if mode_supported:
-            self._watch_mode_expiry(reported_mode)
+            self._watch_fast_expiry(reported_mode)
         roles = (service.manual_rx_beam_ready, service.manual_tx_beam_ready)
         for role, available in enumerate(roles):
             self._beam_role.model().item(role).setEnabled(available)
@@ -729,7 +840,7 @@ class CustomerRfControlView(QWidget):
             widget.setEnabled(editable)
 
     def _refresh_legacy_rf(
-        self, snapshot: ProductSnapshot, operation_ready: bool, manual_confirmed: bool, direct_apply: bool,
+        self, snapshot: ProductSnapshot, service: CustomerServiceState, operation_ready: bool, manual_confirmed: bool,
     ) -> None:
         caps = snapshot.rf_capabilities
         cap_values_valid = all(
@@ -748,11 +859,14 @@ class CustomerRfControlView(QWidget):
             and bool(caps.independent_polarization.value)
         )
         if cap_values_valid:
-            self._set_frequency_ranges(snapshot)
+            self._set_frequency_ranges(snapshot, service.rf_step_mhz)
             self._set_polarization_mask(int(caps.polarization_mask.value))
         if not independent_polarization_supported:
             self._range_hint.setText(self._rf_control_unavailable_reason(caps))
-        can_edit_rf = operation_ready and (manual_confirmed or direct_apply) and cap_values_valid
+        can_edit_rf = (
+            operation_ready and service.rf_control_ready and cap_values_valid
+            and (manual_confirmed or service.rf_controls_ready)
+        )
         for widget in (self._rx_freq, self._tx_freq, self._rx_polar, self._tx_polar, self._apply_rf_btn):
             widget.setEnabled(can_edit_rf)
 
@@ -783,7 +897,7 @@ class CustomerRfControlView(QWidget):
             return tr("RF control unavailable: independent RX/TX polarization capability is unavailable")
         return tr("RF control unavailable: waiting for valid device capabilities")
 
-    def _set_frequency_ranges(self, snapshot: ProductSnapshot) -> None:
+    def _set_frequency_ranges(self, snapshot: ProductSnapshot, step_mhz: Optional[int]) -> None:
         caps = snapshot.rf_capabilities
         rx_min = float(caps.rx_frequency_min_mhz.value)
         rx_max = float(caps.rx_frequency_max_mhz.value)
@@ -792,15 +906,13 @@ class CustomerRfControlView(QWidget):
         with QSignalBlocker(self._rx_freq), QSignalBlocker(self._tx_freq):
             self._rx_freq.setRange(rx_min, rx_max)
             self._tx_freq.setRange(tx_min, tx_max)
-        self._range_hint.setText(
-            tr(
-                "Allowed ranges: RX {rx_min:.0f}-{rx_max:.0f} MHz; TX {tx_min:.0f}-{tx_max:.0f} MHz",
-                rx_min=rx_min,
-                rx_max=rx_max,
-                tx_min=tx_min,
-                tx_max=tx_max,
-            )
+        hint = tr(
+            "Allowed ranges: RX {rx_min:.0f}-{rx_max:.0f} MHz; TX {tx_min:.0f}-{tx_max:.0f} MHz",
+            rx_min=rx_min, rx_max=rx_max, tx_min=tx_min, tx_max=tx_max,
         )
+        if step_mhz is not None:
+            hint += " · " + tr("Minimum step {step} MHz", step=step_mhz)
+        self._range_hint.setText(hint)
 
     def _set_polarization_mask(self, mask: int) -> None:
         for combo in (self._rx_polar, self._tx_polar):
@@ -883,8 +995,11 @@ class CustomerRfControlView(QWidget):
                 int(self._beam_role.currentData()), self._beam_theta.value(), self._beam_phi.value(),
             )
 
+    @Slot()
     def _request_rf(self) -> None:
         if self._controller.pending is not None:
+            return
+        if not self._commit_numeric_inputs(self._rx_freq, self._tx_freq):
             return
         self._controller.request_rf(
             self._rx_freq.value(),
@@ -915,7 +1030,13 @@ class CustomerRfControlView(QWidget):
             ProductControlStatus.SESSION_CHANGED: tr_source("Operation cancelled because the device session changed"),
         }
         source = messages[status]
-        if status == ProductControlStatus.APPLIED and values.get("command_sent"):
+        if "rf_step_mhz" in values:
+            detail = tr("Use {step} MHz increments for RX and TX frequencies", step=values["rf_step_mhz"])
+        elif values.get("pa_written"):
+            detail = tr("PA command written to array, waiting for PA_EN")
+        elif "pa_enabled" in values:
+            detail = tr("Array reports PA on") if values["pa_enabled"] else tr("Array reports PA off")
+        elif status == ProductControlStatus.APPLIED and values.get("command_sent"):
             detail = tr("Command written to array")
         else:
             detail = tr(source, **values)
@@ -951,6 +1072,7 @@ class CustomerRfControlView(QWidget):
             f"border-bottom: 1px solid {pal['border']}; }}"
             f"#customerControlTitle {{ color: {pal['text']}; font-weight: 600; }}"
             f"#customerReadback {{ color: {pal['text_2']}; }}"
+            f"#customerReadback[stale='true'] {{ color: {pal['text_muted']}; }}"
             f"#customerServiceState {{ color: {pal['text_muted']}; padding: 5px 8px; }}"
             f"#customerServiceState[online='true'] {{ color: {pal['ok']}; }}"
             f"#customerSegment:checked {{ color: {pal['selected_text']}; border-color: {pal['selected_border']}; "

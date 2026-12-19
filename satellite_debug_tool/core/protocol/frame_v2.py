@@ -68,6 +68,10 @@ SERVICE_CAPABILITY_MANUAL_RX_BEAM = 1 << 10
 SERVICE_CAPABILITY_MANUAL_TX_BEAM = 1 << 11
 SERVICE_CAPABILITY_RX_ARRAY_SWITCH = 1 << 12
 SERVICE_CAPABILITY_TX_ARRAY_SWITCH = 1 << 13
+SERVICE_CAPABILITY_WEAK_SCAN = 1 << 14
+SERVICE_CAPABILITY_DEVICE_TIME = 1 << 15
+SERVICE_CAPABILITY_BEAM_POINTING = 1 << 16
+SERVICE_CAPABILITY_TX_PA = 1 << 17
 SERVICE_CAPABILITY_MANUAL_GEO = 1 << 8
 
 
@@ -118,6 +122,9 @@ class CmdType(IntEnum):
     SERVICE_TX_BEAM_POLARIZATION = 0x34
     SERVICE_GLOBAL_SWEEP = 0x35
     SERVICE_DEVICE_MONITOR = 0x36
+    SERVICE_WEAK_SCAN = 0x37
+    SERVICE_DEVICE_TIME = 0x38
+    SERVICE_BEAM_POINTING = 0x39
 
 
 class SubCmd(IntEnum):
@@ -221,6 +228,8 @@ class ServiceControlOp(IntEnum):
     APPLY_MANUAL_GEO = 6
     SET_MANUAL_BEAM = 7
     SET_ARRAY_ENABLED = 8
+    SET_WEAK_SCAN = 9
+    SET_TX_PA = 10
 
 
 class ServiceResultCode(IntEnum):
@@ -906,6 +915,61 @@ class ServiceTxBeamPolarization:
     native_code: int
 
 
+class DeviceTimeState(IntEnum):
+    WAITING = 0
+    SYNCHRONIZED = 1
+    HOLDOVER = 2
+    ERROR = 3
+
+
+@dataclass(frozen=True)
+class BeamWrite:
+    sent_ms: int
+    theta_deg: float
+    phi_deg: float
+
+
+@dataclass(frozen=True)
+class ServiceBeamPointing:
+    """两路阵面最后一次成功写出的角度和可选 TX PA 诊断。"""
+
+    schema: int
+    timestamp: int
+    rx: Optional[BeamWrite]
+    tx: Optional[BeamWrite]
+    disabled_mask: int
+    pa_enabled: Optional[bool]
+    pa_info_ms: int
+    pa_request_id: int
+    pa_done_ms: int
+    pa_result: ServiceResultCode
+
+
+@dataclass(frozen=True)
+class ServiceDeviceTime:
+    """设备软件时钟及同一快照内生效的 UTC 偏移分钟数。"""
+
+    schema: int
+    timestamp: int
+    state: DeviceTimeState
+    utc_seconds: int
+    offset_minutes: int
+
+
+@dataclass(frozen=True)
+class ServiceWeakScan:
+    """Tracking 任务的辅助搜星设置与最近一次请求结果，周期单位为毫秒。"""
+
+    schema: int
+    timestamp: int
+    request_id: int
+    result: int
+    enabled: bool
+    floor_ms: int
+    default_ms: int
+    effective_ms: int
+
+
 @dataclass(frozen=True)
 class ServiceGlobalSweep:
     """Product report of the nominal full GLOBAL sweep duration in milliseconds."""
@@ -1282,6 +1346,9 @@ FrameV2Record = Union[
     ServiceRxBeamPolarization,
     ServiceTxBeamPolarization,
     ServiceGlobalSweep,
+    ServiceWeakScan,
+    ServiceBeamPointing,
+    ServiceDeviceTime,
     ServiceSlowState,
     ServiceLinkDetail,
     ServiceRfLockStatus,
@@ -1325,6 +1392,10 @@ __all__ = [
     "SERVICE_CAPABILITY_RF_CONTROLS", "SERVICE_CAPABILITY_MANUAL_RX_BEAM",
     "SERVICE_CAPABILITY_MANUAL_TX_BEAM", "SERVICE_CAPABILITY_RX_ARRAY_SWITCH",
     "SERVICE_CAPABILITY_TX_ARRAY_SWITCH",
+    "SERVICE_CAPABILITY_WEAK_SCAN",
+    "SERVICE_CAPABILITY_BEAM_POINTING",
+    "SERVICE_CAPABILITY_TX_PA",
+    "SERVICE_CAPABILITY_DEVICE_TIME",
     "MOUNT_CONTRACT_FRD1",
     "MOUNT_STATUS_VALID_CONTRACT", "MOUNT_STATUS_VALID_ANGLES",
     "MOUNT_STATUS_VALID_EXPECTED_RBV", "MOUNT_STATUS_VALID_READBACK_RBV",
@@ -1361,6 +1432,10 @@ __all__ = [
     "ServiceRxBeamPolarization",
     "ServiceTxBeamPolarization",
     "ServiceGlobalSweep",
+    "ServiceWeakScan",
+    "ServiceBeamPointing",
+    "ServiceDeviceTime",
+    "DeviceTimeState",
     "ServiceRfLockStatus",
     "ServiceComponentValue", "ServiceComponentHealth",
     "MonitorTemperatureId", "MonitorTemperatureSource", "MonitorFanMetric", "MonitorFanStatus",

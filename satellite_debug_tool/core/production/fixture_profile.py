@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
+from functools import cached_property
 import hashlib
 import ipaddress
 import json
@@ -280,7 +281,7 @@ class WorkstationFixtureProfile:
             for limits in (self.roll_limits, self.pitch_limits, self.yaw_limits)
         )
 
-    @property
+    @cached_property
     def sha256(self) -> str:
         return hashlib.sha256(_canonical_json(self.to_payload()).encode("utf-8")).hexdigest()
 

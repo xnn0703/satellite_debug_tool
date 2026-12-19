@@ -7,6 +7,7 @@ from enum import Enum
 import math
 import struct
 import time
+import zlib
 from typing import Optional, Union
 
 
@@ -393,12 +394,8 @@ class Ms6222StreamParser:
 
 
 def ms6222_crc32(data: bytes) -> int:
-    crc = 0
-    for value in bytes(data):
-        crc ^= value
-        for _ in range(8):
-            crc = (crc >> 1) ^ (0xEDB88320 if crc & 1 else 0)
-    return crc & 0xFFFFFFFF
+    # MS-6222 使用反射多项式，初始值与最终异或均为 0。抵消 zlib 的两次补码。
+    return zlib.crc32(data, 0xFFFFFFFF) ^ 0xFFFFFFFF
 
 
 def ms6222_crc32_valid(frame: bytes) -> bool:

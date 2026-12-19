@@ -385,10 +385,10 @@ def test_pass_generates_v1_self_contained_zip_and_valid_manifest(tmp_path: Path)
                 "device/identity.json",
                 "device/metrics.json",
                 "fixture/power_scpi.jsonl",
-                "fixture/ms6222_raw.jsonl",
                 "test/recipe.json",
                 "test/software.json",
             } <= names
+            assert "fixture/ms6222_raw.jsonl" not in names
             assert archive.read("device/evidence.sdb") == b"SDB3-example"
 
         manifest = json.loads(artifact.manifest_path.read_text(encoding="utf-8"))

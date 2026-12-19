@@ -1586,3 +1586,74 @@ def test_ufd45_dvb_baseline_gaps_and_y_range_follow_visible_window(app):
         assert view._snr_curve.yData.tolist() == [-10.0]
     finally:
         view.deleteLater()
+
+
+@pytest.mark.parametrize("model,protocol", [("AFD01C", 8), ("UFD45", 11)])
+@pytest.mark.parametrize("language", [LANGUAGE_ZH_CN, LANGUAGE_EN_US])
+def test_overview_device_time_uses_reported_zone_and_status(app, monkeypatch, model, protocol, language) -> None:
+    from satellite_debug_tool.core.protocol import DeviceTimeState, ServiceDeviceTime, SERVICE_CAPABILITY_DEVICE_TIME
+    from satellite_debug_tool.ui.styles import palette
+
+    monkeypatch.delenv("SATELLITE_DEBUG_LOCALE", raising=False)
+    manager = get_translation_manager()
+    previous = manager.preference
+    live = _LiveDouble()
+    store = live.products
+    store.feed(ServiceIdentity(1, 1, 0x17, model, "SN1", "0.0.139", "", protocol))
+    store.feed(ServiceCapabilities(1, 1, SERVICE_CAPABILITY_DEVICE_TIME, 0, 0, 0, 0, 0, 0, 0))
+    view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=False)
+    try:
+        manager.set_preference(language)
+        view.show()
+        view.refresh()
+        colors = palette(view._theme)
+        summary = view._time_summary
+        assert tr("Waiting for report") in summary.text()
+        assert summary.property("status") == "neutral"
+        assert view._state_group_layout.count() == view._data_group_layout.count() == 2
+        store.feed(ServiceRfLockStatus(1, 100, 0x07, 0x07))
+        for tick, (state, utc, offset, zh, en, color, expected) in enumerate([
+            (DeviceTimeState.WAITING, 0, 0, "未授时", "Unsynced", "err", "---"),
+            (DeviceTimeState.SYNCHRONIZED, 1797474336, 480, "已授时", "Synced", "ok", "2026-12-17 10:25:36"),
+            (DeviceTimeState.SYNCHRONIZED, 1797474336, 0, "已授时", "Synced", "ok", "2026-12-17 02:25:36"),
+            (DeviceTimeState.HOLDOVER, 1797474336, -300, "保持走时", "Holdover", "warn", "2026-12-16 21:25:36"),
+            (DeviceTimeState.ERROR, 0, 0, "时间异常", "Time sync error", "err", "---"),
+            (DeviceTimeState.SYNCHRONIZED, 1798732800, 480, "已授时", "Synced", "ok", "2027-01-01 00:00:00"),
+        ], 2):
+            assert store.feed(ServiceDeviceTime(1, tick, state, utc, offset))
+            view.refresh()
+            prefix = f"{zh}：" if language == LANGUAGE_ZH_CN else f"{en}: "
+            assert summary.text() == f"● {prefix}{expected}"
+            assert summary.property("status") == color
+            assert summary.palette().windowText().color().name() == colors[color].lower()
+            for width, height in [(720, 640), (1280, 950)]:
+                view.resize(width, height)
+                app.processEvents()
+                title, pll = view._data_group_title, view._pll_lock_summary
+                for label in (title, summary, pll):
+                    assert label.isVisibleTo(view)
+                    assert label.contentsRect().width() >= label.fontMetrics().horizontalAdvance(label.text())
+                    assert label.geometry().top() <= summary.geometry().center().y() <= label.geometry().bottom()
+                assert title.geometry().right() < summary.x() < summary.geometry().right() < pll.x()
+        store.feed(ServiceRfLockStatus(1, 101, 0x07, 0x07))
+        assert store.feed(ServiceDeviceTime(1, 10, state, utc, offset), received_monotonic=0)
+        view.refresh()
+        assert summary.property("availability") == "stale"
+        assert summary.palette().windowText().color().name() == colors["text_3"].lower()
+        assert expected in summary.text()
+        assert pll.property("status") == "ok"
+        assert store.feed(ServiceDeviceTime(1, 11, state, utc, offset))
+        view.refresh()
+        assert summary.property("availability") == "valid"
+        assert summary.property("status") == "ok"
+        store.feed(ServiceCapabilities(1, 12, 0, 0, 0, 0, 0, 0, 0, 0))
+        view.refresh()
+        assert tr("Not supported") in summary.text()
+        assert summary.property("status") == "neutral"
+        store.feed(ServiceIdentity(1, 13, 0x17, "ESA01", "SN2", "0.0.1", "", 6))
+        view.refresh()
+        assert summary.isHidden()
+    finally:
+        view.close()
+        view.deleteLater()
+        manager.set_preference(previous)

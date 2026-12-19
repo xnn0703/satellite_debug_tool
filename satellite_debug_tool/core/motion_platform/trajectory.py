@@ -9,32 +9,19 @@ import hashlib
 import json
 import math
 import multiprocessing
+from multiprocessing.synchronize import Event as ProcessEvent
 import queue
-import sys
 import threading
 import time
 from typing import Callable
 
 from .controller import DirectMotionPlatformController
 from .lingjing_protocol import build_position_frame, solve_actuator_targets
-from .models import MotionActionResult, MotionPlatformError, PlatformPose
+from .models import MotionActionResult, MotionPlatformError, PlatformPose, TrajectoryPointTiming
 
 
-# macOS 20 ms 已完成现场验证；Windows 使用供应商上位机验证过的 50 ms。
-MACOS_CONTINUOUS_TRAJECTORY_PERIOD_MS = 20
-WINDOWS_CONTINUOUS_TRAJECTORY_PERIOD_MS = 50
-
-
-def continuous_trajectory_period_ms(platform_name: str | None = None) -> int:
-    """返回当前打包平台唯一的连续轨迹命令周期。"""
-
-    resolved = sys.platform if platform_name is None else str(platform_name)
-    if resolved == "win32":
-        return WINDOWS_CONTINUOUS_TRAJECTORY_PERIOD_MS
-    return MACOS_CONTINUOUS_TRAJECTORY_PERIOD_MS
-
-
-CONTINUOUS_TRAJECTORY_PERIOD_MS = continuous_trajectory_period_ms()
+# 工程控制、连续轨迹编译和新生产配方共用同一个发包周期。
+CONTINUOUS_TRAJECTORY_PERIOD_MS = 50
 
 
 class SoftCenterPhase(str, Enum):
@@ -127,6 +114,14 @@ class TrajectoryResult:
     soft_center_requested: bool = False
     fade_points: int = 0
     center_confirmed: bool = False
+    intervals_at_least_two_periods: int = 0
+    intervals_at_least_100_ms: int = 0
+    longest_fault_run: int = 0
+    send_span_error_ms: float = 0.0
+    maximum_wake_lateness_ms: float = 0.0
+    maximum_send_cost_ms: float = 0.0
+    maximum_dispatch_ms: float = 0.0
+    p99_dispatch_ms: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -306,8 +301,8 @@ class MotionTrajectoryRunner:
         self,
         trajectory: SineTrajectory,
         *,
-        stop_event: threading.Event | None = None,
-        soft_center_event: threading.Event | None = None,
+        stop_event: threading.Event | ProcessEvent | None = None,
+        soft_center_event: threading.Event | ProcessEvent | None = None,
         center_duration_ms: int = 3000,
         soft_center_phase_callback: Callable[[SoftCenterPhase], None] | None = None,
         preflight: TrajectoryPreflightResult | None = None,
@@ -470,6 +465,7 @@ class MotionTrajectoryRunner:
             soft_center_requested=soft_center.is_set(),
             fade_points=fade_points,
             center_confirmed=center_confirmed,
+            **_interval_metrics(intervals_ns, period_ns),
         )
 
     def _run_isolated(
@@ -477,8 +473,8 @@ class MotionTrajectoryRunner:
         trajectory: SineTrajectory,
         checked: TrajectoryPreflightResult,
         *,
-        stop: threading.Event,
-        soft_center: threading.Event,
+        stop: threading.Event | ProcessEvent,
+        soft_center: threading.Event | ProcessEvent,
         center_duration_ms: int,
         soft_center_phase_callback: Callable[[SoftCenterPhase], None] | None,
         process_socket,
@@ -490,8 +486,11 @@ class MotionTrajectoryRunner:
         compiled = checked.compiled
         period_ns = trajectory.sample_period_ms * 1_000_000
         context = multiprocessing.get_context("spawn")
-        command_queue = context.Queue()
+        # 工装入口直接共享停止信号。独立调用方传入的线程事件由本线程转交。
+        stop_signal = stop if isinstance(stop, ProcessEvent) else context.Event()
+        soft_signal = soft_center if isinstance(soft_center, ProcessEvent) else context.Event()
         event_queue = context.Queue()
+        cancel_signal = context.Event()
         process = context.Process(
             target=run_timeline_process,
             args=(
@@ -508,8 +507,10 @@ class MotionTrajectoryRunner:
                 self._controller.config,
                 trajectory,
                 compiled.command_duration_ms,
-                command_queue,
+                stop_signal,
+                soft_signal,
                 event_queue,
+                cancel_signal,
             ),
             name="motion-platform-timeline",
             daemon=True,
@@ -521,46 +522,68 @@ class MotionTrajectoryRunner:
         maximum_lateness_ns = 0
         send_times_ns: list[int] = []
         observed_intervals_ns: list[int] = []
-        soft_queued = False
+        soft_requested = False
         soft_complete = False
         arrival = None
         center_confirmed = False
-        self._controller.mark_trajectory_active()
+        maximum_wake_ns = maximum_send_cost_ns = 0
+        dispatch_ns: list[int] = []
+        failure = None
+        generation = self._controller.mark_trajectory_active(cancel_signal.set)
         try:
             process.start()
             while True:
-                if stop.is_set():
-                    command_queue.put(("stop",))
-                if soft_center.is_set() and not soft_queued and not stop.is_set():
-                    soft_queued = True
+                if stop_signal is not stop and stop.is_set():
+                    stop_signal.set()
+                if soft_center.is_set() and not soft_requested and not stop.is_set():
+                    soft_requested = True
                     if soft_center_phase_callback is not None:
                         soft_center_phase_callback(SoftCenterPhase.FADING)
-                    command_queue.put(("soft_center",))
+                    if soft_signal is not soft_center:
+                        soft_signal.set()
                 try:
                     event = event_queue.get(timeout=0.02)
                 except queue.Empty:
                     if not process.is_alive():
-                        if process.exitcode not in (0, None):
+                        # 子进程退出与队列超时可能重合，最后检查一次终态消息。
+                        try:
+                            event = event_queue.get_nowait()
+                        except queue.Empty as exc:
                             raise MotionPlatformError(
-                                f"trajectory timeline process exited with code {process.exitcode}"
-                            )
-                        break
-                    continue
+                                f"trajectory process exited without a result (code {process.exitcode})"
+                            ) from exc
+                    else:
+                        continue
                 event_type = event[0]
                 if event_type == "sent":
-                    _, mode, point_index, sent_ns, lateness_ns, fade_point = event
+                    received_ns = time.perf_counter_ns()
+                    _, mode, point_index, sent_ns, lateness_ns, fade_point, wake_ns, send_start_ns = event
+                    deadline_ns = send_start_ns - lateness_ns
+                    maximum_wake_ns = max(maximum_wake_ns, wake_ns - deadline_ns)
+                    maximum_send_cost_ns = max(maximum_send_cost_ns, sent_ns - send_start_ns)
+                    dispatch_ns.append(received_ns - sent_ns)
                     point = (
                         checked.compiled.point_at(int(point_index))
                         if mode == "normal"
                         else fade_point
                     )
-                    self._controller.accept_external_trajectory_send(
-                        point.pose,
-                        target_pulses=point.target_pulses,
-                        frame=point.frame,
-                        duration_ms=compiled.command_duration_ms,
-                        sent_monotonic_ns=int(sent_ns),
-                    )
+                    try:
+                        self._controller.accept_external_trajectory_send(
+                            point.pose,
+                            target_pulses=point.target_pulses,
+                            frame=point.frame,
+                            duration_ms=compiled.command_duration_ms,
+                            sent_monotonic_ns=int(sent_ns),
+                            generation=generation,
+                            timing=TrajectoryPointTiming(
+                                mode, point_index, deadline_ns, wake_ns, send_start_ns, received_ns,
+                            ),
+                        )
+                    except MotionPlatformError as exc:
+                        # 故障发生前已发送的点仍逐条留证，控制状态由反馈线程决定。
+                        failure = failure or exc
+                        cancel_signal.set()
+                        continue
                     if send_times_ns:
                         observed_intervals_ns.append(int(sent_ns) - send_times_ns[-1])
                     send_times_ns.append(int(sent_ns))
@@ -569,6 +592,8 @@ class MotionTrajectoryRunner:
                     if mode == "fade":
                         fade_points += 1
                     continue
+                if event_type == "cancelled":
+                    raise failure or MotionPlatformError(self._controller.trajectory_failure or "trajectory cancelled")
                 if event_type == "soft_complete":
                     soft_complete = True
                     break
@@ -583,18 +608,21 @@ class MotionTrajectoryRunner:
                 if event_type == "error":
                     raise MotionPlatformError(str(event[1]))
                 raise MotionPlatformError(f"unknown trajectory timeline event: {event_type}")
+            if failure is not None:
+                raise failure
+            if cancel_signal.is_set():
+                raise MotionPlatformError(self._controller.trajectory_failure or "trajectory cancelled")
         except Exception:
-            if soft_queued and soft_center_phase_callback is not None:
+            if soft_requested and soft_center_phase_callback is not None:
                 soft_center_phase_callback(SoftCenterPhase.CENTER_FAILED)
             raise
         finally:
             if process.is_alive():
-                command_queue.put(("stop",))
+                cancel_signal.set()
                 process.join(timeout=1.0)
             if process.is_alive():
                 process.terminate()
                 process.join(timeout=1.0)
-            command_queue.close()
             event_queue.close()
             self._controller.mark_trajectory_stopped()
 
@@ -626,7 +654,7 @@ class MotionTrajectoryRunner:
                 checked.points[-1],
                 action="trajectory",
             )
-        elif soft_queued and soft_center_phase_callback is not None:
+        elif soft_requested and soft_center_phase_callback is not None:
             soft_center_phase_callback(SoftCenterPhase.CENTER_FAILED)
 
         command_horizon_ns = compiled.command_duration_ms * 1_000_000
@@ -636,7 +664,7 @@ class MotionTrajectoryRunner:
             sent_points=sent,
             skipped_points=skipped,
             maximum_lateness_ms=maximum_lateness_ns / 1_000_000.0,
-            stopped=stop.is_set() or soft_queued,
+            stopped=stop.is_set() or soft_requested,
             arrival=arrival,
             maximum_send_interval_ms=maximum_interval_ns / 1_000_000.0,
             p95_send_interval_ms=_percentile_ms(observed_intervals_ns, 0.95),
@@ -646,10 +674,32 @@ class MotionTrajectoryRunner:
             ),
             timing_fault=timing_fault,
             command_duration_ms=compiled.command_duration_ms,
-            soft_center_requested=soft_queued,
+            soft_center_requested=soft_requested,
             fade_points=fade_points,
             center_confirmed=center_confirmed,
+            maximum_wake_lateness_ms=maximum_wake_ns / 1e6,
+            maximum_send_cost_ms=maximum_send_cost_ns / 1e6,
+            maximum_dispatch_ms=max(dispatch_ns, default=0) / 1e6,
+            p99_dispatch_ms=_percentile_ms(dispatch_ns, 0.99),
+            **_interval_metrics(observed_intervals_ns, period_ns),
         )
+
+
+def _interval_metrics(intervals: list[int], period_ns: int) -> dict[str, int | float]:
+    total = longest = current = 0
+    for interval in intervals:
+        if interval >= 2 * period_ns:
+            total += 1
+            current += 1
+            longest = max(current, longest)
+        else:
+            current = 0
+    return {
+        "intervals_at_least_two_periods": total,
+        "intervals_at_least_100_ms": sum(value >= 100_000_000 for value in intervals),
+        "longest_fault_run": longest,
+        "send_span_error_ms": (sum(intervals) - len(intervals) * period_ns) / 1e6,
+    }
 
 
 def _command_duration_ms(config, trajectory: SineTrajectory) -> int:
@@ -810,9 +860,6 @@ __all__ = [
     "CompiledTrajectoryPoint",
     "MotionTrajectoryRunner",
     "CONTINUOUS_TRAJECTORY_PERIOD_MS",
-    "MACOS_CONTINUOUS_TRAJECTORY_PERIOD_MS",
-    "WINDOWS_CONTINUOUS_TRAJECTORY_PERIOD_MS",
-    "continuous_trajectory_period_ms",
     "SineAxis",
     "SineTrajectory",
     "SoftCenterPhase",

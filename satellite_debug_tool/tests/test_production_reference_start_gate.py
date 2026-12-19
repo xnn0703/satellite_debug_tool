@@ -61,11 +61,10 @@ class _Recorder:
         self.frames = []
         self.measurements = []
 
-    def record_ms_frame(self, envelope) -> None:
+    def record_ms_frame(self, envelope, *, eligible) -> None:
         self.frames.append(envelope)
-
-    def record_measurement(self, sample) -> None:
-        self.measurements.append(sample)
+        if isinstance(envelope.record, module.Ms6222InsRecord):
+            self.measurements.append(eligible)
 
 
 class _Control:
@@ -206,7 +205,7 @@ def test_reference_quality_loss_revokes_ready_and_explains_yaw_threshold(referen
     assert 1.42 in numbers
     assert 1.0 in numbers  # 档案门限作为明确事实展示。
     assert case.hardware.recorder.frames[-1].record.yaw_std_deg == 1.42
-    assert case.hardware.recorder.measurements[-1].valid is False
+    assert case.hardware.recorder.measurements[-1] is False
 
 
 def test_reference_precision_loss_during_ramp_allows_countdown(reference_hardware) -> None:

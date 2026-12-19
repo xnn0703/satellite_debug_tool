@@ -104,8 +104,9 @@ class ConfirmedMotionController:
             details="confirmed test feedback",
         )
 
-    def mark_trajectory_active(self) -> None:
+    def mark_trajectory_active(self, cancel=None) -> int:
         self.snapshot = MotionPlatformSnapshot(MotionPlatformState.TRAJECTORY, 1)
+        return self.snapshot.generation
 
     def mark_trajectory_stopped(self) -> None:
         self.snapshot = MotionPlatformSnapshot(MotionPlatformState.READY, 1)

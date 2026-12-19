@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
+from uuid import uuid4
 
 from PySide6.QtCore import QThread, Signal, Slot
 import serial
@@ -30,8 +31,8 @@ class Ms6222WorkerStatistics:
 
 
 class Ms6222SerialWorker(QThread):
-    frame_received = Signal(object)
-    invalid_frame_received = Signal(object)
+    frames_received = Signal(object)
+    MAX_BATCH_FRAMES = 16
     statistics_changed = Signal(object)
     connection_changed = Signal(bool, str)
     error_occurred = Signal(str)
@@ -51,6 +52,9 @@ class Ms6222SerialWorker(QThread):
         self._stop_event = threading.Event()
         self._serial: Optional[serial.Serial] = None
         self._parser = Ms6222StreamParser()
+        self._raw_lock = threading.Lock()
+        self._segment = uuid4().hex
+        self._raw_sink: Optional[Callable[[str, int, bytes], None]] = None
         self._connected = False
         self._start_monotonic_ns = 0
 
@@ -61,6 +65,11 @@ class Ms6222SerialWorker(QThread):
     @property
     def parser_statistics(self) -> Ms6222ParserStatistics:
         return self._parser.statistics
+
+    def set_raw_sink(self, sink: Optional[Callable[[str, int, bytes], None]]) -> None:
+        # 切换会话时等待当前读块入队。锁内只提交不可变字节，不执行文件 I/O。
+        with self._raw_lock:
+            self._raw_sink = sink
 
     def run(self) -> None:
         if self._stop_event.is_set():
@@ -88,15 +97,21 @@ class Ms6222SerialWorker(QThread):
                 if chunk:
                     monotonic_ns = time.monotonic_ns()
                     wall_ns = time.time_ns()
-                    for envelope in self._parser.feed(
+                    with self._raw_lock:
+                        if self._raw_sink is not None:
+                            try:
+                                self._raw_sink(self._segment, monotonic_ns, bytes(chunk))
+                            except RuntimeError as exc:
+                                self._raw_sink = None
+                                self.error_occurred.emit(str(exc))
+                    frames = self._parser.feed(
                         chunk,
                         host_monotonic_ns=monotonic_ns,
                         host_wall_time_ns=wall_ns,
-                    ):
-                        if envelope.valid:
-                            self.frame_received.emit(envelope)
-                        else:
-                            self.invalid_frame_received.emit(envelope)
+                    )
+                    # 同次串口读取内的有效帧和坏帧保留原始顺序，限制单个 Qt 事件的处理量。
+                    for start in range(0, len(frames), self.MAX_BATCH_FRAMES):
+                        self.frames_received.emit(frames[start:start + self.MAX_BATCH_FRAMES])
                 now_ns = time.monotonic_ns()
                 if now_ns - last_statistics_ns >= 1_000_000_000:
                     self.statistics_changed.emit(self.statistics(now_ns=now_ns))

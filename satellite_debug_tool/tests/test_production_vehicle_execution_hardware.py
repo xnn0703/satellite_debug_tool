@@ -36,8 +36,7 @@ from satellite_debug_tool.tests.test_production_recipe import valid_recipe
 
 
 class _Worker(QObject):
-    frame_received = Signal(object)
-    invalid_frame_received = Signal(object)
+    frames_received = Signal(object)
     connection_changed = Signal(bool, str)
     error_occurred = Signal(str)
 
@@ -128,7 +127,7 @@ class _VehicleBench:
     def advance(self, *, speed_m_s: float = 5.0, has_reference: bool = True) -> None:
         self.clock_ns += 250_000_000
         if has_reference:
-            self.worker.frame_received.emit(self.reference_frame(speed_m_s))
+            self.worker.frames_received.emit((self.reference_frame(speed_m_s),))
         if self.session.online:
             self.session.last_seen_monotonic_ns = self.clock_ns
             self.session.core.record_received.emit(ServiceFastState(
@@ -225,7 +224,7 @@ def test_independent_vehicle_finishes_both_items_and_reacquires_after_power(tmp_
     finally:
         test.close()
     assert test.runtime.reference_owner == ""
-    assert len(tuple(tmp_path.glob("fixtures/vehicle_reference/*/raw_frames.jsonl"))) == 1
+    assert len(tuple(tmp_path.glob("fixtures/vehicle_reference/*/ms6222.bin"))) == 1
 
 
 def test_deadline_preserves_quality_when_motion_and_reference_are_missing(tmp_path):
@@ -261,6 +260,6 @@ def test_reference_writer_failure_preserves_events_and_partial_archive(tmp_path)
         )["payload_json"]
         assert event["status"] == "incomplete"
         assert event["reason"] == "fixture recorder write failed"
-        assert (tmp_path / event["reference_path"] / "raw_frames.jsonl").is_file()
+        assert (tmp_path / event["reference_path"] / "ms6222.bin").is_file()
     finally:
         test.close()

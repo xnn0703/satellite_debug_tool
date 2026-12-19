@@ -12,6 +12,7 @@ from .fixture_profile import fixture_model_preset
 _PRESET = fixture_model_preset("lingjing-a6-200mm")
 LOCAL = IPv4Interface(f"{_PRESET.local_ipv4}/24")
 CONTROLLER = IPv4Address(_PRESET.controller_ipv4)
+MASKED_MAC = "02:00:00:00:00:00"
 
 
 @dataclass(frozen=True)
@@ -26,8 +27,8 @@ class Adapter:
     address_state: str = "preferred"
 
     @property
-    def eligible(self) -> bool:
-        return self.wired and self.active and bool(self.identity)
+    def active_wired(self) -> bool:
+        return self.wired and self.active
 
     def contains(self, ip: IPv4Address) -> bool:
         return any(addr.ip == ip for addr in self.addresses)
@@ -46,6 +47,10 @@ class Snapshot:
     routes: tuple[Route, ...]
     dns: str = ""
     guard: str = ""
+
+    def identifies(self, card: Adapter) -> bool:
+        return (card.identity not in ("", MASKED_MAC)
+                and sum(a.identity == card.identity for a in self.adapters) == 1)
 
     def path(self, ip: IPv4Address) -> tuple[Route, ...]:
         candidates = [r for r in self.routes if ip in r.network]
@@ -89,14 +94,15 @@ class Result:
 
 def decide(snapshot: Snapshot, request: Request) -> Result:
     cards = snapshot.adapters
-    active = [a for a in cards if a.eligible]
+    active = [a for a in cards if a.active_wired]
     owners = [a for a in cards if a.contains(LOCAL.ip)]
     if len(owners) > 1:
         return Result("conflict", snapshot, detail=", ".join(a.name for a in owners))
     if owners:
         card = owners[0]
-        if (not card.eligible or LOCAL not in card.addresses
-                or (request.selected and card.identity != request.selected)
+        # 旧设置中的占位值没有指向具体网卡，只允许核实已经存在的地址。
+        if (not card.active_wired or LOCAL not in card.addresses
+                or request.selected not in ("", MASKED_MAC, card.identity)
                 or card.address_state != "preferred"):
             return Result("conflict", snapshot, card, card.address_state if card.address_state != "preferred" else "")
     else:
@@ -121,8 +127,8 @@ def decide(snapshot: Snapshot, request: Request) -> Result:
             for ip in request.terminals
         ):
             return Result("select", snapshot)
-    if sum(a.identity == card.identity for a in cards) != 1:
-        return Result("select", snapshot)
+    if not snapshot.identifies(card):
+        return Result("identity", snapshot, card)
     # /24 会改变整个目标网段的出口，检查同网段其它设备及更具体的路由。
     if any(a.contains(CONTROLLER) or (a != card and a.active and
            any(addr.network.overlaps(LOCAL.network) for addr in a.addresses)) for a in cards):
@@ -183,7 +189,7 @@ def apply(adapter: NetworkAdapter, before: Result, request: Request, permit: Pat
     reason = result.state if stable else "baseline"
     owners = [a for a in current.adapters if a.contains(LOCAL.ip)]
     if (len(owners) == 1 and owners[0].identity == card.identity and owners[0].name == card.name
-            and sum(a.identity == card.identity for a in current.adapters) == 1
+            and current.identifies(card)
             and not owners[0].reserved and LOCAL in owners[0].addresses and permit.exists()):
         try:
             adapter.change(current, owners[0], permit, remove=True)

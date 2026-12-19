@@ -214,6 +214,16 @@ class MotionActionResult:
 
 
 @dataclass(frozen=True)
+class TrajectoryPointTiming:
+    mode: str
+    point_index: int
+    deadline_ns: int
+    wake_ns: int
+    send_start_ns: int
+    parent_received_ns: int
+
+
+@dataclass(frozen=True)
 class MotionCommandEvent:
     action: str
     raw_command: bytes
@@ -222,6 +232,8 @@ class MotionCommandEvent:
     duration_ms: Optional[int]
     monotonic_ns: int
     generation: int
+    timing: Optional[TrajectoryPointTiming] = None
+    target_eligible: bool = True
 
 
 __all__ = [

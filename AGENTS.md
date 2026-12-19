@@ -103,7 +103,7 @@ Production   Fleet + EndpointSessionDirectory → ProductionConfigurationStore �
 - `core/production/fixture_runtime.py` — **M19-A.13** 进程级摇摆台/MS-6222 所有权根；Customer 弹窗与 Production 共用唯一租约、夹具档案和坐标标定 Store
 - `core/production/fixture_telemetry.py` — **M19-A.15** 进程级夹具姿态事实总线；平台已发送目标、MS-6222 标定后相对 FRD 与真实航向保持独立来源，活动 SDB v3 recorder 各自订阅并保存
 - `core/production/ms6222_debug.py` — **M19-A.5/M19-A9** MS-6222 独立串口租约与工程证据会话；独立 MS 页面只采集参考，摇摆台自动资格测试显式获取摇摆台与 MS 两项所有权并生成联合诊断包
-- `core/motion_platform/` — **M19-A.11** 可复用运动平台直接控制组件；独占本机 `192.168.15.101:8410` 反馈端点并向控制器 `192.168.15.201:7408` 发送二进制帧，统一拥有严格逆运动学、连接代际、反馈闭环完成、回原点、轨迹调度和证据模型；**M59–M61/M68** `trajectory.py` 启动前编译 `CompiledTrajectory`（FRD 姿态、六缸逆解与 `0xC0` 帧全量预编译，热路径只做单调时钟调度与发送），`timeline_process.py` 以 spawn 子进程独占真实 socket 的轨迹帧发送时间线（父进程不执行轨迹 `sendto`）；缓停回正状态机与平台周期唯一来源归此模块所有，macOS 为 20 ms、Windows 为 50 ms。
+- `core/motion_platform/` — **M19-A.11** 可复用运动平台直接控制组件；独占本机 `192.168.15.101:8410` 反馈端点并向控制器 `192.168.15.201:7408` 发送二进制帧，统一拥有严格逆运动学、连接代际、反馈闭环完成、回原点、轨迹调度和证据模型；**M59–M61/M68** `trajectory.py` 启动前编译 `CompiledTrajectory`（FRD 姿态、六缸逆解与 `0xC0` 帧全量预编译，热路径只做单调时钟调度与发送），`timeline_process.py` 以 spawn 子进程独占真实 socket 的轨迹帧发送时间线（父进程不执行轨迹 `sendto`）；缓停回正状态机与平台周期唯一来源归此模块所有，macOS 与 Windows 均为 50 ms。
 - `core/production/fixture_profile.py` — **M19-A.11** 摇摆台型号模板、v4 工作站档案、运行包线和控制租约；型号预置直接控制端点与运动学参数，旧 `192.168.15.101:9800` 厂家服务端点不解释为控制器地址，现场只确认轴符号并由引导标定生成真实 calibration ID
 - `core/log_parser/` — WindTerm 日志解析
 - `core/security/` — 客户 OTA 固件包 AES-256-GCM 认证解密（`firmware_package.py`）
@@ -120,6 +120,8 @@ Production   Fleet + EndpointSessionDirectory → ProductionConfigurationStore �
 
 ### 关键约定
 
+- **M87 夹具与 SDB 录制**。每个夹具会话共用一份全速 MS 参考。夹具和独立参考记录器共用 `core/production/fixture_binary.py`，设备 SDB v3 的抽样姿态使用 `io/ms_attitude.py`。控制器保存实际发包及反馈，保持点作为比较边界。日常结算和运维版按需导出共用同一比较迭代器。原始串口按读块保存，运维版每次启动默认关闭。见 [M87 开发记录](doc/M87_ms6222_compact_recording_dev_log.md)。
+
 - **M83 摇摆台网络**。正常交互启动的运维版由 `FixtureRuntime.network` 共享一次在途检查。启动、调试会话及正式批次在供电预留前按需检查，设置中的“摇摆台网络”保存选卡与开关。系统快照与固定目标写入归 `core/production/motion_network*.py`，macOS 使用运行期别名，Windows 仅静态网卡可写 ActiveStore。已有正确地址复用，设备在线仍以控制器反馈为准。见 [M83 计划](doc/M83_motion_platform_network_plan.md) 和[开发记录](doc/M83_motion_platform_network_dev_log.md)。
 
 - **M81 定点与车载独立执行**：只启用车载工况的模板从正式「开始测试」入口，以本机 MS-6222、安装标定和实际装车设备为准入事实。正式定点和车载批次从本次在线设备自动读取 SN/UID、独立结算及归档。车载起步与供电按事件来源留证，物理上电指标消费可信供电回执。批次索引以稳定来源标识和相对路径支持跨电脑移交，收尾后可按 SN/UID 汇总。见 `doc/M81_production_two_stage_campaign_*.md`。
@@ -130,7 +132,7 @@ Production   Fleet + EndpointSessionDirectory → ProductionConfigurationStore �
 
 - **M77 Modem 控制**：两版共用主窗口设备侧栏底部的重启、上电和断电按钮。固定客户会话经 DEBUG v2 `CONTROL.MODEM_POWER` 发送请求。`EndpointSessionRuntime` 按当前在线代际保存实时能力，`ModemPowerController` 独占同设备事务租约与请求回执。固件以 MCN 通知 Modem 业务，后者管理 PD6、复位计时与 GPIO 读回。实际供电轨及基带恢复另行实机验收。见 `doc/M77_modem_power_control_*.md`。
 
-- **M58–M61/M68 摇摆台轨迹合同**：连续轨迹周期由运动领域层按运行平台唯一确定——macOS 为已实测 20 ms，Windows 为供应商有效抓包验证的 50 ms；领域构造、界面和正式执行不存在可变周期入口，工程摇摆台页面无采样周期控件，生产配方必须匹配当前平台合同。M61 将本项目夹具会话抓包误记为厂家原上位机证据，其跨平台 20 ms 结论已由 M68 替代。轨迹启动前完成编译与预检，UI 预览与 worker 启动共用同一不可变预检结果，参数变化使旧结果失效；严格逆运动学整条拒绝，无逐缸钳位或自动缩角路径。完整槽位迟到保存单一 timing-fault 事实，合同为不跳点、不终止、不追赶，并从真实发送时刻重建周期；轨迹结果保存实际相邻发送间隔 max/P95/P99、控制空洞与跳点数量。缓停回正是 `RUNNING → FADING → CENTERING → CENTER_CONFIRMED / CENTER_FAILED` 单一状态机：从最后已发送点的实际相位渐出（不重置相位）、发送精确型号中心目标，`CENTER_CONFIRMED` 必须由新鲜反馈证明；物理急停保持独立事实，软件缓停不承担急停语义。见 `doc/M58_*` ~ `doc/M61_*` 与 `doc/M68_*`。
+- **M58–M61/M68/M86 摇摆台轨迹合同**：运动领域层将 macOS 与 Windows 连续轨迹周期统一为 50 ms，运动学包线检查保留 20 ms 分辨率；领域构造、界面和正式执行不存在可变周期入口，工程摇摆台页面无采样周期控件，生产配方必须匹配当前平台合同。M61 将本项目夹具会话抓包误记为厂家原上位机证据，M68 已更正证据归属。M86 按用户确认统一发包周期，Mac 50 ms 机械平顺性待实机验证。摇摆台实时曲线默认关闭，每次开启从零点计时，只保留最近 60 秒显示数据，录制和结算独立。轨迹启动前完成编译与预检，UI 预览与 worker 启动共用同一不可变预检结果，参数变化使旧结果失效；严格逆运动学整条拒绝，无逐缸钳位或自动缩角路径。完整槽位迟到保存单一 timing-fault 事实，合同为不跳点、不终止、不追赶，并从真实发送时刻重建周期；轨迹结果保存实际相邻发送间隔 max/P95/P99、控制空洞与跳点数量。缓停回正是 `RUNNING → FADING → CENTERING → CENTER_CONFIRMED / CENTER_FAILED` 单一状态机：从最后已发送点的实际相位渐出（不重置相位）、发送精确型号中心目标，`CENTER_CONFIRMED` 必须由新鲜反馈证明；物理急停保持独立事实，软件缓停不承担急停语义。见 `doc/M58_*` ~ `doc/M61_*` 与 `doc/M68_*`。
 
 - **M58 预录制可靠性**：设备离线时点击预录制立即建立一个 Runtime recorder 并进入 `RECORDING + WAITING_DEVICE`；首个上线 UDP 数据写入同一 SDB 且时间早于完整采集请求回执。首次完整采集发送失败、超时、拒绝或能力待确认时 recorder 保持活动并保存明确采集阶段；新在线代际基于新身份与能力证据发起一次新协商，同一代际不做定时盲重试。
 
@@ -229,7 +231,7 @@ Production   Fleet + EndpointSessionDirectory → ProductionConfigurationStore �
 - **Mac 发行**：本机 Python 3.11 通过 `scripts/release_macos.py` 在指定干净 SHA 生成保留应用结构的 ZIP、签名校验、树清单、冻结 smoke 并上传候选；M57 后 ops 支持事务自动安装，user 保持人工完整包。spec 声明 `LSMinimumSystemVersion=14.0`，冻结依赖实际最低系统要求仍需审计。
 - **v1.9.0 发行证据**：四包均来自不可变标签 SHA `a867cfed9da78186db33d67b4a389279e2d8dfa7`，Mac 双版及 Windows Actions 双版完成构建/冻结/归档验证；四份完整包已公开至阿里云，ops 两平台通过独立新缓存 TUF 验证。逐包 SHA、平台签名边界、真实硬件及 Windows 实机升级边界见 `doc/M53_release_validation.json`。后续文档和发布CLI保活修复保持这四包字节与标签不变。
 - **v1.9.2 / v1.9.3 发行证据**：v1.9.2 tag 的 Windows user 源码回归失败（墙钟分辨率使 `support_full_coverage_ns` 为 0），该版未晋升；单调时钟修复后 v1.9.3（提交 `57f6b1f` / 标签 `v1.9.3`）四包经 ECS 本机完整 SHA-256 与公网 Range 抽样原子发布至 `/downloads/v1.9.3/`，两平台 fresh `ReleaseChecker` 均返回 v1.9.3 + `automatic`，本版目录 `delta_count=0`（完整包）。机器可读证据 `doc/M62_release_validation.json`；Windows 实机自动更新/回滚、Apple notarization 与真机现场验收仍是独立边界。
-- **版本号唯一来源**：`satellite_debug_tool/__init__.py.__version__`（当前 `1.9.19`，发布状态以该版 journal 和最终机器可读验证记录为准；源码版本不代表发布完成）；mac `Info.plist` 的 `CFBundleVersion` 由 `satellite_debug_tool.spec` 自动读这个值。
+- **版本号唯一来源**：`satellite_debug_tool/__init__.py.__version__`（当前 `1.9.20`，发布状态以该版 journal 和最终机器可读验证记录为准；源码版本不代表发布完成）；mac `Info.plist` 的 `CFBundleVersion` 由 `satellite_debug_tool.spec` 自动读这个值。
 - **打 tag 发版**：`git tag v<__version__>` + `git push github v<__version__>` 触发 CI；Mac 本地使用 Python 3.11 调用 `scripts/release_macos.py` 构建并上传候选；四包校验后 ops 签名晋升 stable，user 公开完整包
 - **签名晋升连接**：`scripts/promote_release.py` 的唯一 SSH Transport 仅通过纯 SFTP 上传公开字节、投递 ECS 校验请求并读取 root 回执；正式文件完整 SHA-256 在 ECS 本机执行，SFTP 不全量回读正式大包。回执绑定 bundle/request/文件数/总字节，实际 HTTPS 只做每文件首/中/尾最多 4 KiB Range。完整摘要和 Range 均通过后才原子提交 timestamp。恢复同一 bundle 的遗留锁前，先确认旧发布进程已经停止并核对远端版本围栏。
 - **M69 单一发布事务**：Windows/macOS ops 共用一个 TUF 仓库，`promote_release.py prepare` 通过重复且一一对应的 `--candidate` / `--min-os` 在同一暂存账本合并候选，最后只提交一份 publication。`release.py` 使用 `satellite.release-run/v2`、`prepare_publication` / `commit_publication` 及单 publication SHA 确认值。旧 v1 双分支 journal 拒绝直接执行；一次性恢复须先归档，重新审计原 tag/commit、候选和远端状态，再以原 commit 重建 v2。应用标签和包字节保持冻结，发布工具修复另行提交。具体恢复与操作见 `doc/RELEASING.md`、`doc/M69_release_transaction_*.md`。
@@ -274,7 +276,7 @@ Production   Fleet + EndpointSessionDirectory → ProductionConfigurationStore �
 - `doc/M56_server_release_verification_*` — ECS 本机完整摘要、root 回执、公网有界 Range 与服务器现场证据。
 - `doc/M57_macos_automatic_update_*` — macOS ops 自动退出、app 事务替换、健康确认、登录恢复与失败回滚。
 - `doc/M58_*` ~ `doc/M63_*` — 摇摆台预录制可靠性/组合包线、轨迹编译与缓停回正、独立发送时间线、历史 20 ms 轨迹、v1.9.2/v1.9.3 发布（含 `M62_release_validation.json`）、采集覆盖单调时钟与按需轨迹预览的 plan/acceptance/dev_log；当前平台周期合同见 M68。
-- `doc/M68_platform_motion_timing_*.md` — macOS 20 ms / Windows 50 ms 轨迹周期、供应商证据、Windows 冷启动与跨平台构建门禁修复。
+- `doc/M68_platform_motion_timing_*.md` — 历史分平台轨迹周期、供应商证据、Windows 冷启动与跨平台构建门禁修复。
 - `doc/M69_release_transaction_*.md`、`doc/RELEASING.md` — 单 publication 双平台原子发布、共享 CA、完整子进程诊断、ECS 摘要与 v1 journal 一次性恢复。
 - `doc/M71_server_side_publication_*.md` — ops 候选只上传一次、ECS 本机独立 inode 晋升、全量摘要门禁及同 bundle 断点恢复。
 - `doc/M53_manager_naming_release_*.md`、`doc/M53_release_validation.json` — Manager 命名与 v1.9.0 四包发行计划、验收、逐包摘要和实际发布状态。

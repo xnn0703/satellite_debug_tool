@@ -242,3 +242,25 @@ def test_m54_new_short_recipe_requires_explicit_short_acquisition_policy() -> No
     recipe = ProductionRecipe.from_mapping(payload)
     assert recipe.duration_for("static_acquisition") == 30
     assert recipe.engineering_only
+
+
+def test_20ms_archive_only_resumes_verified_vehicle_phase(monkeypatch):
+    from satellite_debug_tool.core.production import recipe as module
+
+    payload = valid_recipe()
+    payload["fixtures"]["motion_platform"]["profile"]["sample_period_ms"] = 20
+    payload["tests"]["locked_drive"] = {"enabled": True}
+    with monkeypatch.context() as historical:
+        historical.setattr(module, "CONTINUOUS_TRAJECTORY_PERIOD_MS", 20)
+        original = ProductionRecipe.from_mapping(payload)
+    batch = {"status": "suspended", "recipe_sha256": original.sha256, "recipe_json": original.payload}
+    restored = ProductionRecipe.for_vehicle_resume(batch)
+    assert restored == original
+    with pytest.raises(RecipeValidationError, match="sample_period_ms"):
+        ProductionRecipe.from_mapping(original.payload)
+    with pytest.raises(RecipeValidationError, match="sample_period_ms"):
+        restored.require_current_motion_period()
+    with pytest.raises(RecipeValidationError, match="SHA-256"):
+        ProductionRecipe.for_vehicle_resume(dict(batch, recipe_sha256="bad"))
+    with pytest.raises(RecipeValidationError, match="suspended"):
+        ProductionRecipe.for_vehicle_resume(dict(batch, status="running"))

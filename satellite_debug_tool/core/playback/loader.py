@@ -77,6 +77,14 @@ def _source_profile(sdb: SdbFile) -> tuple[Optional[ProfileStore], Optional[str]
     return store, hw_type
 
 
+def _fixture_events(sdb: SdbFile, cancelled: Callable[[], bool]):
+    if sdb.metadata_events:
+        for index, event in enumerate(sdb.metadata_events):
+            if index % 512 == 0:
+                _check_cancelled(cancelled)
+            yield event
+
+
 def _epoch_records(
     sdb: SdbFile, cancelled: Callable[[], bool]
 ) -> Iterator[tuple[int, object, bool]]:
@@ -132,12 +140,9 @@ def build_engineering_playback(
                 events.append(record)
             elif isinstance(record, _GNSS_RECORDS):
                 gnss_records.append(record)
-        fixture_reports, fixture_alignment = aligned_fixture_reports(
-            sdb.metadata_events,
-            aligner,
+        _, fixture_alignment = aligned_fixture_reports(
+            _fixture_events(sdb, cancelled), aligner, sink=provider.append_report,
         )
-        for report in fixture_reports:
-            provider.append_report(report)
         provider.finalize()
         _profile_store, source_hw = _source_profile(sdb)
         return PlaybackLoadResult(
@@ -213,12 +218,9 @@ def build_customer_playback(
             aligner = legacy_aligner
             product_provider.close()
             source = "legacy_v2"
-        fixture_reports, fixture_alignment = aligned_fixture_reports(
-            sdb.metadata_events,
-            aligner,
+        _, fixture_alignment = aligned_fixture_reports(
+            _fixture_events(sdb, cancelled), aligner, sink=provider.append_report,
         )
-        for report in fixture_reports:
-            provider.append_report(report)
         provider.finalize()
         return PlaybackLoadResult(
             path=Path(path),

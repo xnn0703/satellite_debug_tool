@@ -885,6 +885,7 @@ class MainWindow(ApplicationWindowActions, QMainWindow):
             device_udp_port_editable=lambda: not self._udp_broker.has_active_demand,
             scope=scope,
             motion_network=self._fixture_runtime.network,
+            reference_lease=self._fixture_runtime.reference_lease,
         )
         accepted = dlg.exec() == QDialog.DialogCode.Accepted
         if accepted and scope == SETTINGS_SCOPE_CUSTOMER:

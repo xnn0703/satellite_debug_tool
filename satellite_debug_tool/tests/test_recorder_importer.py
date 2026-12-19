@@ -342,6 +342,8 @@ class TestRecorderRoundTrip:
         assert sdb.control_records[0].data == control
         assert sdb.quality["complete"] is True
         assert sdb.quality["dropped_chunks"] == 0
+        assert sdb.quality["writer_queue"]["peak_observed"] >= 1
+        assert sdb.quality["writer_queue"]["max_wait_ms"] >= 0
         timed = list(sdb.iter_timed_records())
         assert timed[0][0] == 123_000_000
         assert isinstance(timed[0][1], DataReport)

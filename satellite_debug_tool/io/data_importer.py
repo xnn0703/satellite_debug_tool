@@ -16,6 +16,7 @@ from satellite_debug_tool.core.protocol import (
     FrameReceiverV2,
     FrameV2Record,
 )
+from .ms_attitude import MsContext
 from satellite_debug_tool.io.sdb_schema import (
     SDB_FOOTER,
     SDB_HEADER_CORE,
@@ -24,6 +25,8 @@ from satellite_debug_tool.io.sdb_schema import (
     SDB_PROFILE_LENGTH,
     SDB_RECORD_CONTROL_TX,
     SDB_RECORD_GAP,
+    SDB_RECORD_MS_SAMPLE,
+    SDB_RECORD_MS_CONTEXT,
     SDB_RECORD_METADATA,
     SDB_RECORD_RX_CHUNK,
     SDB_RECORD_SUMMARY,
@@ -36,7 +39,7 @@ from satellite_debug_tool.io.sdb_schema import (
 
 
 _INDEX_SCHEMA = "satellite.sdb-sparse-index"
-_INDEX_VERSION = 1
+_INDEX_VERSION = 2
 _INDEX_STRIDE = 1024
 _STREAM_CHUNK_SIZE = 64 * 1024
 
@@ -67,9 +70,10 @@ class SdbGapMarker:
 class SdbIndexEntry:
     host_timestamp_ns: int
     record_offset: int
+    ms_context_offset: int = 0
 
 
-_RecordT = TypeVar("_RecordT", SdbRawRecord, SdbControlRecord, SdbGapMarker)
+_RecordT = TypeVar("_RecordT", SdbRawRecord, SdbControlRecord, SdbGapMarker, dict)
 
 
 class _TypedRecordSequence(Sequence[_RecordT], Generic[_RecordT]):
@@ -124,7 +128,7 @@ class SdbFile:
         data_offset: int,
         data_end: int,
         counts: dict[int, int],
-        metadata_events: tuple[dict, ...],
+        offline_events: tuple[dict, ...],
         sparse_index: tuple[SdbIndexEntry, ...],
     ) -> None:
         self.path = Path(path)
@@ -133,7 +137,10 @@ class SdbFile:
         self.profile = profile
         self.metadata = dict(metadata)
         self.quality = dict(quality)
-        self.metadata_events = tuple(metadata_events)
+        self.offline_events = offline_events
+        self.metadata_events = _TypedRecordSequence(
+            self, SDB_RECORD_METADATA, counts.get(SDB_RECORD_METADATA, 0) + counts.get(SDB_RECORD_MS_SAMPLE, 0)
+        )
         self.sparse_index = tuple(sparse_index)
         self._data_offset = int(data_offset)
         self._data_end = int(data_end)
@@ -216,6 +223,7 @@ class SdbFile:
     ) -> Iterator:
         if self.version != SDB_VERSION_V3:
             return
+        ms = MsContext()
         try:
             with self.path.open("rb") as file_object:
                 for envelope in iter_record_envelopes(
@@ -223,7 +231,10 @@ class SdbFile:
                     start_offset=self._data_offset if start_offset is None else start_offset,
                     end_offset=self._data_end,
                 ):
-                    if envelope.record_type != int(record_type):
+                    if record_type == SDB_RECORD_METADATA:
+                        if envelope.record_type not in (SDB_RECORD_METADATA, SDB_RECORD_MS_SAMPLE, SDB_RECORD_MS_CONTEXT):
+                            continue
+                    elif envelope.record_type != int(record_type):
                         continue
                     file_object.seek(envelope.payload_offset)
                     payload = read_exact(
@@ -231,7 +242,14 @@ class SdbFile:
                         envelope.payload_length,
                         context="v3 record payload",
                     )
-                    if record_type == SDB_RECORD_RX_CHUNK:
+                    if record_type == SDB_RECORD_METADATA:
+                        if envelope.record_type == SDB_RECORD_METADATA:
+                            yield json.loads(payload)
+                        else:
+                            sample = ms.decode(payload, context=envelope.record_type == SDB_RECORD_MS_CONTEXT)
+                            if sample is not None:
+                                yield sample
+                    elif record_type == SDB_RECORD_RX_CHUNK:
                         yield SdbRawRecord(envelope.host_timestamp_ns, payload)
                     elif record_type == SDB_RECORD_CONTROL_TX:
                         yield SdbControlRecord(envelope.host_timestamp_ns, payload)
@@ -242,7 +260,7 @@ class SdbFile:
                             envelope.host_timestamp_ns,
                             struct.unpack("<I", payload)[0],
                         )
-        except EOFError as exc:
+        except (EOFError, ValueError) as exc:
             raise SdbFormatError(str(exc)) from exc
 
 
@@ -300,7 +318,7 @@ class DataImporter:
                 data_offset=data_offset,
                 data_end=data_end,
                 counts={},
-                metadata_events=(),
+                offline_events=(),
                 sparse_index=(),
             )
 
@@ -325,7 +343,7 @@ class DataImporter:
         quality["gap_chunks"] = int(scan["gap_chunks"])
         quality["complete"] = bool(summary.get("complete", False) and footer_present)
         sparse_index = tuple(
-            SdbIndexEntry(int(item[0]), int(item[1])) for item in scan["entries"]
+            SdbIndexEntry(int(item[0]), int(item[1]), int(item[2])) for item in scan["entries"]
         )
         return SdbFile(
             path=path,
@@ -337,7 +355,7 @@ class DataImporter:
             data_offset=data_offset,
             data_end=data_end,
             counts=counts,
-            metadata_events=tuple(scan["metadata_events"]),
+            offline_events=tuple(scan["offline_events"]),
             sparse_index=sparse_index,
         )
 
@@ -425,7 +443,9 @@ class DataImporter:
             and int(payload.get("data_end", -1)) == int(data_end)
             and isinstance(payload.get("counts"), dict)
             and isinstance(payload.get("entries"), list)
-            and isinstance(payload.get("metadata_events"), list)
+            and all(isinstance(entry, list) and len(entry) == 3 and all(type(v) is int for v in entry)
+                    for entry in payload["entries"])
+            and isinstance(payload.get("offline_events"), list)
             and isinstance(payload.get("summary"), dict)
         )
 
@@ -433,7 +453,9 @@ class DataImporter:
     def _scan_v3(path: Path, *, data_offset: int, data_end: int) -> dict:
         counts: dict[str, int] = {}
         entries: list[list[int]] = []
-        metadata_events: list[dict] = []
+        offline_events: list[dict] = []
+        ms = MsContext()
+        context_offset = 0
         summary: dict = {}
         gap_chunks = 0
         ordinal = 0
@@ -448,12 +470,13 @@ class DataImporter:
                     counts[key] = counts.get(key, 0) + 1
                     if ordinal % _INDEX_STRIDE == 0:
                         entries.append(
-                            [envelope.host_timestamp_ns, envelope.record_offset]
+                            [envelope.host_timestamp_ns, envelope.record_offset, context_offset]
                         )
                     ordinal += 1
                     if envelope.record_type not in {
                         SDB_RECORD_GAP,
                         SDB_RECORD_METADATA,
+                        SDB_RECORD_MS_CONTEXT, SDB_RECORD_MS_SAMPLE,
                         SDB_RECORD_SUMMARY,
                     }:
                         continue
@@ -463,6 +486,15 @@ class DataImporter:
                         envelope.payload_length,
                         context="v3 indexed payload",
                     )
+                    if envelope.record_type in (SDB_RECORD_MS_CONTEXT, SDB_RECORD_MS_SAMPLE):
+                        is_context = envelope.record_type == SDB_RECORD_MS_CONTEXT
+                        if is_context:
+                            context_offset = envelope.record_offset
+                        try:
+                            ms.decode(payload, context=is_context)
+                        except ValueError as exc:
+                            raise SdbFormatError(str(exc)) from exc
+                        continue
                     if envelope.record_type == SDB_RECORD_GAP:
                         if len(payload) != 4:
                             raise SdbFormatError("invalid v3 gap marker")
@@ -476,14 +508,16 @@ class DataImporter:
                         raise SdbFormatError("v3 JSON record must contain an object")
                     if envelope.record_type == SDB_RECORD_SUMMARY:
                         summary = decoded
-                    else:
-                        metadata_events.append(decoded)
+                    elif decoded.get("event") == "device_offline":
+                        offline_events.append(decoded)
+            if ms.sequence and summary and summary.get("records") != ordinal - 1:
+                raise SdbFormatError("v3 summary record count mismatch")
         except EOFError as exc:
             raise SdbFormatError(str(exc)) from exc
         return {
             "counts": counts,
             "entries": entries,
-            "metadata_events": metadata_events,
+            "offline_events": offline_events,
             "summary": summary,
             "gap_chunks": gap_chunks,
         }

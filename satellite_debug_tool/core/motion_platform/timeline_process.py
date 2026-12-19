@@ -3,14 +3,37 @@
 from __future__ import annotations
 
 import os
-import queue
+import select
 import socket
+import sys
 import time
 from typing import Sequence
 
 
-_DEADLINE_GUARD_NS = 1_000_000
+# Darwin sys/event.h，EVFILT_TIMER 使用纳秒单位，尽量减少定时器合并。
+_NOTE_NSECONDS = 0x04
+_NOTE_CRITICAL = 0x20
 _TIMELINE_CLOCK_NS = time.perf_counter_ns
+
+
+def _wait_for_slot(timer, deadline_ns: int) -> None:
+    """有界等待到当前点的单调截止时间，末段避免再次休眠。"""
+    guard_ns = 500_000 if timer is not None else 1_000_000
+    delay = deadline_ns - _TIMELINE_CLOCK_NS() - guard_ns
+    if delay > 0:
+        if timer is None:
+            time.sleep(delay / 1e9)
+        else:
+            alarm = select.kevent(
+                1, filter=select.KQ_FILTER_TIMER,
+                flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                fflags=_NOTE_NSECONDS | _NOTE_CRITICAL, data=delay,
+            )
+            events = timer.control([alarm], 1, delay / 1e9 + 0.1)
+            if not events or events[0].flags & select.KQ_EV_ERROR:
+                raise OSError("motion timeline timer failed")
+    while _TIMELINE_CLOCK_NS() < deadline_ns:
+        pass
 
 
 def _begin_windows_timer_resolution():
@@ -37,8 +60,10 @@ def run_timeline_process(
     config,
     trajectory,
     command_duration_ms: int,
-    command_queue,
+    stop_signal,
+    soft_center_signal,
     event_queue,
+    cancel_signal=None,
 ) -> None:
     """按单调时钟发送预编译帧；所有业务状态仍由父进程拥有。"""
 
@@ -46,64 +71,33 @@ def run_timeline_process(
     fade_points = ()
     normal_index = 0
     fade_index = 0
-    next_deadline_ns = _TIMELINE_CLOCK_NS()
     last_sent_ns: int | None = None
-    winmm = None
+    winmm = timer = None
     try:
         winmm = _begin_windows_timer_resolution()
+        if sys.platform == "darwin":
+            timer = select.kqueue()
+        next_deadline_ns = _TIMELINE_CLOCK_NS()
         while True:
             deadline_ns = next_deadline_ns
-            while True:
-                remaining_ns = deadline_ns - _TIMELINE_CLOCK_NS()
-                if remaining_ns <= 0:
-                    break
-                try:
-                    command = command_queue.get_nowait()
-                except queue.Empty:
-                    # 在最后 1 ms 前有界休眠，末段继续非阻塞轮询停止/缓停命令；
-                    # Windows 使用供应商验证的 50 ms 周期，不需要全程忙等待。
-                    if remaining_ns > _DEADLINE_GUARD_NS:
-                        time.sleep(
-                            (remaining_ns - _DEADLINE_GUARD_NS)
-                            / 1_000_000_000.0
-                        )
-                    continue
-                action = command[0]
-                if action == "stop":
-                    event_queue.put(("stopped", normal_index, fade_index))
-                    return
-                if action == "soft_center" and program_mode == "normal":
-                    from .trajectory import _compile_fade_points
+            _wait_for_slot(timer, deadline_ns)
+            wake_ns = _TIMELINE_CLOCK_NS()
+            if cancel_signal is not None and cancel_signal.is_set():
+                event_queue.put(("cancelled", normal_index, fade_index))
+                return
+            if stop_signal.is_set():
+                event_queue.put(("stopped", normal_index, fade_index))
+                return
+            if program_mode == "normal" and soft_center_signal.is_set():
+                from .trajectory import _compile_fade_points
 
-                    fade_points = _compile_fade_points(
-                        config,
-                        trajectory,
-                        start_elapsed_s=normal_index * trajectory.sample_period_ms / 1000.0,
-                        duration_ms=command_duration_ms,
-                    )
-                    program_mode = "fade"
-                    fade_index = 0
-                    deadline_ns = next_deadline_ns
-            while True:
-                try:
-                    command = command_queue.get_nowait()
-                except queue.Empty:
-                    break
-                action = command[0]
-                if action == "stop":
-                    event_queue.put(("stopped", normal_index, fade_index))
-                    return
-                if action == "soft_center" and program_mode == "normal":
-                    from .trajectory import _compile_fade_points
-
-                    fade_points = _compile_fade_points(
-                        config,
-                        trajectory,
-                        start_elapsed_s=normal_index * trajectory.sample_period_ms / 1000.0,
-                        duration_ms=command_duration_ms,
-                    )
-                    program_mode = "fade"
-                    fade_index = 0
+                fade_points = _compile_fade_points(
+                    config,
+                    trajectory,
+                    start_elapsed_s=normal_index * trajectory.sample_period_ms / 1000.0,
+                    duration_ms=command_duration_ms,
+                )
+                program_mode = "fade"
 
             if program_mode == "normal":
                 if intended_points is not None and normal_index >= intended_points:
@@ -124,19 +118,21 @@ def run_timeline_process(
                 frame = fade_point.frame
                 point_index = fade_index
 
+            # 反馈线程直接撤销发送许可，不等待父进程排空逐点回报。
+            if cancel_signal is not None and cancel_signal.is_set():
+                event_queue.put(("cancelled", normal_index, fade_index))
+                return
+            if stop_signal.is_set():
+                event_queue.put(("stopped", normal_index, fade_index))
+                return
             now_ns = _TIMELINE_CLOCK_NS()
-            actual_gap_ns = (
-                now_ns - last_sent_ns if last_sent_ns is not None else 0
-            )
-            if last_sent_ns is not None and actual_gap_ns >= 2 * int(period_ns):
-                event_queue.put(
-                    ("timing_fault", program_mode, point_index, now_ns - deadline_ns)
-                )
             size = transport.sendto(frame, endpoint)
             if size != len(frame):
                 event_queue.put(("error", "controller datagram was not sent completely"))
                 return
             sent_ns = _TIMELINE_CLOCK_NS()
+            if last_sent_ns is not None and sent_ns - last_sent_ns >= 2 * period_ns:
+                event_queue.put(("timing_fault", program_mode, point_index, sent_ns - deadline_ns))
             last_sent_ns = sent_ns
             # 迟到后以本次真实发送时刻重建相位，禁止为追赶旧绝对时间轴而连续突发。
             next_deadline_ns = sent_ns + int(period_ns)
@@ -148,6 +144,8 @@ def run_timeline_process(
                     sent_ns,
                     now_ns - deadline_ns,
                     fade_point if program_mode == "fade" else None,
+                    wake_ns,
+                    now_ns,
                 )
             )
             if program_mode == "normal":
@@ -157,6 +155,8 @@ def run_timeline_process(
     except BaseException as exc:
         event_queue.put(("error", f"{type(exc).__name__}: {exc}"))
     finally:
+        if timer is not None:
+            timer.close()
         if winmm is not None:
             winmm.timeEndPeriod(1)
         transport.close()

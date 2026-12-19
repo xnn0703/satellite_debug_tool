@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+
 from collections import defaultdict
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
@@ -24,6 +25,7 @@ from satellite_debug_tool.core.protocol.frame_v2 import ServiceHardwareIdentity,
 from satellite_debug_tool.io.data_importer import DataImporter
 
 from .archive import ARCHIVE_INDEX_NAME, ARCHIVE_SCHEMA, sanitize_path_component
+from .fixture_binary import verify_session
 from .models import AttemptStatus, BatchStatus
 from .presentation import TEST_ORDER
 
@@ -330,13 +332,21 @@ def _complete_reference_sessions(root: Path, reference_paths: Sequence[str]) -> 
             continue
         raw = f"{directory.as_posix()}/raw_frames.jsonl"
         parsed = f"{directory.as_posix()}/parsed_frames.csv"
+        try:
+            info = _data_object((root / path).read_text(encoding="utf-8"))
+            if info.get("schema_version", 1) != 1:
+                manifest = verify_session(root / directory, require_reference=True)
+                if manifest["schema"] == "satellite.ms6222-debug-session":
+                    complete.append(directory.name)
+                continue
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            continue
         if raw in present and parsed in present:
             try:
-                summary = _data_object((root / path).read_text(encoding="utf-8"))
-                frame_count = int((summary.get("counts") or {}).get("valid", 0))
-            except (OSError, ValueError, AttributeError, TypeError):
+                frame_count = int((info.get("counts") or {}).get("valid", 0))
+            except (ValueError, AttributeError, TypeError):
                 continue
-            if summary.get("status") == "complete" and frame_count > 0:
+            if info.get("status") == "complete" and frame_count > 0:
                 complete.append(directory.name)
     return tuple(sorted(complete))
 

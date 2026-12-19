@@ -62,6 +62,7 @@ class SettingsDialog(QDialog):
         device_udp_port_editable: Optional[Callable[[], bool]] = None,
         scope: str = SETTINGS_SCOPE_PRODUCTION,
         motion_network=None,
+        reference_lease=None,
     ) -> None:
         super().__init__(parent)
         self._settings = settings
@@ -69,6 +70,7 @@ class SettingsDialog(QDialog):
         self._device_udp_port_editable = device_udp_port_editable
         self._scope = str(scope)
         self._motion_network = motion_network
+        self._reference_lease = reference_lease
         from satellite_debug_tool.edition import Edition, edition_of
         self._operations = edition_of(settings) is Edition.OPS
         if not self._operations and self._scope != SETTINGS_SCOPE_CUSTOMER:
@@ -233,6 +235,10 @@ class SettingsDialog(QDialog):
             chart_row.addWidget(network_button)
         chart_row.addWidget(self._btn_chart_groups)
         outer.addLayout(chart_row)
+        if self._operations and self._reference_lease is not None:
+            self._save_ms_raw = QCheckBox(tr("Also save raw MS-6222 serial data (next session, resets on restart)"))
+            self._save_ms_raw.setChecked(self._reference_lease.record_raw)
+            outer.addWidget(self._save_ms_raw)
 
         self._production_section = QWidget()
         production_layout = QVBoxLayout(self._production_section)
@@ -414,6 +420,8 @@ class SettingsDialog(QDialog):
             except SettingsSaveError as exc:
                 QMessageBox.critical(self, tr("Settings"), str(exc))
                 return
+        if self._operations and self._reference_lease is not None:
+            self._reference_lease.record_raw = self._save_ms_raw.isChecked()
         manager = get_translation_manager()
         if manager is not None:
             manager.set_preference(language)

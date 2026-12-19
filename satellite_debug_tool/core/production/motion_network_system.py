@@ -39,12 +39,12 @@ export LC_ALL=C
 interfaces=$(/sbin/ifconfig -a)
 printf '%s\n' "$interfaces" | /usr/bin/awk '
 /^[^ \t]+: flags=/ {sub(/:$/, "", $1); dev=$1; print "dev",dev}
-/^[ \t]+(inet|status:|ether|member:) / {print $0}'
+/^[ \t]+(inet|status:|member:) / {print $0}'
 for nic in $(/sbin/ifconfig -l); do
     case "$nic" in en[0-9]*)
         /usr/sbin/ipconfig getsummary "$nic" 2>/dev/null | /usr/bin/awk -v n="$nic" '
         /IPv6 :/ {v6=1}
-        $1=="InterfaceType" || (!v6 && ($1=="ManualAddress" || $1=="ConfigMethod")) {
+        $1=="InterfaceType" || (!v6 && ($1=="ManualAddress" || $1=="ConfigMethod" || $1=="ServiceID")) {
             print "service", n, $1, $3
         }'
     esac
@@ -69,12 +69,14 @@ def _mac_prefix(dest: str) -> IPv4Network:
 
 def mac_snapshot(raw: str) -> Snapshot:
     devices = {}
+    services: dict[str, set[str]] = {}
     members = set()
     routes, dns = [], []
     for line in raw.splitlines():
         key, *args = line.split()
         if key == "dev":
             name = args[0]
+            services[name] = set()
             devices[name] = dict(name=name, identity="", addresses=[], active=False, wired=False,
                                  mode="", reserved=False, address_state="preferred")
         elif key == "service":
@@ -82,12 +84,14 @@ def mac_snapshot(raw: str) -> Snapshot:
             record = devices[dev]
             if field == "InterfaceType":
                 record["wired"] = value == "Ethernet" and bool(re.fullmatch(r"en[0-9]+", dev))
+            elif field == "ServiceID" and re.fullmatch(
+                r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value, re.IGNORECASE
+            ):
+                services[dev].add(value.lower())
             elif field == "ManualAddress" and value == str(LOCAL.ip):
                 record["reserved"] = True
             elif field == "ConfigMethod":
                 record["mode"] += value + "/"
-        elif key == "ether":
-            devices[name]["identity"] = args[0].lower()
         elif key == "status:":
             devices[name]["active"] = args[0] == "active"
         elif key == "member:":
@@ -103,6 +107,10 @@ def mac_snapshot(raw: str) -> Snapshot:
         elif key == "dns":
             dns.append(args[0])
     for item in devices.values():
+        # 同卡可以有多个手动 IPv4 服务。只用系统服务 UUID，避免应用与授权进程看到不同的硬件地址。
+        ids = services[item["name"]]
+        if ids:
+            item["identity"] = "macos:" + ",".join(sorted(ids))
         item["addresses"] = tuple(item["addresses"])
         if item["name"] in members:
             item["wired"] = False

@@ -279,7 +279,7 @@ class CustomerPlaybackView(QWidget):
         self._current_file = result.path
         self._loaded_version = sdb.version
         self._loaded_quality = dict(sdb.quality)
-        self._metadata_events = tuple(sdb.metadata_events)
+        self._metadata_events = sdb.offline_events
         self._fixture_alignment = result.fixture_alignment
         self._identity_parts = self._resolve_identity(
             sdb,

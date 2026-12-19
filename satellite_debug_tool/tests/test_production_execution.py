@@ -200,7 +200,8 @@ def test_dynamic_start_requires_changed_controller_feedback(qapplication_session
     service.start()
     confirm_prelock(service, clock)
     assert service.run.state is ProductionRunState.ARMED
-    hardware = ProductionExecutionHardware(service, SimpleNamespace(set_state=lambda *args: None),
+    from satellite_debug_tool.core.production.fixture_runtime import FixtureRuntime
+    hardware = ProductionExecutionHardware(service, FixtureRuntime(),
         SimpleNamespace(reference_profile=SimpleNamespace(freshness_timeout_s=1)), Power(), tmp_path)
     hardware._reference_data_valid = True
     hardware._reference_at_ns = time.monotonic_ns()
@@ -338,8 +339,7 @@ def test_formal_hardware_connects_station_without_manual_diagnostic_pages(qappli
 
     class Reference(QObject):
         finished = Signal()
-        frame_received = Signal(object)
-        invalid_frame_received = Signal(object)
+        frames_received = Signal(object)
         connection_changed = Signal(bool, str)
         error_occurred = Signal(str)
         def __init__(self, port, *, baudrate, parent=None):
@@ -402,7 +402,7 @@ def test_formal_hardware_connects_station_without_manual_diagnostic_pages(qappli
     hardware.control.request_finished.emit('CENTER-1', Arrival())
     assert service.run.state is ProductionRunState.ARMED
     frame = Ms6222StreamParser().feed(_ins_frame(), host_monotonic_ns=time.monotonic_ns(), host_wall_time_ns=time.time_ns())[0]
-    hardware._reference_worker.frame_received.emit(frame)
+    hardware._reference_worker.frames_received.emit((frame,))
     assert service.run.state is ProductionRunState.RUNNING
     assert runtime.fact('reference').state is FixtureRuntimeState.READY
     hardware.close()

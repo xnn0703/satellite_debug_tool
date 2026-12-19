@@ -31,15 +31,18 @@ from satellite_debug_tool.core.motion_platform import (
     MotionTrajectoryRunner,
     CONTINUOUS_TRAJECTORY_PERIOD_MS,
     build_position_frame,
-    continuous_trajectory_period_ms,
     parse_feedback_frame,
     solve_actuator_targets,
 )
 
 
-def test_continuous_trajectory_period_uses_platform_contract() -> None:
-    assert continuous_trajectory_period_ms("darwin") == 20
-    assert continuous_trajectory_period_ms("win32") == 50
+def test_continuous_trajectory_uses_fixed_50ms_period() -> None:
+    trajectory = SineTrajectory(
+        ramp_in_s=10.0, steady_duration_s=600.0, ramp_out_s=10.0,
+        roll=SineAxis(15.0, 0.25), pitch=SineAxis(15.0, 0.25), yaw=SineAxis(10.0, 0.2),
+    )
+    assert trajectory.sample_period_ms == 50
+    assert trajectory.sample_count == 12_400
 
 
 def _config(**overrides) -> MotionPlatformConfig:
@@ -609,23 +612,23 @@ def test_trajectory_missing_a_complete_slot_resynchronizes_without_skipping() ->
     assert result.arrival is not None
 
 
-def test_isolated_timeline_reports_late_slot_and_keeps_sending() -> None:
+def test_isolated_timeline_reports_late_slot_and_keeps_sending(monkeypatch) -> None:
     from satellite_debug_tool.core.motion_platform.timeline_process import (
         run_timeline_process,
     )
 
-    class DelayedEmptyQueue:
-        def __init__(self) -> None:
-            self.poll_count = 0
+    from satellite_debug_tool.core.motion_platform import timeline_process as timeline
 
-        def get(self, *, timeout: float):
-            raise AssertionError(f"timeline must not use blocking queue wait: {timeout}")
+    now = 1_000_000_000
+    waits = 0
 
-        def get_nowait(self):
-            self.poll_count += 1
-            if self.poll_count == 2:
-                time.sleep(0.045)
-            raise queue.Empty
+    def delayed_wait(timer, deadline_ns):
+        nonlocal now, waits
+        waits += 1
+        now = deadline_ns + (45_000_000 if waits == 2 else 0)
+
+    monkeypatch.setattr(timeline, "_TIMELINE_CLOCK_NS", lambda: now)
+    monkeypatch.setattr(timeline, "_wait_for_slot", delayed_wait)
 
     class RecordingTransport:
         def __init__(self) -> None:
@@ -654,7 +657,8 @@ def test_isolated_timeline_reports_late_slot_and_keeps_sending() -> None:
         object(),
         object(),
         12,
-        DelayedEmptyQueue(),
+        threading.Event(),
+        threading.Event(),
         events,
     )
 
@@ -864,6 +868,8 @@ def test_real_socket_trajectory_uses_isolated_timeline_process() -> None:
             frame,
             duration_ms,
             sent_monotonic_ns,
+            generation,
+            timing,
         ):
             event = MotionCommandEvent(
                 action="trajectory_point",
@@ -872,7 +878,8 @@ def test_real_socket_trajectory_uses_isolated_timeline_process() -> None:
                 target_pulses=tuple(target_pulses),
                 duration_ms=duration_ms,
                 monotonic_ns=sent_monotonic_ns,
-                generation=1,
+                generation=generation,
+                timing=timing,
             )
             for callback in self._command_callbacks:
                 callback(event)
@@ -890,12 +897,13 @@ def test_real_socket_trajectory_uses_isolated_timeline_process() -> None:
         yaw=SineAxis(0.0, 0.0, enabled=False),
     )
     received_at = []
+    received_frames = []
     receive_errors = []
 
     def receive() -> None:
         try:
             while len(received_at) < trajectory.sample_count:
-                receiver.recvfrom(4096)
+                received_frames.append(receiver.recvfrom(4096)[0])
                 received_at.append(time.monotonic_ns())
         except Exception as exc:
             receive_errors.append(exc)
@@ -977,6 +985,11 @@ def test_real_socket_trajectory_uses_isolated_timeline_process() -> None:
     assert result.skipped_points == 0
     assert receive_errors == []
     assert len(received_at) == expected_points
+    compiled = MotionTrajectoryRunner(controller).preflight(trajectory).compiled
+    assert received_frames == [point.frame for point in compiled.finite_points]
+    assert result.maximum_dispatch_ms > trajectory.sample_period_ms
+    assert result.maximum_send_cost_ms > 0
+    assert result.send_span_error_ms >= 0
     intervals_ms = [
         (current - previous) / 1_000_000.0
         for previous, current in zip(received_at, received_at[1:])
@@ -1025,3 +1038,177 @@ def _capture_result(completed: list, failures: list[Exception], action) -> None:
         completed.append(action())
     except Exception as exc:
         failures.append(exc)
+
+
+@pytest.mark.parametrize("failing_state", ["starting", "offline"])
+def test_feedback_socket_reusable_after_state_evidence_failure(failing_state: str) -> None:
+    class Recorder:
+        def record(self, stream, event_type, payload):
+            if event_type == "state" and payload["state"] == failing_state:
+                raise RuntimeError("fixture evidence queue is full")
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender, \
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as transport, \
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        sender.bind(("127.0.0.1", 0))
+        transport.bind(("127.0.0.1", 0))
+        endpoint = transport.getsockname()
+        # 在本地套接字上注入控制器反馈。保留 transport 强引用，验证显式释放。
+        class BoundSocket:
+            def bind(self, address):
+                assert address == endpoint
+                sender.sendto(_feedback_frame(), address)
+
+            def __getattr__(self, name):
+                return getattr(transport, name)
+
+        config = _config(local_ipv4=endpoint[0], feedback_port=endpoint[1],
+                         controller_ipv4="127.0.0.1", command_port=sender.getsockname()[1])
+        controller = DirectMotionPlatformController(config, socket_factory=BoundSocket, recorder=Recorder())
+        receiver = None
+        with pytest.raises(RuntimeError, match="fixture evidence queue is full"):
+            controller.connect()
+            receiver = controller._receiver
+            with pytest.raises(OSError):
+                probe.bind(endpoint)
+            controller.close()
+        probe.bind(endpoint)
+        assert transport.fileno() == -1
+        assert receiver is None or not receiver.is_alive()
+        assert controller.snapshot.state == MotionPlatformState.OFFLINE
+        controller.close()
+
+
+def test_delayed_timeline_report_preserves_send_and_fault_generation() -> None:
+    class Capture:
+        def __init__(self):
+            self.records = []
+
+        def record(self, stream, kind, payload):
+            self.records.append((stream, kind, payload))
+
+    recorder = Capture()
+    ctrl = DirectMotionPlatformController(_config(), recorder=recorder)
+    ctrl.process_feedback(parse_feedback_frame(_feedback_frame(sequence=50, controller_time=900)))
+    cancelled = threading.Event()
+    generation = ctrl.mark_trajectory_active(cancelled.set)
+    ctrl.process_feedback(parse_feedback_frame(_feedback_frame(sequence=1, controller_time=1)))
+    assert cancelled.is_set()
+    assert ctrl.snapshot.state == MotionPlatformState.RECOVERY_REQUIRED
+    with pytest.raises(MotionPlatformError, match="restarted"):
+        ctrl.accept_external_trajectory_send(
+            ctrl.config.center_pose, target_pulses=(123,) * 6, frame=b"recorded",
+            duration_ms=20, sent_monotonic_ns=77, generation=generation, timing=None,
+        )
+    assert ctrl.snapshot.target_pulses == ()
+    sent = [payload for stream, kind, payload in recorder.records if stream == "commands"]
+    assert len(sent) == 1 and sent[0].generation == generation
+    assert sent[0].monotonic_ns == 77
+
+
+def test_send_cost_alone_counts_as_a_timing_fault(monkeypatch) -> None:
+    from satellite_debug_tool.core.motion_platform import timeline_process as timeline
+
+    now = 1_000_000_000
+    events = queue.Queue()
+    monkeypatch.setattr(timeline, "_TIMELINE_CLOCK_NS", lambda: now)
+
+    def wait(_timer, deadline_ns):
+        nonlocal now
+        now = deadline_ns
+
+    class Transport:
+        def sendto(self, data, endpoint):
+            nonlocal now
+            if data == b"two":
+                now += 90_000_000
+            return len(data)
+        def close(self):
+            pass
+
+    monkeypatch.setattr(timeline, "_wait_for_slot", wait)
+    timeline.run_timeline_process(
+        Transport(), ("127.0.0.1", 0), (b"one", b"two", b"three"), (), (), 3,
+        20_000_000, object(), object(), 20, threading.Event(), threading.Event(), events,
+    )
+    records = list(events.queue)
+    assert sum(item[0] == "timing_fault" for item in records) == 1
+    sent = [item for item in records if item[0] == "sent"]
+    assert [item[3] for item in sent] == [1_000_000_000, 1_110_000_000, 1_130_000_000]
+    assert sent[1][3] - sent[1][7] == 90_000_000
+
+
+@pytest.mark.parametrize("failure", ["stale", "servo"])
+def test_feedback_fault_revokes_timeline_without_awaiting_send_reports(failure: str) -> None:
+    now = 1_000_000_000
+    ctrl = DirectMotionPlatformController(_config(), clock_ns=lambda: now)
+    ctrl.process_feedback(parse_feedback_frame(_feedback_frame()))
+    cancelled = threading.Event()
+    ctrl.mark_trajectory_active(cancelled.set)
+    if failure == "servo":
+        ctrl.process_feedback(parse_feedback_frame(_feedback_frame(sequence=2, errors=(3, 0, 0, 0, 0, 0))))
+        assert "servo error" in ctrl.trajectory_failure
+    else:
+        now += ctrl.config.feedback_fresh_ms * 1_000_000 + 1
+        ctrl._mark_stale_if_required()
+        assert "feedback lost" in ctrl.trajectory_failure
+    assert cancelled.is_set()
+    first_cause = ctrl.trajectory_failure
+    ctrl.process_feedback(parse_feedback_frame(_feedback_frame(sequence=0)))
+    assert ctrl.trajectory_failure == first_cause
+
+
+def test_timeline_wait_failure_releases_transport_before_first_frame(monkeypatch) -> None:
+    from satellite_debug_tool.core.motion_platform import timeline_process as timeline
+
+    def fail_wait(*args):
+        raise OSError("timer failure")
+
+    monkeypatch.setattr(timeline, "_wait_for_slot", fail_wait)
+    transport = _FakeSocket()
+    events = queue.Queue()
+    timeline.run_timeline_process(
+        transport, ("127.0.0.1", 0), (b"one",), (), (), 1, 20_000_000, None, None, 20,
+        threading.Event(), threading.Event(), events,
+    )
+    assert events.get_nowait() == ("error", "OSError: timer failure")
+    assert transport.closed and not transport.sent
+
+
+@pytest.mark.parametrize("soft", [False, True])
+def test_shared_stop_bypasses_blocked_send_consumer(soft: bool) -> None:
+    import multiprocessing
+    from satellite_debug_tool.core.production import fixture_model_presets
+    from satellite_debug_tool.tests.motion_fakes import ConfirmedMotionController
+
+    ctx = multiprocessing.get_context("spawn")
+    stop, center = ctx.Event(), ctx.Event()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as rx, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as tx:
+        rx.bind(("127.0.0.1", 0))
+        rx.settimeout(5.0)
+        config = replace(
+            fixture_model_presets()[0].create_profile().to_motion_config(),
+            local_ipv4="127.0.0.1", controller_ipv4="127.0.0.1", command_port=rx.getsockname()[1],
+        )
+        consumed = []
+
+        class BlockedController(ConfirmedMotionController):
+            def trajectory_process_socket(self):
+                return tx
+
+            def accept_external_trajectory_send(self, pose, **kwargs):
+                consumed.append(kwargs["timing"].mode)
+                if len(consumed) == 1:
+                    (center if soft else stop).set()
+                    time.sleep(0.4)
+
+        trajectory = SineTrajectory(
+            ramp_in_s=0., steady_duration_s=2., ramp_out_s=0.2,
+            roll=SineAxis(1., 0.25), pitch=SineAxis(1., 0.25), yaw=SineAxis(1., 0.2),
+        )
+        result = MotionTrajectoryRunner(BlockedController(config)).run(
+            trajectory, stop_event=stop, soft_center_event=center,
+        )
+        assert result.stopped and result.center_confirmed == soft
+        assert consumed.count("normal") < 0.4 * 1000 / trajectory.sample_period_ms
+        assert consumed.count("fade") == (200 // trajectory.sample_period_ms if soft else 0)

@@ -103,6 +103,7 @@ class ProductionResultStore:
         stage: str = "",
         station: str = "",
     ) -> dict[str, Any]:
+        recipe.require_current_motion_period()
         batch_id = _required_text(batch_id, "batch_id", 96)
         operator = _required_text(operator, "operator", 128)
         output = str(Path(output_dir).expanduser().resolve())

@@ -285,3 +285,109 @@ def test_rf_diagnostics_sdb_chunk_round_trip(tmp_path):
     sdb = DataImporter.open_sdb(path)
     assert [record for _, record in sdb.iter_timed_records()] == decoded
     assert sdb.quality["complete"]
+
+
+def _yaw_feedback(flags: int = 31) -> bytes:
+    return _rf_header(10, flags, 42) + struct.pack(
+        "<IffI11fI", 7, -2, .25, 3, -6, -30, 88, 359, 10, 1, 11.5, 5, 3.75, 3, 2.25, 111)
+
+
+def _modem_snr(bits: int, model: int = 1, seq: int = 18, dropped: int = 3) -> bytes:
+    header = struct.pack("<4BIIQQI", 1, 11, 0, 0, seq, 0, 2000, 2199, 0)
+    return header + struct.pack("<IIIBBH", bits, 0 if bits == 0xff800000 else bits, dropped, model, 0xa5, 0)
+
+
+@pytest.mark.parametrize("model", [1, 2])
+@pytest.mark.parametrize("bits", [0x41280000, 0xc0200000, 0, 0x80000000, 0xff800000])
+def test_modem_wire_snr_before_mapping(bits: int, model: int) -> None:
+    record = decode_ins_trace(_modem_snr(bits, model))
+    values = record.values
+    assert record.seq == 18 and record.source_seq == 0
+    assert values["modem_model"] == model and values["indicator"] == 0xa5
+    assert values["wire_snr_bits"] == bits
+    assert struct.pack("<f", values["wire_snr_db"]) == struct.pack("<I", bits)
+    assert struct.pack("<f", values["dal_snr_db"]) == struct.pack("<I", 0 if bits == 0xff800000 else bits)
+
+
+@pytest.mark.parametrize("flags", [0, 1, 2, 3, 5, 13, 31, 32, 33, 34, 35])
+def test_yaw_feedback_exposes_only_observed_stages(flags: int) -> None:
+    record = decode_ins_trace(_yaw_feedback(flags))
+    v = record.values
+    assert record.seq == 123 and record.source_seq == v["yaw_correction_sequence"] == 42
+    assert (v["tracking_epoch"], v["applied_error_deg"], v["actual_gain"], v["trace_dropped_records"]) == (7, -2, .25, 3)
+    assert [v[k] for k in ("ins_accepted", "tracking_settled", "rebase_attempted", "geometry_valid",
+                           "rebase_applied", "shadow")] == [bool(flags & (1 << i)) for i in range(6)]
+    assert ("pose_sequence" in v) == bool(flags & 4)
+    assert ("old_trim_az_deg" in v) == bool(flags & 8)
+    assert ("new_trim_second_deg" in v) == bool(flags & 16)
+    if flags == 31:
+        assert (v["pose_sequence"], v["roll_deg"], v["pitch_deg"], v["yaw_deg"]) == (111, -6, -30, 88)
+        assert v["new_trim_az_deg"] == math.remainder(v["old_az_deg"] - v["new_az_deg"] + v["old_trim_az_deg"], 360) == 3
+        assert v["new_trim_second_deg"] == v["old_second_deg"] - v["new_second_deg"] + v["old_trim_second_deg"] == 2.25
+
+
+def test_invalid_release_trace_contract() -> None:
+    modem = _modem_snr(0)
+    for payload in (modem, _yaw_feedback()):
+        for invalid in (payload[:-1], payload + b"\0", b"\2" + payload[1:], payload[:2] + b"\1" + payload[3:],
+                        payload[:3] + b"\1" + payload[4:], payload[:28] + b"\x40" + payload[29:]):
+            with pytest.raises(CodecError):
+                decode_ins_trace(invalid)
+    for invalid in (modem[:-1] + b"\1", modem[:8] + b"\1" + modem[9:], _modem_snr(0, 0), _modem_snr(0, 3),
+                    modem[:28] + b"\1" + modem[29:], *(_yaw_feedback(f) for f in (4, 7, 8, 15, 16, 29, 63))):
+        with pytest.raises(CodecError):
+            decode_ins_trace(invalid)
+
+
+def test_release_sdb_yaw_pair_and_modem_gap(tmp_path) -> None:
+    # 授权代次、命令号、修正前序号各自独立。末尾单边记录须原样保留。
+    def observation(seq: int) -> bytes:
+        return (struct.pack("<4BIIQQI", 1, 4, 4, 1, seq, 700, 900, 1025, 3)
+                + struct.pack("<3I4B7fI", 17, 45, 1, 1, 2, 0, 0, 1, 2, 3, math.radians(-2), 5, 6, 7, 41))
+
+    payloads = [observation(123), _modem_snr(0xff800000), _yaw_feedback(),
+                _modem_snr(0, seq=20, dropped=4), observation(124), _el_trace()]
+    stream = b"".join(build_frame(CmdType.INS_TRACE, p) for p in payloads)
+    path = tmp_path / "release.sdb"
+    recorder = DataRecorder(path, format_version=SDB_VERSION_V3)
+    assert recorder.start()
+    for offset in range(0, len(stream), 17):
+        assert recorder.write_frame(stream[offset:offset + 17], host_timestamp_ns=offset + 1)
+    recorder.stop()
+    sdb = DataImporter.open_sdb(path)
+    records = [r for _, r in sdb.iter_timed_records()]
+    assert sdb.quality["complete"] and records == [decode_ins_trace(p) for p in payloads]
+    obs, first, ack, last, orphan, trial = records
+    assert trial.values["grad_second_db_per_deg"] == -1.0
+    assert obs.seq == ack.seq != orphan.seq
+    assert obs.received_timestamp_us // 1000 == ack.timestamp_us // 1000
+    assert obs.values["internal_shadow_correction_sequence"] == 41 and ack.source_seq == 42
+    assert math.degrees(obs.values["applied_rad"]) == pytest.approx(ack.values["applied_error_deg"])
+    assert last.seq - first.seq == 2 and last.values["trace_dropped_records"] - first.values["trace_dropped_records"] == 1
+    assert first.values["dal_snr_db"] == last.values["dal_snr_db"] == 0
+    assert first.values["wire_snr_db"] == -math.inf and last.values["wire_snr_db"] == 0
+
+
+def _el_trace(flags: int = 3, event: int = 5, result: int = 0, mask: int = 15) -> bytes:
+    return _rf_header(12, flags) + struct.pack(
+        "<II4B11f", 7, 2, event, result, mask, 0, 11, 11, 10, 11.5, .75, 0, -1, 1, 2, 1, 1.875)
+
+
+def test_static_el_round_and_control() -> None:
+    record = decode_ins_trace(_el_trace())
+    assert record.values["round_valid"] and record.values["minus_second_db"] == 11.5
+    assert record.values["old_trim_second_deg"] == 2 and record.values["new_trim_second_deg"] == 1.875
+    missing = decode_ins_trace(_el_trace(mask=11)).values
+    assert not missing["round_valid"] and "plus_second_db" not in missing and "grad_second_db_per_deg" not in missing
+    assert "grad_second_db_per_deg" not in decode_ins_trace(_el_trace(flags=1)).values
+    assert not decode_ins_trace(_el_trace(flags=7)).values["round_valid"]
+    for event, flags, result in ((1, 1, 0), (2, 0, 3), (2, 1, 0), (3, 0, 0), (4, 0, 0)):
+        values = decode_ins_trace(_el_trace(flags, event, result, 0)).values
+        assert values["el_enabled"] == bool(flags) and values["el_result"] == result
+        assert "phase_mask" not in values and ("old_trim_second_deg" in values) == (event != 4)
+    p = _el_trace()
+    for bad in (p[:-1], p + b"x", p[:43] + b"x" + p[44:], p[:44] + bytes(4) + p[48:],
+                _el_trace(8), _el_trace(0), _el_trace(mask=16), _el_trace(event=6), _el_trace(result=1),
+                _el_trace(1, 2, 3, 0), _el_trace(1, 4, 0, 0), _el_trace(3, 1, 0, 0)):
+        with pytest.raises(CodecError):
+            decode_ins_trace(bad)

@@ -18,7 +18,7 @@ from satellite_debug_tool.core.config import Settings, SettingsSaveError
 from satellite_debug_tool.core.production.fixture_profile import WorkstationFixtureProfile
 from satellite_debug_tool.core.production.fixture_runtime import FixtureRuntime
 from satellite_debug_tool.core.production.motion_network import (
-    CONTROLLER, LOCAL, NetworkAdapter, Request, Result, Snapshot, apply, decide,
+    CONTROLLER, LOCAL, MASKED_MAC, NetworkAdapter, Request, Result, Snapshot, apply, decide,
 )
 from satellite_debug_tool.i18n import tr
 
@@ -29,6 +29,7 @@ def describe(result: Result) -> str:
         "offline": tr("Connect the platform Ethernet cable, then check again."),
         "reserved": tr("The platform address is configured but inactive. Check the Ethernet service."),
         "select": tr("Select the wired adapter in Settings > Motion platform network."),
+        "identity": tr("Cannot uniquely identify this adapter. Check its network service configuration."),
         "conflict": tr("Check the platform address, subnet mask and adapter selection."),
         "route": tr("Check competing routes or addresses on the platform subnet."),
         "manual": tr("Configure the platform address manually or enable automatic configuration."),
@@ -202,12 +203,15 @@ class NetworkSettings(QDialog):
         result = self.network.result
         self.message.setText(describe(result))
         selected = self.network.preferences().selected
+        if selected == MASKED_MAC:
+            selected = result.card.identity if result.ready else ""
         self.cards.clear()
         self.cards.addItem(tr("Automatic selection"), "")
         for card in result.snapshot.adapters:
-            if card.eligible:
-                self.cards.addItem(f"{card.name} · {', '.join(map(str, card.addresses))} · {card.identity}",
-                                   card.identity)
+            if card.active_wired and result.snapshot.identifies(card):
+                identity = "" if card.identity.startswith("macos:") else card.identity
+                label = " · ".join(filter(None, (card.name, ", ".join(map(str, card.addresses)), identity)))
+                self.cards.addItem(label, card.identity)
         if self.cards.findData(selected) < 0:
             self.cards.addItem(tr("Saved adapter is offline"), selected)
         self.cards.setCurrentIndex(self.cards.findData(selected))

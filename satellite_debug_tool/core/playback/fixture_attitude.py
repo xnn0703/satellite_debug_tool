@@ -64,6 +64,7 @@ class HostUptimeAligner:
 
     def __init__(self) -> None:
         self._anchors: list[_Anchor] = []
+        self._hosts: list[int] = []
         self._epoch_boundary = False
 
     def begin_epoch(self) -> None:
@@ -85,14 +86,14 @@ class HostUptimeAligner:
             or uptime_ms < previous.uptime_ms - _RESET_BACKSTEP_MS
         ):
             generation += 1
+        self._hosts.append(host_ns)
         self._anchors.append(_Anchor(host_ns, uptime_ms, generation))
         self._epoch_boundary = False
 
     def align(self, host_ns: int) -> Optional[tuple[float, float]]:
         if len(self._anchors) < 2:
             return None
-        hosts = [anchor.host_ns for anchor in self._anchors]
-        index = bisect_right(hosts, int(host_ns))
+        index = bisect_right(self._hosts, int(host_ns))
         if index == 0 or index >= len(self._anchors):
             return None
         left = self._anchors[index - 1]
@@ -142,8 +143,10 @@ def fixture_attitude_channel_entries(
 def aligned_fixture_reports(
     events: Iterable[Mapping[str, object]],
     aligner: HostUptimeAligner,
+    *, sink: Optional[Callable[[DataReport], None]] = None,
 ) -> tuple[tuple[DataReport, ...], FixtureAlignmentSummary]:
     reports: list[DataReport] = []
+    emit = sink or reports.append
     recorded = aligned = unaligned = invalid = 0
     maximum_span_ms = 0.0
     gap_markers: list[FixtureGapMarker] = []
@@ -186,7 +189,7 @@ def aligned_fixture_reports(
                     )
                 )
             last_validity[source] = False
-            reports.append(
+            emit(
                 DataReport(
                     timestamp_ms,
                     [
@@ -220,7 +223,7 @@ def aligned_fixture_reports(
                     reason="sample_gap",
                 )
             )
-            reports.append(
+            emit(
                 DataReport(
                     timestamp_ms - 0.001,
                     [
@@ -229,7 +232,7 @@ def aligned_fixture_reports(
                     ],
                 )
             )
-        reports.append(
+        emit(
             DataReport(
                 timestamp_ms,
                 [

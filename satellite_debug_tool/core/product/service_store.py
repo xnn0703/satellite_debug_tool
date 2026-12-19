@@ -25,6 +25,12 @@ from satellite_debug_tool.core.protocol import (
     ServiceExternalInsDiagnostics,
     ServiceFastState,
     ServiceGlobalSweep,
+    ServiceWeakScan,
+    ServiceDeviceTime,
+    ServiceBeamPointing,
+    SERVICE_CAPABILITY_BEAM_POINTING,
+    SERVICE_CAPABILITY_TX_PA,
+    SERVICE_CAPABILITY_DEVICE_TIME,
     ServiceReceiverSignal,
     ReceiverSignalMetric,
     ReceiverSignalQuality,
@@ -42,6 +48,7 @@ from satellite_debug_tool.core.protocol import (
 )
 
 from .models import (
+    Availability,
     LEGACY_COMPONENT_KEYS,
     RECEIVER_SIGNAL_FRESHNESS_MS,
     ComponentHealth,
@@ -176,11 +183,17 @@ class ProductServiceStore(QObject):
         self._rf_lock_status: Optional[ServiceRfLockStatus] = None
         self._rf_actuation: Optional[ServiceRfActuation] = None
         self._rf_actuation_generation = 0
+        self._weak_scan: Optional[ServiceWeakScan] = None
+        self._device_time: Optional[ServiceDeviceTime] = None
+        self._beam_pointing: Optional[ServiceBeamPointing] = None
+        self._beam_pointing_generation = 0
+        self._weak_scan_generation = 0
         self._beam_polarizations: dict[str, ServiceRxBeamPolarization | ServiceTxBeamPolarization] = {}
-        self._beam_polarization_identity_floor = -1
+        self._presence_identity_floor = -1
         self._components: Optional[ServiceComponentHealth] = None
         self._device_monitor: Optional[ServiceDeviceMonitor] = None
         self._capabilities: Optional[ServiceCapabilities] = None
+        self._presence_waiting_caps = True
         self._manual_geo_status: Optional[ServiceManualGeoStatus] = None
         self._mount_status: Optional[ServiceMountStatus] = None
         self._received: dict[str, float] = {}
@@ -340,7 +353,12 @@ class ProductServiceStore(QObject):
 
     @property
     def capabilities_record(self) -> Optional[ServiceCapabilities]:
-        return self._capabilities
+        caps = self._capabilities
+        if caps and (self._presence_waiting_caps or self._identity_generation <= self._presence_identity_floor):
+            mask = SERVICE_CAPABILITY_BEAM_POINTING | SERVICE_CAPABILITY_TX_PA
+            if caps.valid_mask & mask:
+                return replace(caps, valid_mask=caps.valid_mask & ~mask)
+        return caps
 
     @property
     def manual_geo_status_record(self) -> Optional[ServiceManualGeoStatus]:
@@ -374,6 +392,35 @@ class ProductServiceStore(QObject):
         """Return the local time at which the array command report expires."""
         received = self._received.get("rf_actuation")
         return received + 3.0 if self._enforce_stale and received is not None else None
+
+    @property
+    def beam_pointing(self) -> ProductValue[ServiceBeamPointing]:
+        if self._beam_pointing is None:
+            return ProductValue(availability=Availability.PENDING)
+        stale = self._is_stale("beam_pointing", time.monotonic(), PRODUCT_FAST_STATE_STALE_SECONDS)
+        value = ProductValue.stale if stale else ProductValue.valid
+        return value(self._beam_pointing, self._beam_pointing.timestamp,
+                     received_monotonic_s=self._received["beam_pointing"])
+
+    @property
+    def beam_pointing_telemetry_cursor(self) -> ProductTelemetryCursor:
+        return ProductTelemetryCursor(
+            self._telemetry_epoch, self._beam_pointing_generation,
+            None if self._beam_pointing is None else self._beam_pointing.timestamp,
+        )
+
+    @property
+    def weak_scan_record(self) -> Optional[ServiceWeakScan]:
+        if self._is_stale("weak_scan", time.monotonic(), 3.0):
+            return None
+        return self._weak_scan
+
+    @property
+    def weak_scan_telemetry_cursor(self) -> ProductTelemetryCursor:
+        return ProductTelemetryCursor(
+            self._telemetry_epoch, self._weak_scan_generation,
+            None if self._weak_scan is None else self._weak_scan.timestamp,
+        )
 
     @property
     def rf_actuation_telemetry_cursor(self) -> ProductTelemetryCursor:
@@ -410,14 +457,13 @@ class ProductServiceStore(QObject):
         self._external_ins = None
         self._link_detail = None
         self._rf_lock_status = None
-        self._rf_actuation = None
-        self._clear_beam_polarizations()
+        self._clear_beam_reports()
         self._reset_device_monitoring()
         self._manual_geo_status = None
         self._mount_status = None
         for key in (
             "fast", "slow", "external_ins", "link_detail", "rf_lock_status", "manual_geo_status",
-            "mount_status", "rf_actuation",
+            "mount_status",
         ):
             self._received.pop(key, None)
         self._snr_history.clear()
@@ -431,7 +477,12 @@ class ProductServiceStore(QObject):
         self._received.pop("receiver_signal", None)
         self.updated.emit()
 
+    def _clear_device_time(self) -> None:
+        self._device_time = None
+        self._received.pop("device_time", None)
+
     def _reset_device_monitoring(self) -> None:
+        self._clear_device_time()
         self._components = None
         self._device_monitor = None
         self._received.pop("components", None)
@@ -457,19 +508,29 @@ class ProductServiceStore(QObject):
         self._beam_trail.clear()
         self._beam_timestamp.reset()
         self._global_sweep = None
+        self._weak_scan = None
+        self._received.pop("weak_scan", None)
         self._received.pop("global_sweep", None)
 
-    def _clear_beam_polarizations(self) -> None:
+    def _clear_pointing(self) -> None:
+        self._beam_pointing = None
+        self._received.pop("beam_pointing", None)
+
+    def _clear_beam_reports(self) -> None:
+        self._rf_actuation = None
+        self._received.pop("rf_actuation", None)
+        self._clear_pointing()
         for key in self._beam_polarizations:
             self._received.pop(key, None)
         self._beam_polarizations.clear()
 
-    def invalidate_beam_polarization(self) -> None:
+    def invalidate_presence_reports(self) -> None:
         """Require a new Product identity after the current presence ends."""
-        self._beam_polarization_identity_floor = self._identity_generation
-        if self._beam_polarizations:
-            self._clear_beam_polarizations()
-            self.updated.emit()
+        self._presence_identity_floor = self._identity_generation
+        self._presence_waiting_caps = True
+        self._clear_device_time()
+        self._clear_beam_reports()
+        self.updated.emit()
 
     def feed(self, record, *, received_monotonic: Optional[float] = None) -> bool:
         received = (
@@ -488,7 +549,7 @@ class ProductServiceStore(QObject):
                 or previous.main_firmware != record.main_firmware
             )
             if identity_replaced:
-                self._clear_beam_polarizations()
+                self._clear_beam_reports()
                 self._reset_beam_trail()
                 self._reset_device_monitoring()
             elif previous is not None and (previous.valid_mask ^ record.valid_mask) & 0x17:
@@ -561,7 +622,13 @@ class ProductServiceStore(QObject):
                 return False
             key = "device_monitor"
         elif isinstance(record, ServiceCapabilities):
+            if not record.valid_mask & SERVICE_CAPABILITY_DEVICE_TIME:
+                self._clear_device_time()
+            previous_mask = self._capabilities.valid_mask if self._capabilities else 0
+            if (previous_mask ^ record.valid_mask) & (SERVICE_CAPABILITY_BEAM_POINTING | SERVICE_CAPABILITY_TX_PA):
+                self._clear_pointing()
             self._capabilities = record
+            self._presence_waiting_caps = False
             key = "capabilities"
         elif isinstance(record, ServiceManualGeoStatus):
             previous = self._manual_geo_status
@@ -582,7 +649,7 @@ class ProductServiceStore(QObject):
             self._rf_actuation_generation += 1
             key = "rf_actuation"
         elif isinstance(record, (ServiceRxBeamPolarization, ServiceTxBeamPolarization)):
-            if self._identity_generation <= self._beam_polarization_identity_floor:
+            if self._identity_generation <= self._presence_identity_floor:
                 return False
             key = "rx_beam_polarization" if isinstance(record, ServiceRxBeamPolarization) else "tx_beam_polarization"
             previous = self._beam_polarizations.get(key)
@@ -591,6 +658,33 @@ class ProductServiceStore(QObject):
                 if not 0 < delta < U32_HALF_RANGE:
                     return False
             self._beam_polarizations[key] = record
+        elif isinstance(record, ServiceBeamPointing):
+            if self._optional_report_availability(SERVICE_CAPABILITY_BEAM_POINTING) is not Availability.VALID:
+                return False
+            if self._beam_pointing is not None:
+                delta = (record.timestamp - self._beam_pointing.timestamp) % U32_MODULUS
+                if not 0 < delta < U32_HALF_RANGE:
+                    return False
+            self._beam_pointing = record
+            self._beam_pointing_generation += 1
+            key = "beam_pointing"
+        elif isinstance(record, ServiceDeviceTime):
+            if self._optional_report_availability(SERVICE_CAPABILITY_DEVICE_TIME) is not Availability.VALID:
+                return False
+            if self._device_time is not None:
+                delta = (record.timestamp - self._device_time.timestamp) % U32_MODULUS
+                if not 0 < delta < U32_HALF_RANGE:
+                    return False
+            self._device_time = record
+            key = "device_time"
+        elif isinstance(record, ServiceWeakScan):
+            if self._weak_scan is not None:
+                delta = (record.timestamp - self._weak_scan.timestamp) % U32_MODULUS
+                if not 0 < delta < U32_HALF_RANGE:
+                    return False
+            self._weak_scan = record
+            self._weak_scan_generation += 1
+            key = "weak_scan"
         elif isinstance(record, ServiceGlobalSweep):
             previous = self._global_sweep
             if previous is not None:
@@ -612,6 +706,8 @@ class ProductServiceStore(QObject):
         if key == "global_sweep" and self._beam_trail:
             self._trim_beam_trail(self._beam_trail[-1][0], self._beam_window_ms(received))
         if identity_replaced:
+            # 新身份的可选报告需与本次能力声明配对。其他产品服务保留自己的身份准入规则。
+            self._presence_waiting_caps = True
             self.identity_replaced.emit()
         self.updated.emit()
         return True
@@ -641,8 +737,36 @@ class ProductServiceStore(QObject):
             external_ins=external_ins,
             source=source,
             device_monitoring=self._device_monitoring((converter, tx_array, rx_array), now),
+            device_time=self._device_time_snapshot(now),
         )
         return stamp_snapshot_source(snapshot, ProductSource.PRODUCT_SERVICE)
+
+    def _optional_report_availability(self, mask: int) -> Optional[Availability]:
+        policy = customer_product_policy(self.product_identity)
+        if policy is None or not (policy.hardware_type.startswith("afd01") or policy.hardware_type == "ufd45"):
+            return None
+        if (
+            self._identity_generation <= self._presence_identity_floor
+            or self._presence_waiting_caps or self._capabilities is None or self.service_protocol is None
+        ):
+            return Availability.PENDING
+        if (
+            self.service_protocol in policy.supported_service_protocols
+            and self._capabilities.valid_mask & mask
+        ):
+            return Availability.VALID
+        return Availability.UNSUPPORTED
+
+    def _device_time_snapshot(self, now: float) -> Optional[ProductValue[ServiceDeviceTime]]:
+        capability = self._optional_report_availability(SERVICE_CAPABILITY_DEVICE_TIME)
+        if capability is None:
+            return None
+        if capability is not Availability.VALID:
+            return ProductValue(availability=capability)
+        if self._device_time is None:
+            return ProductValue.pending()
+        value = ProductValue.stale if self._is_stale("device_time", now, 3.0) else ProductValue.valid
+        return value(self._device_time, self._device_time.timestamp, received_monotonic_s=self._received["device_time"])
 
     def _beam_window_ms(self, now: float) -> Optional[int]:
         """Return the current device-time window model supported by this product."""

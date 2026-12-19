@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import asdict, replace
-from itertools import islice
 import math
 from pathlib import Path
 import time
@@ -28,6 +27,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
+    QProgressDialog,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 from serial.tools import list_ports
 
 from satellite_debug_tool.core.config import Settings
+from satellite_debug_tool.core.production.fixture_session import export_comparison_csv
 from satellite_debug_tool.core.motion_platform import (
     CONTINUOUS_TRAJECTORY_PERIOD_MS,
     DirectMotionPlatformController,
@@ -95,7 +96,6 @@ from satellite_debug_tool.core.production import (
     SineAxis,
     TimedAttitude,
     WorkstationFixtureProfile,
-    compare_attitude_streams,
     create_fixture_session_zip,
     compute_dynamic_metrics,
     compute_static_metrics,
@@ -103,6 +103,7 @@ from satellite_debug_tool.core.production import (
 )
 from satellite_debug_tool.i18n import register_translatable, tr, tr_source
 from satellite_debug_tool.ui import styles as S
+from satellite_debug_tool.ui.fixture_plot_data import PLOT_WINDOW_SECONDS, FixturePlotData
 
 
 def _settlement_result(result: object) -> Optional[MotionActionResult]:
@@ -114,27 +115,11 @@ def _settlement_result(result: object) -> Optional[MotionActionResult]:
     return None
 
 
-FIXTURE_PLOT_POINT_BUDGET = 2400
 ABSOLUTE_TARGET_LABELS = {
     "roll": tr_source("Target roll"),
     "pitch": tr_source("Target pitch"),
     "yaw": tr_source("Target yaw"),
 }
-
-
-def _bounded_plot_samples(
-    samples: tuple[TimedAttitude, ...],
-    *,
-    point_budget: int = FIXTURE_PLOT_POINT_BUDGET,
-) -> tuple[TimedAttitude, ...]:
-    """按固定显示预算投影历史，避免采集时长增加 UI/GIL 工作量。"""
-    if point_budget < 2:
-        raise ValueError("plot point budget must be at least two")
-    if len(samples) <= point_budget:
-        return samples
-    last = len(samples) - 1
-    indices = tuple(round(index * last / (point_budget - 1)) for index in range(point_budget))
-    return tuple(samples[index] for index in indices)
 
 
 class TrajectoryPreviewDialog(QDialog):
@@ -476,7 +461,7 @@ class FixtureAttitudePlot(QWidget):
         self._legend_entries: list[tuple[object, object, str, str]] = []
         self._plot.showGrid(x=True, y=True, alpha=0.15)
         self._plot.setLabel("left", tr("Attitude and error"), units="deg")
-        self._plot.setLabel("bottom", tr("Session time"), units="s")
+        self._plot.setLabel("bottom", tr("Elapsed time"), units="s")
         self._plot.getAxis("left").enableAutoSIPrefix(False)
         self._plot.setDownsampling(mode="peak", auto=True)
         self._plot.setClipToView(True)
@@ -516,46 +501,18 @@ class FixtureAttitudePlot(QWidget):
             self._curves[axis]["target"].setVisible(self._coordinate_valid)
             self._curves[axis]["error"].setVisible(self._coordinate_valid)
 
-    def set_data(
-        self,
-        targets: tuple[TimedAttitude, ...],
-        measurements: tuple[TimedAttitude, ...],
-        errors: tuple[TimedAttitude, ...],
-        *,
-        origin_ns: int,
-    ) -> None:
-        for axis in ("roll", "pitch", "yaw"):
-            for name, samples in (
-                ("target", targets),
-                ("measured", measurements),
-                ("error", errors),
-            ):
-                visible_samples = (
-                    samples
-                    if name == "measured" or self._coordinate_valid
-                    else ()
-                )
-                x, y = _attitude_plot_series(
-                    visible_samples,
-                    axis=axis,
-                    origin_ns=origin_ns,
-                    break_time_gaps=name != "target",
-                )
+    def set_data(self, data: FixturePlotData) -> None:
+        elapsed_ns = data.latest_ns - data.origin_ns
+        for name, stream in data.streams.items():
+            if name != "measured" and not self._coordinate_valid:
+                continue
+            for axis, (x, y) in zip(("roll", "pitch", "yaw"), stream.series(elapsed_ns)):
                 self._curves[axis][name].setData(x, y, connect="finite")
-        timeline = measurements or (targets if self._coordinate_valid else ())
-        if timeline:
-            latest_ns = max(
-                [sample.monotonic_ns for sample in timeline[-1:]]
-                + (
-                    [sample.monotonic_ns for sample in targets[-1:]]
-                    if self._coordinate_valid
-                    else []
-                )
-            )
-            x_max = max(30.0, (latest_ns - origin_ns) / 1e9)
-            self._plot.setXRange(max(0.0, x_max - 300.0), x_max, padding=0.0)
+        end = max(30.0, elapsed_ns / 1e9)
+        self._plot.setXRange(max(0.0, end - PLOT_WINDOW_SECONDS), end, padding=0.0)
 
     def clear(self) -> None:
+        self._plot.setXRange(0.0, 30.0, padding=0.0)
         for curves in self._curves.values():
             for curve in curves.values():
                 curve.setData([], [])
@@ -578,47 +535,25 @@ class FixtureAttitudePlot(QWidget):
 
     def retranslate_ui(self) -> None:
         self._plot.setLabel("left", tr("Attitude and error"), units="deg")
-        self._plot.setLabel("bottom", tr("Session time"), units="s")
+        self._plot.setLabel("bottom", tr("Elapsed time"), units="s")
         for _sample, label, axis, name in self._legend_entries:
             label.setText(f"{axis.upper()} {tr(self._curve_sources[name])}")
 
 
-def _attitude_plot_series(
-    samples: tuple[TimedAttitude, ...],
-    *,
-    axis: str,
-    origin_ns: int,
-    break_time_gaps: bool,
-) -> tuple[np.ndarray, np.ndarray]:
-    if not samples:
-        return np.asarray([], dtype=float), np.asarray([], dtype=float)
-    x_values: list[float] = []
-    y_values: list[float] = []
-    previous_ns: Optional[int] = None
-    valid_intervals = [
-        (sample.monotonic_ns - samples[index - 1].monotonic_ns) / 1e9
-        for index, sample in enumerate(samples[1:], start=1)
-        if sample.monotonic_ns > samples[index - 1].monotonic_ns
-        and sample.monotonic_ns - samples[index - 1].monotonic_ns <= 1_000_000_000
-    ]
-    typical_interval_s = float(min(valid_intervals)) if valid_intervals else 0.01
-    gap_threshold_ns = int(max(0.1, typical_interval_s * 10.0) * 1e9)
-    for sample in samples:
-        if (
-            break_time_gaps
-            and previous_ns is not None
-            and sample.monotonic_ns - previous_ns > gap_threshold_ns
-        ):
-            x_values.append((previous_ns - origin_ns) / 1e9)
-            y_values.append(math.nan)
-        x_values.append((sample.monotonic_ns - origin_ns) / 1e9)
-        y_values.append(
-            getattr(sample, f"{axis}_deg")
-            if sample.valid
-            else math.nan
-        )
-        previous_ns = sample.monotonic_ns
-    return np.asarray(x_values, dtype=float), np.asarray(y_values, dtype=float)
+class _ComparisonExport(QThread):
+    def __init__(self, source: Path, target: Path, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.source, self.target = source, target
+        self.error = ""
+        self.count = 0
+
+    def run(self) -> None:
+        try:
+            self.count = export_comparison_csv(self.source, self.target, self.isInterruptionRequested)
+        except InterruptedError:
+            return
+        except Exception as exc:
+            self.error = str(exc)
 
 
 class _SessionFinalizeThread(QThread):
@@ -776,14 +711,18 @@ class FixtureDebugWorkspace(QWidget):
         self._finish_after_control: Optional[Callable[[], None]] = None
         self._session_accepting_frames = False
         self._evidence_ready = True
-        self._session_origin_ns = time.monotonic_ns()
         self._control_session_id = ""
-        self._targets: deque[TimedAttitude] = deque(maxlen=60000)
+        self._targets: deque[TimedAttitude] = deque(maxlen=1)
         # Calibration needs only a recent capture window. Full measurements and
         # comparisons are persisted by FixtureSessionRecorder.
         self._measurements: deque[TimedAttitude] = deque(maxlen=2000)
-        self._display_measurements: deque[TimedAttitude] = deque(maxlen=30000)
-        self._errors: deque[TimedAttitude] = deque(maxlen=30000)
+        self._latest_calibrated: TimedAttitude | None = None
+        self._plot_data: FixturePlotData | None = None
+        self._plot_max_ns = 0
+        self._target_lag_max_ns = 0
+        self._pending_snapshot: MotionPlatformSnapshot | None = None
+        self._snapshot_key = None
+        self._pending_command: tuple[str, int] | None = None
         self._run_summaries: list[dict] = []
         self._latest_ms_stats: Optional[Ms6222WorkerStatistics] = None
         self._latest_ins_quality: Optional[tuple[int, int, int]] = None
@@ -979,7 +918,6 @@ class FixtureDebugWorkspace(QWidget):
         safety_layout.setContentsMargins(8, 12, 8, 7)
         self._safety_checks = []
         self._safety_sources = (
-            tr_source("Platform is centered"),
             tr_source("Area is clear"),
             tr_source("Emergency stop is available"),
             tr_source("Fixture is secured"),
@@ -1055,12 +993,17 @@ class FixtureDebugWorkspace(QWidget):
         self._live_group = live_group
         live_layout = QVBoxLayout(live_group)
         live_layout.setContentsMargins(6, 12, 6, 6)
+        self._show_plot = QCheckBox(tr("Show live curves"))
+        live_layout.addWidget(self._show_plot)
         self._attitude_plot = FixtureAttitudePlot()
+        self._attitude_plot.hide()
+        self._show_plot.toggled.connect(self._toggle_plot)
         self._attitude_status = QLabel(tr("Raw attitude only; no confirmed coordinate calibration."))
         self._attitude_status.setWordWrap(True)
         live_layout.addWidget(self._attitude_plot, 1)
         live_layout.addWidget(self._attitude_status)
-        details_layout.addWidget(live_group, 3)
+        details_layout.addWidget(live_group, 0)
+        self._details_layout = details_layout
 
         event_group = QGroupBox(tr("Fixture events"))
         self._event_group = event_group
@@ -1072,6 +1015,9 @@ class FixtureDebugWorkspace(QWidget):
         self._event_log.setMinimumHeight(75)
         self._event_log.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         event_layout.addWidget(self._event_log)
+        self._export_comparison = QPushButton(tr("Export attitude error CSV..."))
+        self._export_comparison.clicked.connect(self._export_error_csv)
+        event_layout.addWidget(self._export_comparison)
         details_layout.addWidget(event_group, 1)
         details_scroll.setWidget(details)
         right_layout.addWidget(details_scroll, 1)
@@ -1369,6 +1315,7 @@ class FixtureDebugWorkspace(QWidget):
         self._installation_config.setEnabled(
             self._profile is not None and not self.session_active
         )
+        self._reset_attitude_source()
         self._update_profile_ranges()
         self._reset_absolute_targets()
         self._update_start_gate()
@@ -1441,13 +1388,16 @@ class FixtureDebugWorkspace(QWidget):
                 self._show_error(str(exc))
                 return
         worker = Ms6222SerialWorker(port, parent=self)
-        worker.frame_received.connect(self._on_ms_frame)
-        worker.invalid_frame_received.connect(self._on_ms_frame)
+        worker.frames_received.connect(self._on_ms_frames)
         worker.statistics_changed.connect(self._on_ms_statistics)
         worker.connection_changed.connect(self._on_ms_connection_changed)
         worker.error_occurred.connect(self._on_ms_error)
         worker.finished.connect(self._on_ms_worker_finished)
         self._ms_worker = worker
+        if self._recorder is not None and self._session_accepting_frames:
+            self._recorder.reference_boundary()
+            if self._recorder.binary.raw_enabled:
+                worker.set_raw_sink(self._recorder.record_raw)
         self._reference_lease_handle = lease_handle
         self._set_reference_connection(False)
         self._ms_last_error = ""
@@ -1476,6 +1426,7 @@ class FixtureDebugWorkspace(QWidget):
 
     def _set_reference_connection(self, connected: bool) -> None:
         self._ms_connected = connected
+        self._reset_attitude_source()
         self._latest_valid_ins_ns = 0
         self._stop_outer_loop()
         self._geo_reference_connection = self._telemetry.set_reference_connected(
@@ -1490,6 +1441,8 @@ class FixtureDebugWorkspace(QWidget):
         if self.sender() is not None and self.sender() is not self._ms_worker:
             return
         self._set_reference_connection(connected)
+        if not connected and self._session_accepting_frames and self._recorder is not None:
+            self._recorder.reference_boundary()
         self._serial_connect.setEnabled(True)
         self._serial_connect.setText(
             tr("Disconnect reference") if connected else tr("Connect reference")
@@ -1563,6 +1516,13 @@ class FixtureDebugWorkspace(QWidget):
             )
 
     @Slot(object)
+    def _on_ms_frames(self, frames: tuple) -> None:
+        source = self.sender()
+        for frame in frames:
+            if source is not self._ms_worker:
+                return
+            self._on_ms_frame(frame)
+
     def _on_ms_frame(self, envelope: Ms6222FrameEnvelope) -> None:
         if self.sender() is not None and self.sender() is not self._ms_worker:
             return
@@ -1657,11 +1617,6 @@ class FixtureDebugWorkspace(QWidget):
         if qualification is not None:
             qualification.add_sample(raw)
         self._measurements.append(raw)
-        if recorder is not None and self._session_accepting_frames:
-            try:
-                recorder.record_measurement(raw)
-            except Exception as exc:
-                self._fail_evidence(str(exc))
         coordinate_valid = bool(calibration is not None and calibration.coordinate_valid)
         display = calibration.apply(raw) if coordinate_valid else raw
         relative_valid = bool(solution_valid and coordinate_valid and display.valid)
@@ -1690,30 +1645,22 @@ class FixtureDebugWorkspace(QWidget):
                 control_session_id=self._control_session_id,
             )
         )
-        self._display_measurements.append(display)
-        if self._targets and self._calibration and self._calibration.coordinate_valid:
-            recent_targets = tuple(
-                reversed(tuple(islice(reversed(self._targets), 4)))
-            )
-            comparison = compare_attitude_streams(
-                recent_targets,
-                (raw,),
-                calibration=self._calibration,
-                max_target_gap_s=max(
-                    0.5,
-                    CONTINUOUS_TRAJECTORY_PERIOD_MS / 1000.0 * 3.0,
-                ),
-            )
-            if comparison:
-                latest = comparison[-1]
-                self._errors.append(
-                    TimedAttitude(
-                        raw.monotonic_ns,
-                        latest.error_roll_deg,
-                        latest.error_pitch_deg,
-                        latest.error_yaw_deg,
-                    )
-                )
+        if relative_valid:
+            self._latest_calibrated = display
+        if self._view_active and self._plot_data is not None:
+            self._plot_data.append("measured", display, calibrated=coordinate_valid)
+
+    def _reset_attitude_source(self) -> None:
+        self._latest_calibrated = None
+        if self._plot_data is not None:
+            self._toggle_plot(True)
+
+    @Slot(bool)
+    def _toggle_plot(self, enabled: bool) -> None:
+        self._plot_data = FixturePlotData(time.monotonic_ns()) if enabled and self._view_active else None
+        self._attitude_plot.clear()
+        self._attitude_plot.setVisible(enabled)
+        self._details_layout.setStretch(0, 3 if enabled else 0)
 
     def _update_start_gate(self) -> None:
         ready = (
@@ -1758,6 +1705,7 @@ class FixtureDebugWorkspace(QWidget):
         context = self._session_coordinator.begin(
             self._profile,
             operator=str(self._settings.get("production.last_operator", "") or ""),
+            raw_enabled=bool(self._reference_lease and self._reference_lease.record_raw),
         )
         recorder = context.recorder
         try:
@@ -1788,25 +1736,21 @@ class FixtureDebugWorkspace(QWidget):
         self._control = control
         self._confirmed_motion_pose = None
         self._evidence_ready = True
+        self._export_comparison.setEnabled(False)
         self._session_accepting_frames = True
-        self._session_origin_ns = time.monotonic_ns()
+        if self._calibration:
+            recorder.set_calibration(self._calibration)
+        if recorder.binary.raw_enabled and self._ms_worker is not None:
+            self._ms_worker.set_raw_sink(recorder.record_raw)
         self._control_session_id = context.session_dir.name
         self._targets.clear()
         self._measurements.clear()
-        self._display_measurements.clear()
-        self._errors.clear()
+        self._reset_attitude_source()
+        self._plot_max_ns = 0
+        self._target_lag_max_ns = 0
         self._run_summaries.clear()
+        # 编辑框显示默认值，目标记录从首次实际发送的位置指令开始。
         self._reset_absolute_targets()
-        center = self._profile.center_pose
-        self._targets.append(
-            TimedAttitude(
-                self._session_origin_ns,
-                center.roll_deg,
-                center.pitch_deg,
-                center.yaw_deg,
-            )
-        )
-        recorder.record_target(self._targets[-1])
         self._append_event(
             tr("Engineering session started: {path}", path=str(context.session_dir)),
             event_type="session_started",
@@ -2208,19 +2152,19 @@ class FixtureDebugWorkspace(QWidget):
             self._targets.append(
                 TimedAttitude(result.monotonic_ns, pose.roll_deg, pose.pitch_deg, pose.yaw_deg)
             )
-            recorder = self._recorder
-            if recorder is not None and self._session_accepting_frames:
-                try:
-                    recorder.record_target(self._targets[-1])
-                except Exception as exc:
-                    self._fail_evidence(str(exc))
+            if self._view_active and self._plot_data is not None:
+                calibrated = self._calibration is not None and self._calibration.coordinate_valid
+                self._plot_data.append("target", self._targets[-1], calibrated=calibrated)
+            consumed_ns = time.monotonic_ns()
+            dispatch_ns = max(0, consumed_ns - int(result.monotonic_ns))
+            self._target_lag_max_ns = max(self._target_lag_max_ns, dispatch_ns)
             telemetry = self._telemetry
             profile = self._profile
             telemetry.publish(
                 FixtureAttitudeSample(
                     source=FixtureAttitudeSource.PLATFORM_TARGET,
                     host_monotonic_ns=int(result.monotonic_ns),
-                    host_wall_time_ns=time.time_ns(),
+                    host_wall_time_ns=time.time_ns() - dispatch_ns,
                     roll_deg=float(pose.roll_deg),
                     pitch_deg=float(pose.pitch_deg),
                     yaw_deg=float(pose.yaw_deg),
@@ -2228,6 +2172,7 @@ class FixtureDebugWorkspace(QWidget):
                         "action": str(action),
                         "sequence": int(sequence),
                         "fact": "command_sent",
+                        "ui_consumed_ns": consumed_ns,
                     },
                     fixture_profile_id="" if profile is None else profile.profile_id,
                     fixture_profile_sha256="" if profile is None else profile.sha256,
@@ -2237,6 +2182,13 @@ class FixtureDebugWorkspace(QWidget):
                     control_session_id=self._control_session_id,
                 )
             )
+        if action == "trajectory_point":
+            self._pending_command = (action, sequence)
+        else:
+            self._display_command(action, sequence)
+
+    def _display_command(self, action: str, sequence: int) -> None:
+        self._pending_command = None
         self._platform_status.setText(
             tr(
                 "Command sent | {action} | sequence {sequence}",
@@ -2246,9 +2198,12 @@ class FixtureDebugWorkspace(QWidget):
         )
 
     def _on_control_finished(self, request_id: str, result) -> None:
+        self._pending_command = None
         payload = {"type": type(result).__name__}
         if hasattr(result, "__dataclass_fields__"):
             payload.update(asdict(result))
+        payload["session_ui_max_target_delay_ms"] = self._target_lag_max_ns / 1e6
+        payload["session_ui_max_plot_refresh_ms"] = self._plot_max_ns / 1e6
         self._run_summaries.append(payload)
         if isinstance(result, TrajectoryResult):
             self._append_event(
@@ -2355,9 +2310,9 @@ class FixtureDebugWorkspace(QWidget):
             return
         try:
             self._require_outer_loop_ready()
-            measured = next(
-                sample for sample in reversed(self._display_measurements) if sample.valid
-            )
+            measured = self._latest_calibrated
+            if measured is None or measured.monotonic_ns != self._latest_valid_ins_ns:
+                raise MotionPlatformError("MS-6222 has no recent valid calibrated attitude")
             decision = self._outer_loop.evaluate(measured)
             details = {
                 "status": decision.status.value,
@@ -2403,7 +2358,7 @@ class FixtureDebugWorkspace(QWidget):
                 details=details,
             )
             self._stop_outer_loop()
-        except (MotionPlatformError, RuntimeError, StopIteration) as exc:
+        except (MotionPlatformError, RuntimeError) as exc:
             self._stop_outer_loop()
             self._append_event(
                 tr("Attitude correction stopped: {details}", details=str(exc)),
@@ -2412,6 +2367,8 @@ class FixtureDebugWorkspace(QWidget):
             )
 
     def _on_control_failed(self, request_id: str, details: str) -> None:
+        self._pending_command = None
+        self._pending_snapshot = None
         if self._geo_dialog is not None:
             self._geo_dialog.motion_failed(request_id, details)
         if self._outer_loop_request_id == request_id:
@@ -2693,6 +2650,9 @@ class FixtureDebugWorkspace(QWidget):
             self._show_error(str(exc))
             return None
         self._calibration = calibration
+        if self._session_accepting_frames and self._recorder is not None:
+            self._recorder.set_calibration(calibration, start_ns=time.monotonic_ns())
+        self._reset_attitude_source()
         self._profile = revised
         self._append_event(
             tr(
@@ -2783,21 +2743,50 @@ class FixtureDebugWorkspace(QWidget):
             )
         )
 
+    @Slot()
     def _refresh_plot(self) -> None:
         self._refresh_reference_readouts()
-        cutoff_ns = time.monotonic_ns() - 300_000_000_000
-        targets = tuple(sample for sample in self._targets if sample.monotonic_ns >= cutoff_ns)
-        measurements = tuple(
-            sample for sample in self._display_measurements if sample.monotonic_ns >= cutoff_ns
-        )
-        errors = tuple(sample for sample in self._errors if sample.monotonic_ns >= cutoff_ns)
-        self._attitude_plot.set_data(
-            _bounded_plot_samples(targets),
-            _bounded_plot_samples(measurements),
-            _bounded_plot_samples(errors),
-            origin_ns=self._session_origin_ns,
-        )
+        if self._pending_snapshot is not None:
+            self._display_snapshot(self._pending_snapshot)
+        if self._pending_command is not None:
+            self._display_command(*self._pending_command)
+        data = self._plot_data
+        if self._view_active and data is not None and data.dirty:
+            started = time.monotonic_ns()
+            self._attitude_plot.set_data(data)
+            self._plot_max_ns = max(self._plot_max_ns, time.monotonic_ns() - started)
+            data.dirty = False
 
+    @Slot()
+    def _export_error_csv(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, tr("Select fixture session"),
+                                                str(Path.home() / ".satellite_debug_tool" / "fixture_sessions"))
+        if not path:
+            return
+        source = Path(path)
+        output, _ = QFileDialog.getSaveFileName(
+            self, tr("Export attitude error CSV..."), str(source.with_suffix(".csv")), "CSV (*.csv)"
+        )
+        if not output:
+            return
+        progress = QProgressDialog(tr("Checking evidence and calculating attitude errors..."),
+                                   tr("Cancel"), 0, 0, self)
+        task = _ComparisonExport(source, Path(output), self)
+        progress.canceled.connect(task.requestInterruption)
+        task.finished.connect(progress.accept)
+        task.start()
+        progress.exec()
+        if task.isRunning():
+            task.requestInterruption()
+        task.wait()
+        if task.error:
+            self._show_error(task.error)
+        elif task.count:
+            self.status_message.emit(tr("Attitude error CSV exported: {path}", path=output), 8000)
+        task.deleteLater()
+        progress.deleteLater()
+
+    @Slot()
     def _finish_session_clicked(self) -> None:
         conclusion = FixtureSessionConclusion(str(self._conclusion.currentData()))
         self._begin_session_finish(conclusion=conclusion, notes=self._notes.text().strip())
@@ -2833,11 +2822,13 @@ class FixtureDebugWorkspace(QWidget):
                     )
                     return
             self._session_accepting_frames = False
+            if recorder.binary.raw_enabled and self._ms_worker is not None:
+                self._ms_worker.set_raw_sink(None)
             effective_abort_reason = abort_reason
             hold = self._extend_target_hold(time.monotonic_ns())
             if hold is not None and not effective_abort_reason:
                 try:
-                    recorder.record_target(hold)
+                    recorder.record_hold(hold)
                 except Exception as exc:
                     effective_abort_reason = f"target evidence failed: {exc}"
             try:
@@ -2921,8 +2912,12 @@ class FixtureDebugWorkspace(QWidget):
         self._release_session_state()
 
     def _release_session_state(self) -> None:
+        self._export_comparison.setEnabled(True)
         self._finish_after_control = None
         self._control = None
+        self._pending_command = None
+        self._pending_snapshot = None
+        self._snapshot_key = None
         self._confirmed_motion_pose = None
         self._recorder = None
         self._finalizer = None
@@ -2982,6 +2977,8 @@ class FixtureDebugWorkspace(QWidget):
         if not self._evidence_ready:
             return
         self._evidence_ready = False
+        if self._ms_worker is not None and self._recorder is not None and self._recorder.binary.raw_enabled:
+            self._ms_worker.set_raw_sink(None)
         self._session_accepting_frames = False
         message = tr("Evidence recording failed: {details}", details=details)
         self._append_event_display(message)
@@ -3066,6 +3063,8 @@ class FixtureDebugWorkspace(QWidget):
         self._qualification_group.setTitle(tr("Automatic platform qualification"))
         self._calibration_group.setTitle(tr("Guided coordinate calibration"))
         self._live_group.setTitle(tr("Target / measured / error attitude"))
+        self._show_plot.setText(tr("Show live curves"))
+        self._export_comparison.setText(tr("Export attitude error CSV..."))
         self._event_group.setTitle(tr("Fixture events"))
         self._model_label.setText(tr("Motion platform model"))
         self._installation_config.setText(tr("Installation configuration..."))
@@ -3165,6 +3164,10 @@ class FixtureDebugWorkspace(QWidget):
         if self._view_active:
             return
         self._view_active = True
+        if self._plot_data is not None:
+            self._plot_data.resume(time.monotonic_ns())
+        elif self._show_plot.isChecked():
+            self._toggle_plot(True)
         self._refresh_plot()
         self._plot_timer.start()
 
@@ -3218,6 +3221,16 @@ class FixtureDebugWorkspace(QWidget):
         self._update_start_gate()
 
     def _on_motion_snapshot(self, snapshot: MotionPlatformSnapshot) -> None:
+        key = (snapshot.state, snapshot.generation, snapshot.servo_error_codes, snapshot.details)
+        if key == self._snapshot_key:
+            self._pending_snapshot = snapshot
+            return
+        self._snapshot_key = key
+        self._display_snapshot(snapshot)
+        self._update_start_gate()
+
+    def _display_snapshot(self, snapshot: MotionPlatformSnapshot) -> None:
+        self._pending_snapshot = None
         runtime_state = {
             MotionPlatformState.OFFLINE: "configured",
             MotionPlatformState.STARTING: "connecting",
@@ -3258,7 +3271,6 @@ class FixtureDebugWorkspace(QWidget):
                 details=snapshot.details,
             )
         )
-        self._update_start_gate()
 
 
 __all__ = ["FixtureDebugWorkspace", "FixtureProfileDialog"]

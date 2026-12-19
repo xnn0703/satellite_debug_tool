@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import struct
 import zipfile
 from pathlib import Path
 
@@ -13,6 +14,11 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from satellite_debug_tool.core.profile import ProfileStore
 from satellite_debug_tool.core.protocol import (
     CmdType,
+    CodecError,
+    SERVICE_CAPABILITY_WEAK_SCAN,
+    build_frame,
+    build_service_set_weak_scan,
+    decode_service_weak_scan,
     MetaInfo,
     ServiceCapabilities,
     ServiceControlOp,
@@ -958,3 +964,93 @@ def test_mount_inputs_accept_typed_values_and_drive_preview(app) -> None:
     assert view._mount_yaw.keyboardTracking() is True
     assert view._mount_preview._yaw_value == pytest.approx(12.5)
     assert view._mount_preview.updatesEnabled() is True
+
+
+def test_weak_scan_wire_contract() -> None:
+    data = bytes.fromhex("01 04 03 02 01 08 07 06 05 01 01 00 00 50 00 88 13")
+    record = decode_service_weak_scan(data)
+    assert record.enabled and record.default_ms == 80 and record.effective_ms == 5000
+    assert record.request_id == 0x05060708 and record.timestamp == 0x01020304
+    assert build_service_set_weak_scan(record.request_id, True) == build_frame(0x25, bytes.fromhex("01 08 07 06 05 09 01"))
+    for malformed in (data[:-1], data + bytes(1), data[:10] + bytes([2]) + data[11:],
+                      data[:9] + bytes([0]) + data[10:], data[:-2] + bytes.fromhex("89 13")):
+        with pytest.raises(CodecError):
+            decode_service_weak_scan(malformed)
+    with pytest.raises(CodecError):
+        build_service_set_weak_scan(0, False)
+
+
+@pytest.mark.parametrize("model", ["AFD01A", "AFD01B2", "AFD01C", "AFD01D", "UFD45"])
+def test_weak_scan_waits_for_matching_device_readback(app, model: str) -> None:
+    live = _LiveDouble(hardware_type=model.lower(), product_identity=model, service_protocol=11 if model == "UFD45" else 8)
+    store = live.product_store()
+    session = live.session_core()
+    view = CustomerMaintenanceView(live, _DeviceDouble(), _SettingsDouble(), encryption_keys={})
+    view.activate_view()
+    assert view._scan_panel.isHidden()
+    store.feed(ServiceCapabilities(1, 10, SERVICE_CAPABILITY_WEAK_SCAN, 0, 0, 0, 0, 0, 0, 0))
+    store.feed(ServiceFastState(1, 10, 0xFFF, 0, 0, False, 3, 3, False, 0, 0, 0, 0, 0, 10))
+    assert not view._scan_panel.isHidden() and not view._weak_scan.isEnabled()
+    default = 50 if model == "UFD45" else 80
+
+    def report(ts: int, rid: int, result: int, enabled: bool, ms: int, floor: int = 0) -> None:
+        data = struct.pack("<BIIBBHHH", 1, ts, rid, result, enabled, floor, default, ms)
+        session.feed_bytes(build_frame(0x37, data))
+
+    report(100, 0, 0, False, default)
+    assert view._weak_scan.isEnabled() and not view._weak_scan.isChecked()
+    view._weak_scan.click()
+    assert session.device_transaction_active and not view._weak_scan.isChecked()
+    rid = view._scan_controller.pending.request_id
+    assert live.sent[-1] == build_service_set_weak_scan(rid, True)
+    store.feed(ServiceControlResponse(1, rid, 9, 0, 0, 0, 0, 0, 0, 0, False))
+    assert not view._weak_scan.isEnabled()
+    report(99, rid, 1, True, default)
+    report(101, (rid % 0xFFFFFFFF) + 1, 1, False, default)
+    assert session.device_transaction_active and not view._weak_scan.isChecked()
+    report(102, rid, 1, True, 5000)
+    assert not session.device_transaction_active
+    assert view._weak_scan.isChecked() and "5000" in view._scan_detail.text()
+    view._weak_scan.click()
+    off = view._scan_controller.pending.request_id
+    assert live.sent[-1] == build_service_set_weak_scan(off, False)
+    store.feed(ServiceControlResponse(1, off, 9, 0, 0, 0, 0, 0, 0, 0, False))
+    report(103, off, 1, False, default)
+    assert not view._weak_scan.isChecked() and not session.device_transaction_active
+    report(104, off, 1, False, 600, 600)
+    assert not view._weak_scan.isEnabled()
+    store.begin_telemetry_epoch()
+    assert store.weak_scan_record is None and not view._weak_scan.isEnabled()
+    view.close()
+
+
+def test_weak_scan_rejection_timeout_and_upgrade_only(app) -> None:
+    live = _LiveDouble()
+    _seed_mount_service(live)
+    session = live.session_core()
+    store = session.product_store
+    store.feed(ServiceCapabilities(1, 100, SERVICE_CAPABILITY_WEAK_SCAN, 0, 0, 0, 0, 0, 0, 0))
+    store.feed(decode_service_weak_scan(struct.pack("<BIIBBHHH", 1, 100, 0, 0, 0, 0, 80, 80)))
+    upgrade = CustomerMaintenanceView(live, _DeviceDouble(), _SettingsDouble(), encryption_keys={}, firmware_only=True)
+    assert upgrade._scan_controller is None and not hasattr(upgrade, "_weak_scan")
+    view = CustomerMaintenanceView(live, _DeviceDouble(), _SettingsDouble(), encryption_keys={})
+    view.activate_view()
+    controller = view._scan_controller
+    view._weak_scan.click()
+    rid = controller.pending.request_id
+    store.feed(ServiceControlResponse(1, rid, 9, 5, 0, 0, 0, 0, 0, 0, False))
+    assert controller.pending is None and not session.device_transaction_active
+    assert view._weak_scan.isEnabled() and not view._weak_scan.isChecked()
+    view._weak_scan.click()
+    rid = controller.pending.request_id
+    store.feed(ServiceControlResponse(1, rid, 9, 0, 0, 0, 0, 0, 0, 0, False))
+    store.feed(decode_service_weak_scan(struct.pack("<BIIBBHHH", 1, 101, rid, 2, 0, 0, 80, 80)))
+    assert controller.pending is None and not view._weak_scan.isChecked()
+    view._weak_scan.click()
+    controller._on_timeout()
+    assert not session.device_transaction_active and not view._weak_scan.isChecked()
+    live.connected = False
+    live.connection_state_changed.emit(False)
+    assert not view._weak_scan.isEnabled()
+    view.close()
+    upgrade.close()

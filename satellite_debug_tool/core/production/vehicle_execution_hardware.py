@@ -140,6 +140,7 @@ class VehicleExecutionHardware(QObject):
         self.output_dir = Path(output_dir)
         self._worker_factory = worker_factory
         self._clock_ns = clock_ns
+        self._raw_enabled = runtime.reference_lease.record_raw
         self._reference_lease = None
         self._worker = None
         self._recorder: Ms6222SessionRecorder | None = None
@@ -178,7 +179,7 @@ class VehicleExecutionHardware(QObject):
         try:
             recorder = Ms6222SessionRecorder(
                 port=profile.serial_port, notes=json.dumps(self.calibration.to_payload()),
-                root=self.output_dir / "fixtures" / "vehicle_reference",
+                root=self.output_dir / "fixtures" / "vehicle_reference", raw_enabled=self._raw_enabled,
             )
             recorder.start()
             self._recorder = recorder
@@ -191,8 +192,9 @@ class VehicleExecutionHardware(QObject):
             })
             worker = self._worker_factory(profile.serial_port, baudrate=profile.baud_rate, parent=self)
             self._worker = worker
-            worker.frame_received.connect(self._reference_frame)
-            worker.invalid_frame_received.connect(self._reference_frame)
+            if recorder.binary.raw_enabled:
+                worker.set_raw_sink(recorder.record_raw)
+            worker.frames_received.connect(self._reference_frames)
             worker.connection_changed.connect(self._connection_changed)
             worker.error_occurred.connect(self._reference_error)
             self.runtime.set_state("reference", FixtureRuntimeState.CONNECTING, profile.serial_port)
@@ -481,6 +483,13 @@ class VehicleExecutionHardware(QObject):
             self._reference_error(reason)
 
     @Slot(object)
+    def _reference_frames(self, frames: tuple) -> None:
+        source = self.sender()
+        for frame in frames:
+            if source is not self._worker:
+                return
+            self._reference_frame(frame)
+
     def _reference_frame(self, envelope: Ms6222FrameEnvelope) -> None:
         if self._quiesced or not self._reference_connected:
             return
@@ -490,14 +499,15 @@ class VehicleExecutionHardware(QObject):
             self._reference_error(str(exc))
 
     def _apply_reference_frame(self, envelope: Ms6222FrameEnvelope) -> None:
-        self._recorder.record_frame(envelope)
         record = envelope.record
         if envelope.valid:
             self._record_motion(envelope)
         if not isinstance(record, Ms6222InsRecord):
+            self._recorder.record_frame(envelope)
             return
         now_ns = envelope.host_monotonic_ns
         if self._reference is not None and now_ns < self._reference.host_monotonic_ns:
+            self._recorder.record_frame(envelope, eligible=False)
             return
         raw_angles = (record.roll_deg, record.pitch_deg, record.yaw_deg)
         uncertainties = (record.roll_std_deg, record.pitch_std_deg, record.yaw_std_deg)
@@ -507,6 +517,7 @@ class VehicleExecutionHardware(QObject):
             and all(math.isfinite(value) and 0 <= value <= self.reference_profile.max_attitude_std_deg
                     for value in uncertainties)
         )
+        self._recorder.record_frame(envelope, eligible=valid)
         roll, pitch, yaw = self.calibration.apply(raw_angles) if valid else (None, None, None)
         self._reference_reason = "" if valid else "Waiting for valid MS-6222 reference"
         self._reference = FixtureAttitudeSample(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -471,6 +472,7 @@ def iter_attitude_comparisons(
     *,
     calibration: Optional[FixtureCalibration] = None,
     max_target_gap_s: float = 0.5,
+    boundaries_ns: Sequence[int] = (),
 ) -> Iterable[AttitudeComparison]:
     """Compare ordered streams with constant memory."""
     target_iterator = (sample for sample in targets if sample.valid)
@@ -491,6 +493,9 @@ def iter_attitude_comparisons(
             except StopIteration:
                 return
         if measurement.monotonic_ns < left_target.monotonic_ns:
+            continue
+        if boundaries_ns and bisect_right(boundaries_ns, left_target.monotonic_ns) != bisect_right(
+                boundaries_ns, right_target.monotonic_ns):
             continue
         gap_ns = right_target.monotonic_ns - left_target.monotonic_ns
         if gap_ns <= 0 or gap_ns > max_gap_ns:

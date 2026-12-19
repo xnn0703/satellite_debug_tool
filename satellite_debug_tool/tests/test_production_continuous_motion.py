@@ -9,7 +9,7 @@ from PySide6.QtCore import QObject, Signal
 import pytest
 
 from satellite_debug_tool.core.motion_platform import MotionPlatformError, MotionTrajectoryRunner, SineAxis, SineTrajectory
-from satellite_debug_tool.core.production import FixtureControlWorker
+from satellite_debug_tool.core.production import FixtureControlWorker, ProductionRecipe
 from satellite_debug_tool.core.production.execution_hardware import ProductionExecutionHardware
 from satellite_debug_tool.tests.motion_fakes import ConfirmedMotionController
 from satellite_debug_tool.tests.test_fixture_control import _profile, _wait_until
@@ -73,7 +73,7 @@ def test_automatic_motion_runs_through_delayed_observation_then_controlled_cente
 
         def __init__(self):
             super().__init__()
-            self.recipe = SimpleNamespace(payload=valid_recipe(duration_s=1))
+            self.recipe = ProductionRecipe.from_mapping(valid_recipe(duration_s=1))
             self.run = SimpleNamespace(progress=SimpleNamespace(remaining_s=0))
             self.completed = []
             self.failures = []
@@ -91,7 +91,8 @@ def test_automatic_motion_runs_through_delayed_observation_then_controlled_cente
         output_changed = Signal(bool, object, object, str)
 
     execution = Execution()
-    hardware = ProductionExecutionHardware(execution, SimpleNamespace(),
+    from satellite_debug_tool.core.production.fixture_runtime import FixtureRuntime
+    hardware = ProductionExecutionHardware(execution, FixtureRuntime(),
         SimpleNamespace(motion_profile=_profile()), Power(), tmp_path)
     hardware._test_id = test_id
     hardware._operation = "trajectory"

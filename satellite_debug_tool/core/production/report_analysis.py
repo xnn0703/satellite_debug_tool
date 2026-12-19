@@ -23,6 +23,7 @@ from satellite_debug_tool.core.profile import (
 )
 from satellite_debug_tool.core.protocol import DataReport, InsTraceRecord, ServiceFastState, ServiceSlowState
 from satellite_debug_tool.io.data_importer import DataImporter, SdbFormatError
+from .fixture_session import session_comparisons
 
 
 _ROLES = (CHANNEL_ROLE_SNR, CHANNEL_ROLE_ROLL, CHANNEL_ROLE_PITCH, CHANNEL_ROLE_YAW)
@@ -193,7 +194,11 @@ def build_report_analysis(
     active_sources = {value for value in role_sources.values() if value != "unavailable"}
     source_kind = active_sources.pop() if len(active_sources) == 1 else ("mixed" if active_sources else "unavailable")
     offset_ns = _wall_monotonic_offset(events)
-    fixture = _load_fixture_comparison(batch_output_dir, offset_ns)
+    try:
+        fixture = _load_fixture_comparison(batch_output_dir, offset_ns)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError) as exc:
+        errors.append(f"平台姿态比较失败，{exc}")
+        fixture = []
     if fixture:
         selected = {**selected, "attitude_error": fixture}
 
@@ -591,10 +596,25 @@ def _load_fixture_comparison(root: Path, offset_ns: int | None) -> list[tuple[in
     if offset_ns is None:
         return []
     candidates = sorted(root.rglob("attitude_comparison.csv"))
-    if not candidates:
-        return []
     result: list[tuple[int, float]] = []
+    stride = 1
+    seen = 0
+
+    def append(stamp: int, error: float) -> None:
+        nonlocal stride, seen
+        if seen % stride == 0:
+            result.append((stamp + offset_ns, error))
+            if len(result) > 120_000:
+                result[:] = result[::2]
+                stride *= 2
+        seen += 1
+
+    for config in sorted((root / "fixtures").rglob("comparison.json")):
+        for sample in session_comparisons(config.parent):
+            append(sample.monotonic_ns, sample.error_angle_deg)
     for path in candidates:
+        if (path.parent / "comparison.json").exists():
+            continue
         try:
             with path.open("r", encoding="utf-8", newline="") as stream:
                 for row in csv.DictReader(stream):
@@ -603,7 +623,7 @@ def _load_fixture_comparison(root: Path, offset_ns: int | None) -> list[tuple[in
                     monotonic_ns = int(row["monotonic_ns"])
                     error = float(row["error_angle_deg"])
                     if math.isfinite(error):
-                        result.append((monotonic_ns + offset_ns, error))
+                        append(monotonic_ns, error)
         except (OSError, KeyError, TypeError, ValueError):
             continue
     return sorted(result)

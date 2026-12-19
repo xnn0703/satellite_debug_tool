@@ -29,6 +29,7 @@ from .models import (
     MotionPlatformSnapshot,
     MotionPlatformState,
     PlatformPose,
+    TrajectoryPointTiming,
 )
 
 
@@ -68,6 +69,8 @@ class DirectMotionPlatformController:
         self._last_feedback: Optional[ControllerFeedback] = None
         self._feedback_history: deque[tuple[int, tuple[int, ...]]] = deque(maxlen=8192)
         self._action_generation = 0
+        self._cancel_timeline: Optional[Callable[[], None]] = None
+        self._trajectory_failure = ""
         self._snapshot_callbacks: list[SnapshotCallback] = []
         self._command_callbacks: list[CommandCallback] = []
 
@@ -106,9 +109,11 @@ class DirectMotionPlatformController:
         with self._condition:
             if self._socket is not None:
                 return self.snapshot
+            if self._receiver is not None:
+                raise MotionPlatformError("motion feedback receiver is closing")
             transport = self._socket_factory()
-            transport.settimeout(0.05)
             try:
+                transport.settimeout(0.05)
                 transport.bind((self._config.local_ipv4, self._config.feedback_port))
             except OSError as exc:
                 transport.close()
@@ -120,16 +125,26 @@ class DirectMotionPlatformController:
                     f"cannot bind motion feedback endpoint "
                     f"{self._config.local_ipv4}:{self._config.feedback_port}: {exc}"
                 ) from exc
-            self._socket = transport
-            self._closing.clear()
-            self._feedback_history.clear()
-            self._set_state_locked(MotionPlatformState.STARTING, "waiting for controller feedback")
-            self._receiver = threading.Thread(
-                target=self._receive_loop,
-                name="motion-platform-feedback",
-                daemon=True,
-            )
-            self._receiver.start()
+            try:
+                self._socket = transport
+                self._closing.clear()
+                self._feedback_history.clear()
+                self._set_state_locked(MotionPlatformState.STARTING, "waiting for controller feedback")
+                self._receiver = threading.Thread(
+                    target=self._receive_loop,
+                    name="motion-platform-feedback",
+                    daemon=True,
+                )
+                self._receiver.start()
+            except Exception as exc:
+                # 接收线程尚未启动，保留原始错误，直接归还已绑定的端点。
+                self._closing.set()
+                self._socket = None
+                self._receiver = None
+                self._snapshot = replace(self._snapshot, state=MotionPlatformState.OFFLINE, details=str(exc))
+                self._condition.notify_all()
+                transport.close()
+                raise
             deadline_ns = self._clock_ns() + int(wait_ready_ms) * 1_000_000
             while self._snapshot.state == MotionPlatformState.STARTING:
                 remaining = (deadline_ns - self._clock_ns()) / 1_000_000_000.0
@@ -148,18 +163,24 @@ class DirectMotionPlatformController:
         return self.snapshot
 
     def close(self) -> None:
-        self._closing.set()
         with self._condition:
             transport = self._socket
+            if transport is None:
+                return
+            self._closing.set()
+            self._interrupt_trajectory_locked("control session closed")
             self._socket = None
-            self._set_state_locked(MotionPlatformState.OFFLINE, "control session closed")
-            self._condition.notify_all()
-        if transport is not None:
+            receiver = self._receiver
+        # 记录器可能正是触发关闭的故障源。先释放端点并回收接收线程，再记录离线。
+        try:
             transport.close()
-        receiver = self._receiver
-        if receiver is not None and receiver is not threading.current_thread():
-            receiver.join(timeout=1.0)
-        self._receiver = None
+        finally:
+            if receiver is not None and receiver is not threading.current_thread():
+                receiver.join(timeout=1.0)
+            with self._condition:
+                self._receiver = None
+                self._condition.notify_all()
+                self._set_state_locked(MotionPlatformState.OFFLINE, "control session closed")
 
     def move_to(
         self,
@@ -275,13 +296,27 @@ class DirectMotionPlatformController:
                     raise MotionPlatformError("home feedback timeout")
                 self._condition.wait(min((deadline_ns - now) / 1_000_000_000.0, 0.05))
 
-    def mark_trajectory_active(self) -> None:
+    def _interrupt_trajectory_locked(self, reason: str) -> None:
+        if self._cancel_timeline is not None and not self._trajectory_failure:
+            self._trajectory_failure = reason
+            self._cancel_timeline()
+
+    @property
+    def trajectory_failure(self) -> str:
+        with self._condition:
+            return self._trajectory_failure
+
+    def mark_trajectory_active(self, cancel: Optional[Callable[[], None]] = None) -> int:
         with self._condition:
             self._require_ready_locked()
             self._set_state_locked(MotionPlatformState.TRAJECTORY, "trajectory started")
+            self._trajectory_failure = ""
+            self._cancel_timeline = cancel
+            return self._snapshot.generation
 
     def mark_trajectory_stopped(self) -> None:
         with self._condition:
+            self._cancel_timeline = None
             if self._snapshot.state == MotionPlatformState.TRAJECTORY:
                 state = MotionPlatformState.READY if self._feedback_is_fresh_locked() else MotionPlatformState.OFFLINE
                 self._set_state_locked(state, "trajectory generation stopped")
@@ -333,13 +368,10 @@ class DirectMotionPlatformController:
         frame: bytes,
         duration_ms: int,
         sent_monotonic_ns: int,
+        generation: int,
+        timing: TrajectoryPointTiming | None,
     ) -> MotionCommandEvent:
-        """接纳独立时间线进程已经完成的发送事实。"""
-
-        with self._condition:
-            if self._snapshot.state != MotionPlatformState.TRAJECTORY:
-                raise MotionPlatformError("trajectory is not active")
-            generation = self._snapshot.generation
+        """先保存实际发送事实，只有本次轨迹仍活动时才推进控制目标。"""
         event = MotionCommandEvent(
             action="trajectory_point",
             raw_command=frame,
@@ -348,11 +380,18 @@ class DirectMotionPlatformController:
             duration_ms=int(duration_ms),
             monotonic_ns=int(sent_monotonic_ns),
             generation=generation,
+            timing=timing,
         )
-        self._publish_sent_event(event)
         with self._condition:
+            eligible = self._snapshot.generation == generation and self._snapshot.state == MotionPlatformState.TRAJECTORY
+            if self._recorder is not None:
+                self._recorder.record("commands", "sent", replace(event, target_eligible=eligible))
+            if not eligible:
+                raise MotionPlatformError(self._trajectory_failure or self._snapshot.details or "trajectory ended")
             self._snapshot = replace(self._snapshot, target_pulses=tuple(target_pulses))
             self._condition.notify_all()
+        for callback in tuple(self._command_callbacks):
+            callback(event)
         return event
 
     def wait_for_target(
@@ -578,6 +617,23 @@ class DirectMotionPlatformController:
             callback(event)
 
     def _receive_loop(self) -> None:
+        try:
+            self._receive_feedback()
+        except Exception as exc:
+            # 包括无效帧和意外来源的记录失败。此处直接发布故障，避免向已失败的记录器递归写入。
+            with self._condition:
+                self._interrupt_trajectory_locked(f"motion feedback processing failed: {exc}")
+                self._snapshot = replace(
+                    self._snapshot,
+                    state=MotionPlatformState.FAULT,
+                    details=f"motion feedback processing failed: {exc}",
+                )
+                self._condition.notify_all()
+                callbacks = tuple(self._snapshot_callbacks)
+            for callback in callbacks:
+                callback(self.snapshot)
+
+    def _receive_feedback(self) -> None:
         while not self._closing.is_set():
             with self._condition:
                 transport = self._socket
@@ -594,35 +650,25 @@ class DirectMotionPlatformController:
                         self._set_state_locked(MotionPlatformState.OFFLINE, f"feedback receive failed: {exc}")
                 return
             if source != (self._config.controller_ipv4, self._config.command_port):
+                self._mark_stale_if_required()
                 if self._recorder is not None:
                     self._recorder.record("events", "unexpected_source", {"source": list(source), "size": len(data)})
                 continue
             try:
                 feedback = parse_feedback_frame(data)
             except MotionPlatformError as exc:
+                self._mark_stale_if_required()
                 if self._recorder is not None:
                     self._recorder.record("events", "invalid_feedback", {"error": str(exc), "frame": data})
                 continue
-            try:
-                self.process_feedback(feedback, raw_frame=data)
-            except Exception as exc:
-                with self._condition:
-                    self._snapshot = replace(
-                        self._snapshot,
-                        state=MotionPlatformState.FAULT,
-                        details=f"motion evidence recording failed: {exc}",
-                    )
-                    self._condition.notify_all()
-                    callbacks = tuple(self._snapshot_callbacks)
-                for callback in callbacks:
-                    callback(self.snapshot)
-                return
+            self.process_feedback(feedback, raw_frame=data)
 
     def process_feedback(self, feedback: ControllerFeedback, *, raw_frame: bytes = b"") -> None:
         """接收已解析反馈；供 UDP 接收线程和确定性协议测试共同使用。"""
         now = self._clock_ns()
         callbacks: tuple[SnapshotCallback, ...]
         with self._condition:
+            previous_ns = self._snapshot.feedback_monotonic_ns
             previous = self._last_feedback
             restarted = previous is not None and (
                 feedback.sequence_id < previous.sequence_id
@@ -654,6 +700,9 @@ class DirectMotionPlatformController:
                 else:
                     state = MotionPlatformState.STARTING
                     details = f"controller system state {feedback.system_state}"
+            if state in {MotionPlatformState.RECOVERY_REQUIRED, MotionPlatformState.FAULT}:
+                self._interrupt_trajectory_locked(details)
+            transition = state != self._snapshot.state or generation != self._snapshot.generation
             self._snapshot = MotionPlatformSnapshot(
                 state=state,
                 generation=generation,
@@ -672,7 +721,12 @@ class DirectMotionPlatformController:
             self._condition.notify_all()
             callbacks = tuple(self._snapshot_callbacks)
         if self._recorder is not None:
-            self._recorder.record("feedback", "received", {"raw": raw_frame, "feedback": feedback, "generation": generation})
+            self._recorder.record("feedback", "received", {
+                "raw": raw_frame, "feedback": feedback, "generation": generation,
+                "received_ns": now, "interval_ns": now - previous_ns if previous_ns else None,
+            })
+            if transition:
+                self._record_state(state, details, generation)
         for callback in callbacks:
             callback(self.snapshot)
 
@@ -692,9 +746,16 @@ class DirectMotionPlatformController:
             else:
                 state = MotionPlatformState.OFFLINE
                 details = "controller feedback is stale"
+            if self._snapshot.state in {
+                MotionPlatformState.OFFLINE, MotionPlatformState.RECOVERY_REQUIRED, MotionPlatformState.FAULT,
+            }:
+                return
+            self._interrupt_trajectory_locked(details)
+            generation = self._snapshot.generation
             self._snapshot = replace(self._snapshot, state=state, feedback_age_ms=age_ms, details=details)
             self._condition.notify_all()
             callbacks = tuple(self._snapshot_callbacks)
+        self._record_state(state, details, generation)
         for callback in callbacks:
             callback(self.snapshot)
 
@@ -709,9 +770,15 @@ class DirectMotionPlatformController:
         return bool(timestamp) and self._clock_ns() - timestamp <= self._config.feedback_fresh_ms * 1_000_000
 
     def _set_state_locked(self, state: MotionPlatformState, details: str) -> None:
+        if state in {MotionPlatformState.OFFLINE, MotionPlatformState.FAULT, MotionPlatformState.RECOVERY_REQUIRED}:
+            self._interrupt_trajectory_locked(details)
         self._snapshot = replace(self._snapshot, state=state, details=details)
+        self._record_state(state, details, self._snapshot.generation)
+        self._condition.notify_all()
+
+    def _record_state(self, state: MotionPlatformState, details: str, generation: int) -> None:
         if self._recorder is not None:
-            self._recorder.record("events", "state", {"state": state.value, "details": details, "generation": self._snapshot.generation})
+            self._recorder.record("events", "state", {"state": state.value, "details": details, "generation": generation})
 
 
 __all__ = ["DatagramTransport", "DirectMotionPlatformController"]

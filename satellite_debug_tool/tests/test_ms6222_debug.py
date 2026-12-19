@@ -81,7 +81,7 @@ def test_ms6222_session_records_all_frame_types_and_hashes(tmp_path: Path) -> No
     assert summary["counts"] == {
         "events": 1,
         "invalid": 1,
-        "raw": 4,
+        "frames": 4,
         "statistics": 0,
         "valid": 3,
     }
@@ -89,8 +89,7 @@ def test_ms6222_session_records_all_frame_types_and_hashes(tmp_path: Path) -> No
     assert set(manifest["files"]) == {
         "configuration.json",
         "events.jsonl",
-        "parsed_frames.csv",
-        "raw_frames.jsonl",
+        "ms6222.bin",
         "statistics.jsonl",
         "summary.json",
     }

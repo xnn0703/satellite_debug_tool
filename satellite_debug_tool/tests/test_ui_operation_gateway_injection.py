@@ -207,10 +207,11 @@ def test_customer_rf_and_maintenance_request_separate_gateways(
         operation_gateway_factory=factory.new_operation_gateway,
     )
 
-    assert len(factory.created) == 2
-    assert factory.created[0] is not factory.created[1]
+    assert len(factory.created) == 3
+    assert len({id(gateway) for gateway in factory.created}) == 3
     assert rf._controller._operation_gateway is factory.created[0]
     assert maintenance._mount_controller._operation_gateway is factory.created[1]
+    assert maintenance._scan_controller._operation_gateway is factory.created[2]
 
     rf.deleteLater()
     maintenance.deleteLater()

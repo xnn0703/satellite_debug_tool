@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import threading
+import time
 
 import pytest
 
@@ -17,7 +19,9 @@ from satellite_debug_tool.core.production.fixture_session import (
     FixtureSessionError,
     FixtureSessionRecorder,
 )
-from satellite_debug_tool.core.production.fixture_analysis import AttitudeComparison
+from satellite_debug_tool.core.production.fixture_binary import iter_ms, iter_feedback, iter_commands
+from satellite_debug_tool.core.production.fixture_session import export_comparison_csv
+from satellite_debug_tool.tests.test_motion_platform_component import _feedback_frame
 from satellite_debug_tool.core.production.fixture_analysis import (
     FixtureCalibration,
     TimedAttitude,
@@ -66,28 +70,14 @@ def test_complete_session_contains_snapshot_evidence_and_hashes(tmp_path: Path) 
         _profile(), root=tmp_path, session_id="session-complete", operator="operator-a"
     )
     recorder.start()
-    recorder.record_command(_command(), sequence=1)
     recorder.record("commands", "sent", _command())
-    recorder.record("feedback", "received", {"raw": b"\xAA\x55", "generation": 1})
+    recorder.record("feedback", "received", dict(raw=_feedback_frame(), generation=1,
+                                                 received_ns=123, interval_ns=None))
     recorder.record("events", "state", {"state": "ready"})
     recorder.record("actions", "completed", {"maximum_error_pulses": 0})
     envelope = next(event for event in Ms6222StreamParser().feed(_ins_frame()) if event.valid)
     recorder.record_ms_frame(envelope)
     recorder.record_event("note", "fixture moved")
-    comparison = AttitudeComparison(
-        monotonic_ns=456,
-        target_roll_deg=1.0,
-        target_pitch_deg=2.0,
-        target_yaw_deg=3.0,
-        measured_roll_deg=1.1,
-        measured_pitch_deg=2.1,
-        measured_yaw_deg=3.1,
-        error_roll_deg=0.1,
-        error_pitch_deg=0.1,
-        error_yaw_deg=0.1,
-        error_angle_deg=0.173,
-    )
-    recorder.record_comparisons((comparison, comparison))
     result = recorder.complete(
         conclusion=FixtureSessionConclusion.PASS,
         notes="engineering check",
@@ -98,33 +88,27 @@ def test_complete_session_contains_snapshot_evidence_and_hashes(tmp_path: Path) 
     assert manifest["conclusion"] == "PASS"
     assert manifest["result_class"] == "ENGINEERING_ONLY"
     assert "summary.json" in manifest["file_sha256"]
-    assert (result.session_dir / "ms6222_parsed.csv").read_text(encoding="utf-8").count("\n") == 2
-    assert (result.session_dir / "platform_commands.jsonl").is_file()
-    assert (result.session_dir / "platform_controller_commands.jsonl").is_file()
-    assert (result.session_dir / "platform_feedback.jsonl").is_file()
+    assert len(list(iter_ms(result.session_dir))) == 1
+    assert (result.session_dir / "platform_commands.bin").is_file()
+    assert (result.session_dir / "platform_feedback.bin").is_file()
     assert (result.session_dir / "platform_state_events.jsonl").is_file()
     assert (result.session_dir / "platform_actions.jsonl").is_file()
     assert (result.session_dir / "motion_config.json").is_file()
-    feedback = json.loads(
-        (result.session_dir / "platform_feedback.jsonl").read_text(encoding="utf-8")
-    )
-    assert feedback["host_monotonic_ns"] > 0
+    feedback, = iter_feedback(result.session_dir)
+    assert feedback["raw"] == _feedback_frame()
+    assert feedback["received_ns"] == 123
     assert feedback["host_wall_time_ns"] > 0
     summary = json.loads(
         (result.session_dir / "summary.json").read_text(encoding="utf-8")
     )
-    assert summary["counts"]["comparisons"] == 2
-    assert (
-        result.session_dir / "attitude_comparison.csv"
-    ).read_text(encoding="utf-8").count("\n") == 3
-    command = json.loads(
-        (result.session_dir / "platform_commands.jsonl").read_text(encoding="utf-8")
-    )
-    assert command["planned_completion_monotonic_ns"] is None
-    assert command["raw_command_hex"].startswith("aa55")
+    assert summary["counts"]["commands"] == 1
+    assert not (result.session_dir / "attitude_comparison.csv").exists()
+    command, = iter_commands(result.session_dir)
+    assert command.raw_command == _command().raw_command
+    assert command.target_pose == _command().target_pose
 
 
-def test_abort_keeps_incomplete_manifest_and_raw_frames(tmp_path: Path) -> None:
+def test_abort_keeps_incomplete_manifest_and_compact_frames(tmp_path: Path) -> None:
     recorder = FixtureSessionRecorder(
         _profile(), root=tmp_path, session_id="session-aborted"
     )
@@ -138,7 +122,7 @@ def test_abort_keeps_incomplete_manifest_and_raw_frames(tmp_path: Path) -> None:
     assert manifest["status"] == "incomplete"
     assert manifest["conclusion"] == "INCONCLUSIVE"
     assert summary["metrics"]["abort_reason"] == "serial disconnected"
-    assert (result.session_dir / "ms6222_raw.jsonl").stat().st_size > 0
+    assert (result.session_dir / "ms6222.bin").stat().st_size > 0
 
 
 def _calibration(profile: WorkstationFixtureProfile) -> FixtureCalibration:
@@ -158,6 +142,17 @@ def _calibration(profile: WorkstationFixtureProfile) -> FixtureCalibration:
     )
 
 
+def _submit_target(recorder, target):
+    recorder.record("commands", "sent", replace(_command(), monotonic_ns=target.monotonic_ns,
+                                               target_pose=PlatformPose(*target.values())))
+
+
+def _submit_measurement(recorder, sample):
+    frame = Ms6222StreamParser().feed(_ins_frame())[0]
+    recorder.record_ms_frame(replace(frame, host_monotonic_ns=sample.monotonic_ns, record=replace(
+        frame.record, roll_deg=sample.roll_deg, pitch_deg=sample.pitch_deg, yaw_deg=sample.yaw_deg)))
+
+
 def test_fixture_comparison_generation_persists_all_and_bounds_metric_sample(
     tmp_path: Path,
 ) -> None:
@@ -168,11 +163,11 @@ def test_fixture_comparison_generation_persists_all_and_bounds_metric_sample(
         session_id="session-streaming-comparison",
     )
     recorder.start()
-    recorder.record_target(TimedAttitude(0, 0.0, 0.0, 0.0))
-    recorder.record_target(TimedAttitude(2_000_000_000, 10.0, 0.0, 0.0))
+    _submit_target(recorder, TimedAttitude(0, 0.0, 0.0, 0.0))
+    _submit_target(recorder, TimedAttitude(2_000_000_000, 10.0, 0.0, 0.0))
     for index in range(1000):
         timestamp = (index + 1) * 1_000_000
-        recorder.record_measurement(
+        _submit_measurement(recorder,
             TimedAttitude(timestamp, timestamp / 2_000_000_000 * 10.0, 0.0, 0.0)
         )
 
@@ -188,9 +183,11 @@ def test_fixture_comparison_generation_persists_all_and_bounds_metric_sample(
 
     assert 1 <= len(sample) <= 100
     assert sample[-1].monotonic_ns == 1_000_000_000
-    comparison_lines = (
-        result.session_dir / "attitude_comparison.csv"
-    ).read_text(encoding="utf-8").count("\n")
+    assert not (result.session_dir / "attitude_comparison.csv").exists()
+    csv_path = tmp_path / "errors.csv"
+    assert export_comparison_csv(result.session_dir, csv_path) == 1000
+    comparison_lines = csv_path.read_text().count("\n")
+    assert all(abs(row.error_roll_deg) < 1e-8 for row in sample)
     assert comparison_lines == 1001
 
 
@@ -242,3 +239,81 @@ def test_fixture_hashing_reads_files_in_chunks(tmp_path: Path, monkeypatch) -> N
         notes="chunked hashing",
     )
     assert result.file_hashes["events.jsonl"]
+
+
+def test_high_rate_evidence_batches_writes_and_flushes_tail(tmp_path, monkeypatch) -> None:
+    import io
+
+    writes = []
+    original = Path.open
+
+    class CountWrites(io.FileIO):
+        def write(self, data):
+            writes.append(len(data))
+            return super().write(data)
+
+    def open_file(path, mode="r", *args, **kwargs):
+        if path.name != "ms6222.bin" or mode != "wb":
+            return original(path, mode, *args, **kwargs)
+        size = kwargs.pop("buffering", -1)
+        raw = CountWrites(path, mode)
+        return io.BufferedWriter(raw, size if size > 1 else io.DEFAULT_BUFFER_SIZE)
+
+    monkeypatch.setattr(Path, "open", open_file)
+    recorder = FixtureSessionRecorder(_profile(), root=tmp_path)
+    folder = recorder.start()
+    frame = next(event for event in Ms6222StreamParser().feed(_ins_frame()) if event.valid)
+    raw = folder / "ms6222.bin"
+    try:
+        for index in range(256):
+            recorder.record_ms_frame(replace(frame, host_monotonic_ns=index))
+        recorder.flush()
+        assert [row["host_monotonic_ns"] for row in iter_ms(folder)] == list(range(256))
+        assert not (folder / "ms6222_parsed.csv").exists()
+        assert 0 < len(writes) < 64
+        size = raw.stat().st_size
+        recorder.record_ms_frame(frame)
+        deadline = time.monotonic() + 2
+        while raw.stat().st_size == size and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert raw.stat().st_size > size
+        recorder.record_ms_frame(frame)
+    finally:
+        result = recorder.abort(reason="test shutdown")
+    assert len(list(iter_ms(folder))) == 258
+    assert result.status == "incomplete"
+
+
+def test_buffered_write_failure_keeps_original_error_and_incomplete_result(tmp_path, monkeypatch) -> None:
+    original = Path.open
+    failed = threading.Event()
+
+    def open_file(path, mode="r", *args, **kwargs):
+        stream = original(path, mode, *args, **kwargs)
+        if path.name == "platform_feedback.bin" and mode == "wb":
+            flush = stream.flush
+
+            def flush_feedback() -> None:
+                if failed.is_set():
+                    failed.clear()
+                    raise OSError("feedback stream write failed")
+                flush()
+
+            stream.flush = flush_feedback
+        return stream
+
+    monkeypatch.setattr(Path, "open", open_file)
+    recorder = FixtureSessionRecorder(_profile(), root=tmp_path)
+    session_dir = recorder.start()
+    recorder.record("feedback", "received", dict(raw=_feedback_frame(), received_ns=1, generation=1, interval_ns=None))
+    failed.set()
+    barrier = threading.Event()
+    recorder._queue.put(("flush", barrier, time.monotonic_ns()))
+    assert barrier.wait(2.0)
+    with pytest.raises(FixtureSessionError, match="feedback stream write failed"):
+        recorder.flush()
+    result = recorder.complete(conclusion=FixtureSessionConclusion.PASS, notes="test")
+    summary = json.loads((session_dir / "summary.json").read_text(encoding="utf-8"))
+    assert result.status == "incomplete"
+    assert result.conclusion is FixtureSessionConclusion.INCONCLUSIVE
+    assert summary["writer_error"] == "feedback stream write failed"

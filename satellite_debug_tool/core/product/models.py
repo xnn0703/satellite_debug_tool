@@ -16,6 +16,7 @@ from satellite_debug_tool.core.protocol.frame_v2 import (
     ReceiverSignalMetric,
     ReceiverSignalQuality,
     ServiceReceiverSignal,
+    ServiceDeviceTime,
 )
 
 
@@ -366,6 +367,7 @@ class ProductSnapshot:
     external_ins: ExternalInsDiagnostics = field(default_factory=ExternalInsDiagnostics)
     source: str = "none"
     device_monitoring: DeviceMonitoring = field(default_factory=DeviceMonitoring)
+    device_time: Optional[ProductValue[ServiceDeviceTime]] = None
 
 
 def _map_product_values(value, transform):

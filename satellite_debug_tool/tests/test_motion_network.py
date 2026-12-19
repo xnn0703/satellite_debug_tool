@@ -161,6 +161,7 @@ dev bridge0
 member: en6
 service en0 InterfaceType WiFi
 service en5 InterfaceType Ethernet
+service en5 ServiceID 11111111-2222-3333-4444-555555555555
 service en5 ManualAddress 192.168.15.101
 service en6 InterfaceType Ethernet
 route default 10.0.0.1 UGSc en0
@@ -488,3 +489,93 @@ def test_interactive_startup_checks_after_show(qapplication_session, monkeypatch
         bootstrap.run_application(Edition.OPS, lambda **kwargs: window)
     assert stopped.value.code == 0
     assert events == (["production"] if production else []) + ["show"] + ([] if recovery else ["check"])
+
+
+def _mac_dual_service() -> str:
+    return """dev en0
+ether 02:00:00:00:00:00
+status: active
+dev en5
+ether 02:00:00:00:00:00
+status: active
+inet 192.168.251.49 netmask 0xffffff00
+inet 192.168.15.101 netmask 0xffffff00
+service en0 InterfaceType WiFi
+service en0 ServiceID 00000000-1111-2222-3333-444444444440
+service en5 InterfaceType Ethernet
+service en5 ServiceID 00000000-1111-2222-3333-444444444441
+service en5 ServiceID 00000000-1111-2222-3333-444444444442
+route default 10.0.0.1 UGSc en0
+route 192.168.251 link#4 UCS en5
+route 192.168.15 link#4 UCS en5"""
+
+
+def test_mac_dual_service_reuses_address_with_masked_hardware_ids(network):
+    from satellite_debug_tool.ui.motion_network import NetworkSettings
+
+    network.adapter.snapshot = mac_snapshot(_mac_dual_service())
+    assert decide(network.adapter.snapshot, REQUEST).ready
+    network.settings.set("motion_network.adapter", "02:00:00:00:00:00")
+    dialog = NetworkSettings(network, None)
+    try:
+        result = wait_for_result(network)
+        assert result.ready and result.card.name == "en5"
+        assert dialog.cards.currentData() == result.card.identity
+        assert "02:00:00" not in dialog.cards.currentText()
+        dialog.retry.click()
+        assert wait_for_result(network).ready
+        assert network.preferences().selected == result.card.identity
+        assert network.adapter.calls == ["read", "read"]
+    finally:
+        dialog.close()
+
+
+def test_mac_saved_service_identity_tracks_interface_across_renames():
+    raw = _mac_dual_service().replace("inet 192.168.15.101 netmask 0xffffff00\n", "")
+    before = mac_snapshot(raw)
+    card = before.adapters[1]
+    assert decide(before, Request((), "02:00:00:00:00:00")).state == "select"
+    saved = Request((), card.identity)
+    assert decide(before, saved).state == "add"
+    changed = raw.replace("en5", "en7").replace("02:00:00:00:00:00", "10:20:30:40:50:60")
+    changed = changed.replace("444441", "swap").replace("444442", "444441").replace("swap", "444442")
+    assert decide(mac_snapshot(changed), saved).card.name == "en7"
+    assert decide(mac_snapshot(changed.replace("444441", "444443")), saved).state == "select"
+    missing = "\n".join(line for line in raw.splitlines() if "ServiceID" not in line)
+    assert decide(mac_snapshot(missing), REQUEST).state == "identity"
+    duplicate = raw.replace("service en0 ServiceID 00000000-1111-2222-3333-444444444440",
+                            "service en0 ServiceID 00000000-1111-2222-3333-444444444441\n"
+                            "service en0 ServiceID 00000000-1111-2222-3333-444444444442")
+    assert decide(mac_snapshot(duplicate), saved).state == "identity"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS snapshot shell")
+def test_mac_authorization_guard_uses_same_service_snapshot_with_masked_ether():
+    from satellite_debug_tool.core.production.motion_network_system import _MAC_READ
+
+    def read(hardware: str) -> Snapshot:
+        # 复用实际过滤管道，只替换系统命令的只读输出。
+        command = _MAC_READ.replace("/sbin/ifconfig -a", f"""echo 'en5: flags=1
+    ether {hardware}
+    status: active
+    inet 192.168.251.49 netmask 0xffffff00'""")
+        command = command.replace("/sbin/ifconfig -l", "echo en5")
+        command = command.replace('/usr/sbin/ipconfig getsummary "$nic"', """echo '
+    IPv4 : <array> {
+      ConfigMethod : Manual
+      ServiceID : 00000000-1111-2222-3333-444444444441
+      ServiceID : LINKLOCAL-en5
+    }
+    IPv6 : <array> {
+      ServiceID : 00000000-1111-2222-3333-444444444442
+    }
+    InterfaceType : Ethernet'""")
+        command = command.replace("/usr/sbin/netstat -rn -f inet", "echo '192.168.251 link#4 UCS en5'")
+        command = command.replace("/usr/sbin/scutil --dns", "echo ''")
+        return mac_snapshot(subprocess.check_output(["/bin/sh", "-c", command], text=True).strip())
+
+    visible = read("10:20:30:40:50:60")
+    masked = read("02:00:00:00:00:00")
+    assert masked == visible
+    assert masked.adapters[0].identity == "macos:00000000-1111-2222-3333-444444444441"
+    assert decide(masked, REQUEST).state == "add"

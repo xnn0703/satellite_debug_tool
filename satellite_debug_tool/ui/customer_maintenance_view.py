@@ -9,6 +9,7 @@ from typing import Callable, Mapping, Optional
 from PySide6.QtCore import QSignalBlocker, Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QFileDialog,
+    QCheckBox,
     QFrame,
     QDoubleSpinBox,
     QGridLayout,
@@ -44,6 +45,8 @@ from satellite_debug_tool.core.session import (
     DeviceSessionScope,
     MountConfigurationController,
     MountConfigurationStatus,
+    ProductControlController,
+    ProductControlStatus,
     OtaArtifactToken,
     SessionOperationGateway,
 )
@@ -97,7 +100,14 @@ class CustomerMaintenanceView(QWidget):
         if operation_gateway_factory is not None and operation_gateway is None:
             raise ValueError("operation_gateway_factory must return a gateway")
         self._mount_controller = None
+        self._scan_controller = None
         if not self._firmware_only:
+            scan_gateway = operation_gateway_factory() if operation_gateway_factory is not None else None
+            if operation_gateway_factory is not None and (scan_gateway is None or scan_gateway is operation_gateway):
+                raise ValueError("Mount and search controllers require independent gateways")
+            self._scan_controller = ProductControlController(
+                live_view.session_core(), parent=self, operation_gateway=scan_gateway,
+            )
             self._mount_controller = MountConfigurationController(
                 live_view.session_core(),
                 parent=self,
@@ -130,6 +140,10 @@ class CustomerMaintenanceView(QWidget):
         self._local_status_source = ""
         self._build_ui()
         self._store.updated.connect(self._on_store_updated)
+        if self._scan_controller is not None:
+            self._scan_controller.status_changed.connect(self._on_scan_status)
+            live_view.session_core().operation_availability_changed.connect(self._refresh_scan)
+            live_view.session_core().device_transaction_changed.connect(self._refresh_scan)
         if self._mount_controller is not None:
             self._mount_controller.pending_changed.connect(
                 self._on_mount_pending_changed
@@ -225,6 +239,18 @@ class CustomerMaintenanceView(QWidget):
         root.addWidget(components)
 
         if not self._firmware_only:
+            self._scan_panel = QFrame()
+            self._scan_panel.setObjectName("customerMaintenanceSection")
+            scan_layout = QHBoxLayout(self._scan_panel)
+            scan_layout.setContentsMargins(14, 10, 14, 10)
+            self._weak_scan = QCheckBox(tr("Weak signal search assistance"))
+            self._weak_scan.clicked.connect(self._request_scan)
+            self._scan_detail = QLabel()
+            self._scan_detail.setWordWrap(True)
+            scan_layout.addWidget(self._weak_scan)
+            scan_layout.addWidget(self._scan_detail, 1)
+            root.addWidget(self._scan_panel)
+
             mount = QFrame()
             mount.setObjectName("customerMaintenanceSection")
             mount_layout = QHBoxLayout(mount)
@@ -377,6 +403,7 @@ class CustomerMaintenanceView(QWidget):
         self._identity_labels["boot_fw"].setText(self._text(identity.boot_firmware))
         self._identity_labels["protocol"].setText(self._text(identity.protocol_version))
         self._refresh_components(snapshot)
+        self._refresh_scan()
         self._refresh_mount()
         self._refresh_actions()
 
@@ -384,6 +411,58 @@ class CustomerMaintenanceView(QWidget):
     def _on_store_updated(self) -> None:
         if self._view_active:
             self.refresh()
+
+    @Slot()
+    def _refresh_scan(self) -> None:
+        controller = self._scan_controller
+        if controller is None:
+            return
+        service = self._live.customer_service_state()
+        self._scan_panel.setVisible(service.weak_scan_supported)
+        if not service.weak_scan_supported:
+            return
+        online = self._device_online() and service.customer_service_ready
+        record = self._store.weak_scan_record if online else None
+        pending = controller.pending is not None
+        self._weak_scan.setEnabled(bool(
+            record and not record.floor_ms and not pending and controller.transaction_available
+        ))
+        with QSignalBlocker(self._weak_scan):
+            self._weak_scan.setTristate(record is None)
+            if record is None:
+                self._weak_scan.setCheckState(Qt.CheckState.PartiallyChecked)
+            else:
+                self._weak_scan.setChecked(record.enabled)
+        if pending:
+            detail = tr("Waiting for device confirmation")
+        elif record is None:
+            detail = tr("Search setting unknown")
+        elif record.floor_ms:
+            detail = tr("Fixed scan period active. Run track scan auto first.")
+        elif record.enabled and record.effective_ms > record.default_ms:
+            detail = tr("Slow search · {ms} ms per point · 5 s maximum", ms=record.effective_ms)
+        elif record.enabled:
+            detail = tr("Enabled · Default {ms} ms per point · Resets on restart", ms=record.default_ms)
+        else:
+            detail = tr("Double the interval after each empty sweep, up to 5 s per point.")
+        self._scan_detail.setText(detail)
+
+    @Slot(bool)
+    def _request_scan(self, enabled: bool) -> None:
+        # 点击仅提交意图，勾选状态以同一设备的回读为准。
+        self._refresh_scan()
+        if self._weak_scan.isEnabled() and self._scan_controller is not None:
+            self._scan_controller.request_weak_scan(enabled)
+
+    @Slot(object, object)
+    def _on_scan_status(self, status: ProductControlStatus, _values: dict) -> None:
+        self._refresh_scan()
+        if status in (ProductControlStatus.RESPONSE_TIMEOUT, ProductControlStatus.READBACK_TIMEOUT,
+                      ProductControlStatus.SESSION_CHANGED):
+            self.status_message.emit(tr("Search setting change unconfirmed"), 5000)
+        elif status not in (ProductControlStatus.WAITING_RESPONSE, ProductControlStatus.WAITING_READBACK,
+                            ProductControlStatus.APPLIED):
+            self.status_message.emit(tr("Search setting request failed"), 5000)
 
     def _refresh_mount(self) -> None:
         if self._firmware_only:
@@ -1029,6 +1108,7 @@ class CustomerMaintenanceView(QWidget):
         )
         self._ota_title.setText(tr("Encrypted firmware update"))
         if not self._firmware_only:
+            self._weak_scan.setText(tr("Weak signal search assistance"))
             self._mount_title.setText(tr("Device installation attitude"))
             self._mount_contract.setText(
                 tr("FRD carrier: +X forward / +Y right / +Z down · ZYX · degrees")

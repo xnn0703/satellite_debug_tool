@@ -943,7 +943,7 @@ def test_ufd45_rx_beam_polarization_does_not_follow_replacement_identity(qapplic
     store.feed(ServiceIdentity(1, 2, 0x17, "UFD45", "DUT-B", "0.0.27", "", 11))
     assert store.snapshot().operation.rx_beam_polarization_code.availability is Availability.UNSUPPORTED
     assert store.feed(report)
-    store.invalidate_beam_polarization()
+    store.invalidate_presence_reports()
     assert not store.feed(report)
     assert store.snapshot().operation.rx_beam_polarization_code.availability is Availability.UNSUPPORTED
     store.feed(original)
@@ -979,7 +979,7 @@ def test_ufd45_rx_and_tx_beam_polarization_have_independent_evidence(qapplicatio
     assert operation.rx_beam_polarization_code.availability is Availability.UNSUPPORTED
     assert operation.tx_beam_polarization_code.availability is Availability.UNSUPPORTED
     assert store.feed(tx)
-    store.invalidate_beam_polarization()
+    store.invalidate_presence_reports()
     assert not store.feed(tx)
     operation = store.snapshot().operation
     assert operation.rx_beam_polarization_code.availability is Availability.UNSUPPORTED
@@ -1001,3 +1001,27 @@ def test_ufd45_rx_beam_polarization_requires_current_product_identity(qapplicati
     assert store.snapshot().operation.rx_beam_polarization_code.availability is Availability.UNSUPPORTED
     with pytest.raises(CodecError):
         protocol.decode_service_rf_actuation(bytes.fromhex("01 e8030000 03 01 00000000 08 00"))
+
+
+def test_pointing_and_tx_pa_wire_vectors() -> None:
+    # 与固件 debug_device_monitor_codec 的固定字节向量逐字节对照。
+    data = bytes.fromhex("016400000033 0a000000 00000000 00002041 14000000 000048c1 00000040 "
+                         "5a000000 2a000000 50000000 00")
+    record = _decode(0x39, data)
+    assert record.rx == protocol.BeamWrite(10, 0, 10)
+    assert record.tx == protocol.BeamWrite(20, -12.5, 2)
+    assert record.pa_enabled and record.pa_info_ms == 90
+    assert (record.pa_request_id, record.pa_done_ms, record.pa_result) == (42, 80, 0)
+    assert protocol.build_service_set_tx_pa(1, True) == bytes.fromhex("aa550d25070001010000000a0194b6ee")
+    assert protocol.build_service_set_tx_pa(42, False) == build_frame(0x25, bytes.fromhex("012a0000000a00"))
+    for request, enabled in [(0, True), (1, 2), (1 << 32, False)]:
+        with pytest.raises(CodecError):
+            protocol.build_service_set_tx_pa(request, enabled)
+    for index, value in [(0, b"\x02"), (5, b"\x37"), (5, b"\x80"), (5, b"\x23"), (5, b"\x31"),
+                         (10, struct.pack("<f", float("nan"))), (26, struct.pack("<f", 361)),
+                         (30, struct.pack("<I", 101)), (34, bytes(4)), (42, b"\x07")]:
+        with pytest.raises(CodecError):
+            protocol.decode_service_beam_pointing(data[:index] + value + data[index+len(value):])
+    for malformed in (data[:-1], data + b"\x00"):
+        with pytest.raises(CodecError):
+            protocol.decode_service_beam_pointing(malformed)

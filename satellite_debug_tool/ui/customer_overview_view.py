@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from functools import partial
 import math
 from typing import Callable, Optional
@@ -46,7 +47,7 @@ from satellite_debug_tool.core.product.models import (
     MonitorTemperatureSource,
 )
 from satellite_debug_tool.core.profile import CHANNEL_ROLE_SNR
-from satellite_debug_tool.core.protocol import ReceiverSignalMetric, ReceiverSignalQuality
+from satellite_debug_tool.core.protocol import DeviceTimeState, ReceiverSignalMetric, ReceiverSignalQuality
 from satellite_debug_tool.i18n import register_translatable, tr, tr_source
 from satellite_debug_tool.ui import icons, styles as S
 from satellite_debug_tool.core.production.fixture_telemetry import FixtureTelemetryBus
@@ -508,7 +509,11 @@ class CustomerOverviewView(QWidget):
         data_title_row.setContentsMargins(0, 0, 0, 0)
         data_title_row.setSpacing(6)
         data_title_row.addWidget(self._data_group_title)
-        data_title_row.addStretch(1)
+        self._time_summary = QLabel()
+        self._time_summary.setObjectName("customerTimeSummary")
+        self._time_summary.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._time_summary.hide()
+        data_title_row.addWidget(self._time_summary, 1)
         self._pll_lock_summary = QLabel(tr("PLL lock: —"))
         self._pll_lock_summary.setObjectName("customerPllLockSummary")
         self._pll_lock_summary.setAlignment(
@@ -874,7 +879,8 @@ class CustomerOverviewView(QWidget):
         for item in self._data_values.values():
             item.setFixedHeight(info[6])
             set_semantic_property(item, "density", density)
-        set_semantic_property(self._pll_lock_summary, "density", density)
+        for item in (self._time_summary, self._pll_lock_summary):
+            set_semantic_property(item, "density", density)
 
         panel = config["panel"]
         self._model_layout.setContentsMargins(*panel[:4])
@@ -999,6 +1005,37 @@ class CustomerOverviewView(QWidget):
         else:
             self._identity_label.setText(tr("No device connected"))
         self._identity_label.setToolTip(self._identity_label.text())
+
+    def _refresh_device_time(self, snapshot: ProductSnapshot) -> None:
+        clock = snapshot.device_time
+        visible = clock is not None and not self._playback_mode
+        self._time_summary.setVisible(visible)
+        if not visible:
+            return
+
+        report = clock.value
+        if report is None:
+            state = (
+                tr("Waiting for report") if clock.availability is Availability.PENDING
+                else _availability_placeholder(clock)
+            )
+            text = tr("Time sync: {state}", state=state)
+            status = "neutral"
+        else:
+            state, status = {
+                DeviceTimeState.WAITING: (tr("Unsynced"), "err"),
+                DeviceTimeState.SYNCHRONIZED: (tr("Synced"), "ok"),
+                DeviceTimeState.HOLDOVER: (tr("Holdover"), "warn"),
+                DeviceTimeState.ERROR: (tr("Time sync error"), "err"),
+            }[report.state]
+            local_time = "---"
+            if report.utc_seconds:
+                zone = timezone(timedelta(minutes=report.offset_minutes))
+                local_time = datetime.fromtimestamp(report.utc_seconds, zone).strftime("%Y-%m-%d %H:%M:%S")
+            text = tr("{state}: {time}", state=state, time=local_time)
+
+        self._time_summary.setText(f"● {text}")
+        set_semantic_properties(self._time_summary, status=status, availability=clock.availability.value)
 
     def _refresh_status(self, snapshot: ProductSnapshot) -> None:
         op = snapshot.operation
@@ -1167,6 +1204,7 @@ class CustomerOverviewView(QWidget):
         }
         for key, (value, decimals) in data_values.items():
             self._set_data_value(key, value, decimals)
+        self._refresh_device_time(snapshot)
         pll_summary, pll_status = pll_lock_summary(
             op.clock_pll_locked,
             op.tx_pll_locked,
@@ -1844,11 +1882,12 @@ class CustomerOverviewView(QWidget):
             f"#customerDataItem[density='dense'] {{ padding: 1px 3px; font-size: 10px; }}"
             f"#customerDataItem[availability='stale'] {{ color: {pal['text_3']}; }}"
             f"#ms6222AttitudeReadout {{ color: {pal['text_2']}; }}"
-            f"#customerPllLockSummary {{ color: {pal['text_2']}; font-size: 11px; font-weight: 600; }}"
-            f"#customerPllLockSummary[density='dense'] {{ font-size: 10px; }}"
-            f"#customerPllLockSummary[status='ok'] {{ color: {pal['ok']}; }}"
-            f"#customerPllLockSummary[status='warn'] {{ color: {pal['warn']}; }}"
-            f"#customerPllLockSummary[availability='stale'] {{ color: {pal['text_3']}; }}"
+            f"#customerTimeSummary, #customerPllLockSummary {{ color: {pal['text_2']}; font-size: 11px; font-weight: 600; }}"
+            f"#customerTimeSummary[density='dense'], #customerPllLockSummary[density='dense'] {{ font-size: 10px; }}"
+            f"#customerTimeSummary[status='ok'], #customerPllLockSummary[status='ok'] {{ color: {pal['ok']}; }}"
+            f"#customerTimeSummary[status='warn'], #customerPllLockSummary[status='warn'] {{ color: {pal['warn']}; }}"
+            f"#customerTimeSummary[status='err'] {{ color: {pal['err']}; }}"
+            f"#customerTimeSummary[availability='stale'], #customerPllLockSummary[availability='stale'] {{ color: {pal['text_3']}; }}"
             f"#customerMetric {{ background: {pal['card_2']}; border: 1px solid {pal['border']}; "
             f"border-radius: 5px; }}"
             f"#customerMetricTitle {{ color: {pal['text_2']}; font-size: 11px; }}"

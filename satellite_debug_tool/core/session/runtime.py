@@ -1596,7 +1596,7 @@ class EndpointSessionRuntime(QObject):
         self.core.gnss_store.clear_fusion_sample()
         self._set_presence(RuntimePresencePhase.STALE)
         self._revoke_identity_authorization()
-        self.core.product_store.invalidate_beam_polarization()
+        self.core.product_store.invalidate_presence_reports()
         self._begin_active_operation_termination("presence became stale")
 
     def set_directory_identity_conflict(self, conflicted: bool) -> None:

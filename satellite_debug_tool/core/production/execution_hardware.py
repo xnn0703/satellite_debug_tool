@@ -1,7 +1,7 @@
 """正式台架动作适配：复用运动组件和电源 worker 的唯一 I/O owner。"""
 from __future__ import annotations
 
-from dataclasses import asdict, replace
+from dataclasses import asdict
 import math
 from enum import Enum
 from pathlib import Path
@@ -52,6 +52,7 @@ class ProductionExecutionHardware(QObject):
         self._closed = False
         self._motion_confirmed = False
         self._baseline_pulses = ()
+        self._raw_enabled = runtime.reference_lease.record_raw
         self._reference_worker = None
         self._reference_stopping_worker = None
         self._reference_handle = None
@@ -85,8 +86,10 @@ class ProductionExecutionHardware(QObject):
                     raise RuntimeError("formal motion requires the batch fixture lease")
                 self.recorder = FixtureSessionRecorder(
                     self.configuration.motion_profile, root=self.output / "fixtures",
+                    raw_enabled=self._raw_enabled,
                 )
                 self.recorder.start()
+                self.recorder.set_calibration(self.configuration.fixture_calibration)
                 self._start_reference()
                 self.control = FixtureControlWorker(
                     self.configuration.motion_profile, recorder=self.recorder, parent=self,
@@ -113,8 +116,10 @@ class ProductionExecutionHardware(QObject):
         profile = self.configuration.reference_profile
         worker = Ms6222SerialWorker(profile.serial_port, baudrate=profile.baud_rate, parent=self)
         self._reference_worker = worker
-        worker.frame_received.connect(self._reference_frame)
-        worker.invalid_frame_received.connect(self._reference_frame)
+        self.recorder.reference_boundary()
+        if self.recorder.binary.raw_enabled:
+            worker.set_raw_sink(self.recorder.record_raw)
+        worker.frames_received.connect(self._reference_frames)
         worker.connection_changed.connect(self._reference_connection)
         worker.error_occurred.connect(self._reference_error)
         worker.finished.connect(self._reference_worker_finished)
@@ -172,6 +177,13 @@ class ProductionExecutionHardware(QObject):
             self.execution.fail(reason)
 
     @Slot(object)
+    def _reference_frames(self, frames: tuple) -> None:
+        source = self.sender()
+        for frame in frames:
+            if source is not self._reference_worker:
+                return
+            self._reference_frame(frame)
+
     def _reference_frame(self, envelope) -> None:
         try:
             self._apply_reference_frame(envelope)
@@ -181,18 +193,16 @@ class ProductionExecutionHardware(QObject):
     def _apply_reference_frame(self, envelope) -> None:
         if self._closed:
             return
-        self.recorder.record_ms_frame(envelope)
-        if self._power_phase in {
+        suspended = self._power_phase in {
             PowerOnRockingPhase.POWERING_OFF, PowerOnRockingPhase.POWER_OFF,
             PowerOnRockingPhase.POWERING_ON,
-        }:
-            return
-        if (self._power_phase is PowerOnRockingPhase.RECOVERING_REFERENCE
-                and envelope.host_monotonic_ns < self._power_restored_at_ns):
-            return
-        if not envelope.valid:
-            return
+        } or (self._power_phase is PowerOnRockingPhase.RECOVERING_REFERENCE
+              and envelope.host_monotonic_ns < self._power_restored_at_ns)
         record = envelope.record
+        if suspended or not envelope.valid or not isinstance(record, Ms6222InsRecord):
+            self.recorder.record_ms_frame(envelope, eligible=False)
+        if suspended or not envelope.valid:
+            return
         if envelope.frame_type is Ms6222FrameType.GNSS and isinstance(record, Ms6222GnssRecord):
             self.runtime.telemetry.publish_reference_position(
                 host_monotonic_ns=envelope.host_monotonic_ns,
@@ -235,7 +245,7 @@ class ProductionExecutionHardware(QObject):
         calibrated = self.configuration.fixture_calibration.apply(raw)
         self._reference_data_valid = self._reference_data_valid and calibrated.valid
         valid = self._reference_data_valid and precision_reason == ""
-        self.recorder.record_measurement(replace(raw, valid=valid))
+        self.recorder.record_ms_frame(envelope, eligible=valid)
         if not self._reference_data_valid and not self._reference_data_reason:
             self._reference_data_reason = "Waiting for valid MS-6222 reference"
         self.runtime.telemetry.publish(FixtureAttitudeSample(
@@ -336,6 +346,7 @@ class ProductionExecutionHardware(QObject):
             self.execution.fail(str(exc))
 
     def _trajectory(self) -> SineTrajectory:
+        self.execution.recipe.require_current_motion_period()
         config = self.execution.recipe.payload["fixtures"]["motion_platform"]["profile"]
         self._ramp_in_s = float(config.get("ramp_in_s", 0))
         axes = {}
@@ -447,7 +458,8 @@ class ProductionExecutionHardware(QObject):
             pose = event.target_pose
             self.runtime.telemetry.publish(FixtureAttitudeSample(
                 source=FixtureAttitudeSource.PLATFORM_TARGET,
-                host_monotonic_ns=event.monotonic_ns, host_wall_time_ns=time.time_ns(),
+                host_monotonic_ns=event.monotonic_ns,
+                host_wall_time_ns=time.time_ns() - (time.monotonic_ns() - event.monotonic_ns),
                 roll_deg=pose.roll_deg, pitch_deg=pose.pitch_deg, yaw_deg=pose.yaw_deg,
                 fixture_profile_id=self.configuration.motion_profile.profile_id,
                 control_session_id=self.recorder.session_id,
@@ -575,5 +587,8 @@ class ProductionExecutionHardware(QObject):
             self.runtime.reference_lease.release(self._reference_handle)
             self._reference_handle = None
         if self.recorder is not None:
-            self.recorder.complete(conclusion=FixtureSessionConclusion.INCONCLUSIVE, notes="Formal fixture evidence; device verdicts are stored in batch attempts")
+            self.recorder.freeze_comparison(0.5)
+            result = self.recorder.complete(conclusion=FixtureSessionConclusion.INCONCLUSIVE, notes="Formal fixture evidence; device verdicts are stored in batch attempts")
+            if result.status != "complete":
+                raise RuntimeError(self.recorder.writer_error or "incomplete fixture evidence")
         self.power.output_changed.disconnect(self._power_changed)

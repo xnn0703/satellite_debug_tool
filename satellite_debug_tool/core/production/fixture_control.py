@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+import multiprocessing
 import queue
 import threading
 import time
@@ -17,6 +18,7 @@ from satellite_debug_tool.core.motion_platform import (
     MotionActionResult,
     MotionCommandEvent,
     MotionPlatformError,
+    MotionPlatformSnapshot,
     MotionPlatformState,
     MotionTrajectoryRunner,
     PlatformPose,
@@ -26,7 +28,7 @@ from satellite_debug_tool.core.motion_platform import (
 )
 from satellite_debug_tool.core.motion_platform.lingjing_protocol import RUNNING_SYSTEM_STATE
 from .fixture_profile import WorkstationFixtureProfile
-from .fixture_session import FixtureSessionRecorder
+from .fixture_session import FixtureSessionError, FixtureSessionRecorder
 
 
 class FixtureControlRequestType(str, Enum):
@@ -86,7 +88,7 @@ class FixtureControlWorker(QThread):
         )
         self._controller = factory(profile)
         self._controller.add_command_callback(self._handle_command)
-        self._controller.add_snapshot_callback(self.snapshot_changed.emit)
+        self._controller.add_snapshot_callback(self._handle_snapshot)
         self._queue: queue.Queue[FixtureControlRequest] = queue.Queue(maxsize=16)
         self._shutdown_event = threading.Event()
         self._current_stop_event = threading.Event()
@@ -96,6 +98,7 @@ class FixtureControlWorker(QThread):
         self._sequence = 0
         self._preflight_confirmed = False
         self._evidence_ready = True
+        self._evidence_lock = threading.Lock()
 
     @property
     def controller(self) -> DirectMotionPlatformController:
@@ -236,10 +239,20 @@ class FixtureControlWorker(QThread):
     def run(self) -> None:
         try:
             self._controller.connect()
+            self._process_requests()
+        except FixtureSessionError as exc:
+            self._fail_evidence(str(exc))
         except Exception as exc:
             self.request_failed.emit("", str(exc))
-            self._controller.close()
-            return
+        finally:
+            try:
+                self._controller.close()
+            except FixtureSessionError as exc:
+                self._fail_evidence(str(exc))
+            except OSError as exc:
+                self.request_failed.emit("", str(exc))
+
+    def _process_requests(self) -> None:
         self.connected.emit()
         self.snapshot_changed.emit(self._controller.snapshot)
         while not self._shutdown_event.is_set():
@@ -249,13 +262,20 @@ class FixtureControlWorker(QThread):
                 continue
             if request.request_type == FixtureControlRequestType.SHUTDOWN:
                 break
-            self._current_stop_event = threading.Event()
-            self._current_soft_center_event = threading.Event()
+            if request.request_type == FixtureControlRequestType.TRAJECTORY:
+                # UI 可以独立通知发送进程，逐点证据排队期间也可停止。
+                context = multiprocessing.get_context("spawn")
+                self._current_stop_event = context.Event()
+                self._current_soft_center_event = context.Event()
+            if self._shutdown_event.is_set():
+                break
             self._active_request_type = request.request_type
             self.busy_changed.emit(True)
             self.request_started.emit(request.request_id, request.request_type.value)
             try:
                 result = self._execute(request)
+            except FixtureSessionError as exc:
+                self._fail_evidence(str(exc))
             except Exception as exc:
                 self.request_failed.emit(request.request_id, str(exc))
                 self._record_control_failure(request, str(exc))
@@ -264,7 +284,6 @@ class FixtureControlWorker(QThread):
             finally:
                 self._active_request_type = None
                 self.busy_changed.emit(False)
-        self._controller.close()
 
     def _execute(self, request: FixtureControlRequest):
         if request.request_type == FixtureControlRequestType.ABSOLUTE_POSE:
@@ -304,14 +323,16 @@ class FixtureControlWorker(QThread):
     def _publish_soft_center_phase(self, phase: SoftCenterPhase) -> None:
         self.soft_center_phase_changed.emit(phase.value)
 
+    def _handle_snapshot(self, snapshot: MotionPlatformSnapshot) -> None:
+        self.snapshot_changed.emit(snapshot)
+        if snapshot.state == MotionPlatformState.FAULT and self._recorder is not None:
+            error = self._recorder.writer_error
+            if error:
+                self._fail_evidence(error)
+
     def _handle_command(self, event: MotionCommandEvent) -> None:
         self._sequence += 1
         self.send_result.emit(event, event.action, self._sequence)
-        if self._recorder is not None:
-            try:
-                self._recorder.record_command(event, sequence=self._sequence)
-            except Exception as exc:
-                self._fail_evidence(str(exc))
 
     def _record_control_failure(self, request: FixtureControlRequest, details: str) -> None:
         if self._recorder is None or not self._evidence_ready:
@@ -326,11 +347,13 @@ class FixtureControlWorker(QThread):
             self._fail_evidence(str(exc))
 
     def _fail_evidence(self, details: str) -> None:
-        if not self._evidence_ready:
-            return
-        self._evidence_ready = False
-        self._current_stop_event.set()
-        self._shutdown_event.set()
+        # 反馈线程与控制线程都可能首先遇到同一记录故障。
+        with self._evidence_lock:
+            if not self._evidence_ready:
+                return
+            self._evidence_ready = False
+            self._shutdown_event.set()
+            self._current_stop_event.set()
         self.evidence_failed.emit(str(details))
 
 

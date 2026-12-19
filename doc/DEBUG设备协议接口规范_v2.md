@@ -61,7 +61,7 @@
 ```
 
 `*` 命令空间分段分配：通用 Debug/GNSS/Tracking/INS 工程流为 `0x01..0x12`，Product Service（AFD01 / AFD01A / AFD01B2 / AFD01C / AFD01D / ESA01 / UFD45）为
-`0x20..0x2F`。AFD01 系列和 UFD45 另有可选周扫时长 `0x35` 与设备监测 `0x36`，UFD45 极化报告为 `0x33..0x34`。
+`0x20..0x2F`。AFD01 系列和 UFD45 另有可选周扫时长 `0x35`、设备监测 `0x36`、弱信号搜星回读 `0x37`、设备时间 `0x38` 和阵面指向 `0x39`，UFD45 极化报告为 `0x33..0x34`。
 XESA01 和 UFD45 Orbit 为 `0x30..0x31`。中间保留值以命令表为准。
 
 CRC16-CCITT（poly=0x1021, init=0xFFFF），计算范围：帧头起至数据末尾（不含 CRC 和帧尾）。
@@ -116,6 +116,9 @@ CRC16-CCITT（poly=0x1021, init=0xFFFF），计算范围：帧头起至数据末
 | 0x34 | `SERVICE_TX_BEAM_POLARIZATION` | D→H | UFD45 发射阵面极化写出证据 | 订阅期间 |
 | 0x35 | `SERVICE_GLOBAL_SWEEP` | D→H | AFD01 系列和 UFD45 的 360° GLOBAL 名义扫描时长 | 接入时 + 1 Hz |
 | 0x36 | `SERVICE_DEVICE_MONITOR` | D→H | 设备温度通道能力与风扇状态 | 接入时 + 1 Hz |
+| 0x37 | `SERVICE_WEAK_SCAN` | D→H | 弱信号辅助搜星开关、请求结果及粗扫周期 | 就绪后 1 Hz |
+| 0x38 | `SERVICE_DEVICE_TIME` | D→H | 软件时钟授时状态、UTC 与生效时区偏移 | 常规订阅 1 Hz |
+| 0x39 | `SERVICE_BEAM_POINTING` | D→H | RX/TX 阵面写出角度和可选 PA_EN | 随快状态 |
 
 **定义帧（0x04/0x05/0x06/0x07/0x0C）**：下位机启动后立刻全量发送，之后每 5 秒重发一次（处理 UDP 丢包 / 上位机后接入）。上位机也可主动 `CONTROL` 请求重发。`PROFILE_SEMANTICS` 是 M13 扩展帧，不参与握手 ready 判定；旧上位机可忽略，旧下位机缺失时上位机按名称 fallback。
 
@@ -538,7 +541,7 @@ signal[N]:
   `LOCK` 与 `USED` 是两个独立维度，未参与解算的锁定信号仍应显示 C/N0。
 - 旧上位机把 0x0F/0x10 当 RawFrame 忽略；新上位机继续兼容 0x0D/0x0E 和旧 SDB。
 
-### 5.16 产品服务扩展 (0x20~0x2F / 0x33~0x36)
+### 5.16 产品服务扩展 (0x20~0x2F / 0x33~0x39)
 
 **用途**：为客户工作台提供稳定的产品语义。该扩展复用 v2 帧包络，但不依赖动态
 `CHANNEL_DEFINE/STATE_DEFINE` 名称；工程 Debug 与产品服务可以同时存在。上位机当前登记
@@ -655,6 +658,8 @@ ESA01/503 当前声明的 RX 范围为 17700~21200 MHz，TX 范围为 27500~3100
 UFD45 的 `valid_mask.bit8=1` 且 `feature_flags.bit3=1` 声明 §5.16.14 的手动 GEO 能力。
 `valid_mask` bit9 声明对星参数可在任一波束执行模式提交，且 op 1 对应实际执行模式。
 bit10/11 声明手动 RX/TX 波束，bit12/13 声明 RX/TX 阵面开关。
+bit14 声明支持操作 9 及 §5.16.19 的辅助搜星回读。bit15 声明支持 §5.16.20 的设备时间报告。
+bit16 声明支持 §5.16.21 的两路指向。bit17 声明独立发射阵面 PA 操作与诊断，配合 bit9、bit16 使用。
 `capture_profile_mask.bit0=customer_live`，
 bit1=`support_full`。
 客户 RF 控制只有在 bit0..5 均有效且 `feature_flags.bit0=1` 时才可启用；bit5 缺失或 bit0 为
@@ -682,6 +687,8 @@ payload       bytes
 | 6 | `APPLY_MANUAL_GEO` | UFD45 手动 GEO 收发配置，详见 §5.16.14 |
 | 7 | `SET_MANUAL_BEAM` | `role u8 + theta f32 + phi f32`，阵面原生离轴角、方位角，单位度 |
 | 8 | `SET_ARRAY_ENABLED` | `role u8 + enabled u8`，0=关闭 / 1=开启 |
+| 9 | `SET_WEAK_SCAN` | `enabled u8`，0 关闭，1 开启。非零 request_id，DATA 共 7 B |
+| 10 | `SET_TX_PA` | 发射阵面 PA，`enabled u8`，0 关闭，1 开启。非零 request_id，DATA 共 7 B |
 
 `SUBSCRIBE` 是上位机的 Product Service 发现与保活请求：连接后立即发送一次，确认后每 1000 ms
 使用新的 `request_id` 幂等重发，断开后停止。未收到保活时是否执行发射 fail-close 属于具体产品和
@@ -1018,6 +1025,75 @@ AFD01 系列与 UFD45 的可选只读扩展。设备向 Product 订阅端在接�
 - 风扇编号 1、2 对应固定物理通道。读数类型为 `1=FG_RPM`、`2=PWM_DUTY`，数值分别为整数 RPM、百分之一百分点（`0..10000`）。状态为 `0=PENDING`, `1=READY`, `2=WARMING`, `3=NO_FEEDBACK`, `4=FAULT`, `5=DEFAULT_OUTPUT`, `6=OUTPUT_ERROR`。FG 使用状态 0–4，READY 必须携带有效值，WARMING 和 FAULT 可携带有效值。PWM 使用状态 0、1、5、6，仅 READY 携带有效值。PWM 数值表示驱动确认的输出开度。DEFAULT_OUTPUT 表示板级默认输出生效。
 - 温度与风扇各自禁止重复通道编号。`valid` 固定为 0 或 1。无效项的采样时刻与数值均为零。有效项使用原始设备采样时刻，按 u32 模运算，距报告时刻须小于半周期。有效 `0 °C`、`0%` 与 uptime 起点 0 是合法值。已经确认且持续生效的 PWM 可用本轮状态观测时刻。
 - AFD01 报告原三个 `0x23` 通道及各型号风扇。UFD45 的 ACU 温度取自 MCU 结温，LNB 与 BUC 温度分别取自各自的 UART 回报，阵列温度声明为协议待支持，并上报两路风扇。应用按来自当前连接和遥测代际的声明构建总览。连续缺报时保留本代际结构并标注过期。重复转发同一样本以原采样时刻判断时效。
+
+#### 5.16.19 `SERVICE_WEAK_SCAN` (0x37)
+
+AFD01A/B2/C/D 和 UFD45 的可选回读。DATA 固定 17 B，按小端 `<BIIBBHHH>` 编解码。
+
+| 偏移 | 字段 | 含义 |
+|---|---|---|
+| 0 | schema u8 | 1 |
+| 1 | timestamp_ms u32 | Tracking 状态快照的设备毫秒时间，允许回绕 |
+| 5 | request_id u32 | 最近由 Tracking 处理的开关请求，初值 0 |
+| 9 | result u8 | 0 尚无请求，1 已应用，2 拒绝。仅描述该请求 |
+| 10 | enabled u8 | 当前开关，0 关、1 开，重启清除 |
+| 11 | floor_ms u16 | Shell 固定周期下限，0 自动。UFD45 固定填 0 |
+| 13 | default_ms u16 | 当前基准粗扫周期，含接收机标定驻留 |
+| 15 | effective_ms u16 | 当前粗扫周期，辅助开启期间上限 5000 ms |
+
+操作 9 的 `0x26` 返回 0 表示已入队，applied_mask 为 0。上位机用同一设备同一遥测代次下、
+ACK 之后更新的 `0x37` 确认请求号、成功结果和开关值。超时显示未确认。固定周期和辅助开关互斥。
+全范围粗扫每轮有有效采样且全部无信号时下一轮周期翻倍，5000 ms 档完成空轮后从默认值重新开始。
+退出全范围粗扫恢复正常时序，开关保留。持续无有效报告时等待新帧。整轮名义时长见 `0x35`。
+
+#### 5.16.20 `SERVICE_DEVICE_TIME` (0x38)
+
+AFD01 系列和 UFD45 通过 `0x24.valid_mask.bit15` 声明此选配能力。常规订阅随慢状态周期发送。
+DATA 为固定 12 字节，小端 `<BIBIh`。
+
+| 偏移 | 字段 | 含义 |
+| --- | --- | --- |
+| 0 | schema u8 | 1 |
+| 1 | timestamp_ms u32 | 报告时的设备单调毫秒，用于排序和回绕判断 |
+| 5 | state u8 | 0 等待授时，1 持续授时，2 保持走时，3 时间异常 |
+| 6 | utc_seconds u32 | 设备软件时钟的 Unix UTC 秒 |
+| 10 | offset_minutes i16 | 该时钟生效的 UTC 偏移分钟数，范围 −720 至 +840 |
+
+状态 1 和 2 要求 UTC 秒大于零，零偏移代表 UTC 时区。状态 0 和 3 的两个时间字段均为零。
+接收方拒绝未知状态、错误长度、未知 schema 和矛盾值。时间有效时按同一帧的偏移换算当地日期时间。
+例：`01 67 45 23 01 01 78 56 34 12 88 FF` 表示持续授时，UTC 秒为 `0x12345678`，偏移 −120 分钟。
+
+设备按实际软件时钟提交成功后的单调时间判断保持走时，AFD01 系列有效期 3000 ms，UFD45 有效期 1500 ms，
+含边界。计时器不可用或最近一次校时提交失败时报告时间异常。设备校时状态与上位机报告新鲜度独立，
+最后一次有效报告到达 3 秒后进入过期状态，重复帧和乱序帧保持原接收时刻。
+
+#### 5.16.21 `SERVICE_BEAM_POINTING` (0x39)
+
+AFD01A/B2/C/D、UFD45 随快状态报告两路指向，保留已有 0x21、0x2F 和极化报告的格式。
+DATA 固定 43 字节，小端 `<BIBIffIffIIIB`。角度为阵面原生度，时刻为设备启动后的毫秒。
+
+| 偏移 | 字段 | 含义 |
+| --- | --- | --- |
+| 0 | schema u8 | 1 |
+| 1 | timestamp_ms u32 | 本帧报告时刻 |
+| 5 | flags u8 | bit0/1 为 RX/TX 角度有效，bit2/3 为 RX/TX 关闭，bit4 为 PA_EN 有效，bit5 为 PA_EN 开启，bit6/7 保留为零 |
+| 6 | RX sent_ms u32, theta f32, phi f32 | 接收阵面写出时刻、离轴角、方位角 |
+| 18 | TX sent_ms u32, theta f32, phi f32 | 发射阵面写出时刻、离轴角、方位角 |
+| 30 | pa_info_ms u32 | TX 阵面 0x9C INFO 样本接收时刻，报告时样本年龄 ≤6500 ms |
+| 34 | pa_request_id u32 | 最近完成的阵面操作为 op 10 时携带请求号 |
+| 38 | pa_done_ms u32 | 对应阵面任务完成时刻 |
+| 42 | pa_result u8 | 同 0x26 的结果码，0 表示 PA 指令已写出 |
+
+同一路有效和关闭互斥，无效的三项数据均为零。有效离轴角范围为 ±90°，方位角为 ±360°，各型号下发范围仍按其控制合同执行。
+两路独立保持最近的有效写出。报告时标严格递增，按 u32 半周期判序。上位机收到报告满 1 秒后灰显读数。
+PA_EN 无效时 bit5 和 pa_info_ms 为零。请求号为零时完成时刻与结果均为零。UFD45 和 AFD01A 仅提供指向。
+
+AFD01B2/C/D 在手动模式支持 op 10。阵列开关沿用 op 8，变频器发射请求沿用 op 3。
+开启 PA 要求 TX 阵面开启、在线、诊断有效、变频器发射关断且整机发射请求已释放，受理和执行分别校验。
+关断只要求独立 PA 能力和手动模式。0x26 受理时 applied_mask 为零。
+上位机等待同一会话、同一代际、ACK 后更新的 0x39。请求号匹配、写出成功后还需 PA_EN 目标值匹配，
+且 `0 < (pa_info_ms - pa_done_ms) mod 2^32 < 2^31`。切回自动后由整机策略接管。
+波束写出和 PA_EN 均为设备侧证据，物理波束方向与发射功率需另行实测。
 
 ### 5.17 Orbit/TLE 扩展 (0x30~0x31)
 
@@ -1502,13 +1578,15 @@ START/SAMPLE 连续 2000 ms 未到达时设备自动退出仿真。仿真期间�
 
 ## INS 工程录制流（0x12）
 
-只由 AFD01 系列 Debug 固件产生，Release 不编入原始记录 producer。复用现有 envelope/CRC，小端编码，
+支持此诊断的 AFD01A/B2/C/D App 在 support_full 或工程数据流开启时发送。Release 支持 kind 4、10、11，
+Debug 另含其余高频输入和执行记录。默认客户总览关闭工程流。复用现有 envelope/CRC，小端编码，
 不占用标量 channel ID，不改变 Product Service。普通 SDB v3 录制保存收到的全部原始 RX chunk，因此无需额外弹窗即可保留该流；
-新解析器通过 `InsTraceRecord` 提供精确 us 时刻与 kind 对应的字段，旧解析器按未知 RawFrame 忽略。
+新解析器通过 `InsTraceRecord` 提供设备时标与对应字段。仅支持 kind 1～9 的解析器会累计解码错误，
+原始 RX 字节仍可在新版重新解码。旧固件的录制不会生成缺失字段。
 
 公共头固定32B：`schema:u8 | kind:u8 | source:u8 | health:u8 | seq:u32 | source_seq:u32 |
 measurement_us:u64 | received_us:u64 | flags:u32`。
-schema 1 支持下表全部 kind；schema 2 仅支持 kind 1 的固定 88B IMU 记录。
+schema 1 支持下表全部 kind。schema 2 支持 kind 1 的 88B IMU 和 kind 2 的 164B GNSS。
 未知 schema/kind、长度不匹配、非法 flags、非法枚举或非零保留字段按对应记录合同拒绝。
 
 - `source/health` 为固件统一 nav_sensor 枚举；filter/update 的source/health为0，不代表传感器健康。
@@ -1519,7 +1597,7 @@ schema 1 支持下表全部 kind；schema 2 仅支持 kind 1 的固定 88B IMU �
 | kind | DATA总长 | 头后固定载荷与单位 |
 |---:|---:|---|
 | 1 IMU | schema1: 68B；schema2: 88B | `sample_type:u8,time_quality:u8,mount_rot:u16,dt:f32,temp:f32,gyro_or_delta[3]:f32,accel_or_delta[3]:f32`；schema2追加下述时间/结果尾字段 |
-| 2 GNSS | 100B | `lat/lon:f64`；依次12个f32：MSL高、椭球高、水平/垂直位置std、N/E/D速度、地速、水平/垂直速度std、COG、COGstd；末尾`fix_class/raw_fix_type/raw_fix_flags/num_svs:u8` |
+| 2 GNSS | schema1: 100B，schema2: 164B | `lat/lon:f64`；依次12个f32：MSL高、椭球高、水平/垂直位置std、N/E/D速度、地速、水平/垂直速度std、COG、COGstd；末尾`fix_class/raw_fix_type/raw_fix_flags/num_svs:u8` |
 | 3 FILTER | 196B | 内部四元数、姿态std、bg与std、ba、静止证据、GNSS平移/激励资格、计数、载体速度辅助诊断、yaw量测累计注入，详见下文 |
 | 4 RF | 80B | `target_generation/authority_epoch/rf_measurement_timestamp_ms:u32`；`type/ownership/reject/reserved:u8`；7个f32：value、variance、innovation、applied、beam_az、beam_el、SNR；最后`internal_shadow_correction_sequence:u32` |
 | 5 UPDATE | 192B | 四组GNSS NIS与更新事实、实际增益、ZARU与数值诊断，详见下文 |
@@ -1527,6 +1605,8 @@ schema 1 支持下表全部 kind；schema 2 仅支持 kind 1 的固定 88B IMU �
 | 7 SNR_INPUT | 56B | Tracking owner 消费的 SNR 输入，详见下文 |
 | 8 BEAM_ACTION | 76B | Tracking 波束动作意图，详见下文 |
 | 9 BEAM_STATUS | 96B | antenna 波束发送状态，详见下文 |
+| 10 YAW_FEEDBACK | 96B | Tracking 消费航向回执、结算及重基 |
+| 11 MODEM_SNR | 48B | Modem 有效报告的原始位型、指示字节和业务值 |
 
 IMU为设备body FRD，`sample_type=0`时向量单位rad/s和m/s²，`sample_type=1`时为采样窗增量rad和m/s，dt为对应窗秒数；
 mount_rot只说明上游已经应用的旋转，不得重复应用。温度单位℃，flags.bit0为温度有效。
@@ -1591,18 +1671,48 @@ RF 直接观测补充流使用相同 header 和小端编码，kind 6–9 的 `so
   0=RX、1=TX、2=ALL。角度是阵面原生命令角，当前没有 ARRAY_APPLIED 或实测角证据。
   SEND_FAILED时done字段仍可能是非零的调用返回tick，不能由done非零判断完整发送。
 
+**Release 与 Debug 的逐笔记录**
+
+kind 10、11 均为 schema 1，source 和 health 为 0。measurement_us 使用 32 位毫秒乘 1000，
+received_us 为设备启动后 64 位微秒。时标比对需考虑 32 位毫秒回绕。丢弃数为同一工程队列累计值，不能归属于单一类型。
+
+- **YAW_FEEDBACK (10)** 的 seq 为动作号，source_seq 为回执中的修正后序号。两个时间依次为 locate 结果时刻和 Tracking 结算调用返回后记录时刻。
+  flags bit0～5 依次为 INS 接受、Tracking 结算成功、进入主回执重基、几何与旧 Trim 有效、重基后 Trim 有效、命中影子事务。
+  已结算的拒绝可出现 bit1=1 且 bit0=0。bit5 置位时不会重基活动姿态。
+  偏移 32 为 tracking_epoch:u32、applied_error_deg:f32、actual_gain:f32、trace_dropped_records:u32。
+  偏移 48 起依次为 11 个 f32，单位均为度。bit2 对应修正后的 roll、pitch、yaw，bit3 对应前后阵面名义方位和第二轴角以及旧双轴 Trim，
+  bit4 对应新双轴 Trim。偏移 92 的 pose_sequence:u32 随 bit2 有效。上位机仅在对应标志成立时输出这些字段。
+  kind 4 的 flags bit0、bit1 分别为 INS 接受和观测针对活动姿态。配对条件为同一连续启动段、相同 seq、
+  kind 4 的 received_us 毫秒低 32 位等于 kind 10 的 measurement_us 毫秒，且记录先后顺序和身份唯一。
+  缺对时保留原始记录。kind 4 的 authority_epoch、输入参考修正序号分别独立于 kind 10 的 tracking_epoch、结果修正序号。
+- **MODEM_SNR (11)** 的 seq 为本次启动中有效报告本机计数，允许回绕，关闭录制期间继续推进。
+  source_seq 和 flags 固定为零。两个时间依次为 Modem 解析时刻和业务接收记录时刻。
+  偏移 32 起为 wire_snr_bits:u32、dal_snr_db:f32、trace_dropped_records:u32、modem_model:u8、indicator:u8、reserved:u16=0。
+  型号 1 为 IOT_503，2 为 IOT_TJYD。wire_snr_db 由同一原始位型解释为 binary32。0xff800000 映射到业务零值，
+  正负零保留各自位型。此记录只覆盖通过解析并送达业务回调的有效报告，不能证明物理采样时刻和 Tracking 消费结果。
+
+AFD01C 静态 EL 试验 Release 另含 kind 12，schema 1，88 B。source、health、source_seq 为 0。
+seq 为设备毫秒，允许同拍多条，measurement_us 为该值乘 1000。flags 位 0～2 依次表示四相配置、结算前已预热、结算时冻结。
+32 起为小端 `<II4B11f`。前两项是 Tracking epoch 和累计丢弃数。其后是事件（1 查询、2 开、3 关、4 自动退出、5 轮结算）、
+结果（0 成功、1 静态锁定条件不足、2 信号或保持、3 事务忙）、有效相位掩码和保留零。
+浮点顺序为 +AZ、−AZ、+θ、−θ 的 SNR 中位数（dB），步距（°），死区后两轴梯度（dB/°），更新前 AZ、θ 及更新后 AZ、θ Trim（°）。
+掩码低四位依次对应四相。仅事件 5 有相位和步距，掩码 15 且已预热才解释梯度。缺相或冻结不能作有效学习。
+自动退出仅解释退出后的快照。开关事件以结果及实际配置为准，配置开启期间 HOLD 仍暂停。该记录不确认物理阵面执行。
+
 kind6–9保留当前输入的准入事实，不补造Modem源帧序号、物理采样时刻或controller轮边界。
 GEOMETRY的internal_shadow_rp_valid包含当前RP质量门；false不等于没有RP数值。
 分析窗口须同时核对前后drop、Debug连续开启、SDB完整性和身份/时标；drop不变不是完整性充分条件。
 Tracking的GEOMETRY/SNR_INPUT/ACTION排除仿真输入，STATUS仍记录antenna真实结果，分析排除仿真区间。
 
 采集和发送采用既有单个有界Debug环：16槽，工程流最多占12槽，普通事件保留4槽；满时丢工程记录并计数，不阻塞IMU或滤波。
-原有事件1秒去重不作用于INS_TRACE。worker每10ms最多发送4条；发送失败及被普通事件挤出的工程记录也计入丢失数。
-Debug队列每槽204B，比原72B增加132B，共增加2112B，另有4B累计计数；Release每槽仍72B，仅新增4B累计计数。
+原有事件1秒去重不作用于INS_TRACE。发送失败及被普通事件挤出的工程记录也计入丢失数。
+AFD01 App 的 Release 每槽 104 B，每 10 ms 最多发送 1 条。Debug 每槽 204 B，每 5 ms 最多发送 8 条。
+kind 11 含包络为 57 B，按 25/50 Hz 约增加 1,425/2,850 B/s，另计低频回执及 SDB 分块开销。
+切换录制时按设备时间排除上个区间的排队尾帧，丢失、重启或断链时单独分段。
 以200Hz IMU、10Hz GNSS、20Hz FILTER+UPDATE计，净新增完整帧约24.6KB/s（不含原有遥测与RF观测）；
 100Hz IMU时约16.9KB/s。计数/序号出现缺口的段不能作为完整原始重放验收。
 新增100Hz GEOMETRY、50Hz SNR_INPUT、各约33Hz ACTION/STATUS，约增加22.4KB/s；加上100Hz IMU、
-10Hz GNSS和各20Hz FILTER/UPDATE时约366条/s，接近现有发送预算。该频率是容量估算，实板丢失和
+10Hz GNSS和各20Hz FILTER/UPDATE时约366条/s，另加 Modem 报告和低频航向记录。该频率是容量估算，实板丢失和
 时序仍需核验；200Hz IMU或更密波束可能超限，不将不完整区间作为完整物理模型证据。
 
 ---

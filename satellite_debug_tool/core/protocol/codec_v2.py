@@ -98,6 +98,11 @@ from .frame_v2 import (
     ServiceRxBeamPolarization,
     ServiceTxBeamPolarization,
     ServiceGlobalSweep,
+    ServiceWeakScan,
+    ServiceBeamPointing,
+    BeamWrite,
+    ServiceDeviceTime,
+    DeviceTimeState,
     ServiceMountStatus,
     ServiceNavigationSourceInfo,
     ServiceRfLockStatus,
@@ -459,6 +464,20 @@ def build_service_set_manual_beam(request_id: int, role: int, theta_deg: float, 
     return _build_service_control(
         request_id, ServiceControlOp.SET_MANUAL_BEAM, struct.pack("<Bff", role, theta_deg, phi_deg)
     )
+
+
+def build_service_set_tx_pa(request_id: int, enabled: bool) -> bytes:
+    """独立设置发射阵面 PA。"""
+    if type(request_id) is not int or not 1 <= request_id <= 0xFFFFFFFF or type(enabled) is not bool:
+        raise CodecError("Invalid TX PA request")
+    return _build_service_control(request_id, ServiceControlOp.SET_TX_PA, bytes([int(enabled)]))
+
+
+def build_service_set_weak_scan(request_id: int, enabled: bool) -> bytes:
+    """设置全范围粗扫辅助开关，避免重复报文翻转状态。"""
+    if type(request_id) is not int or not 1 <= request_id <= 0xFFFFFFFF or type(enabled) is not bool:
+        raise CodecError("Invalid weak scan request")
+    return _build_service_control(request_id, ServiceControlOp.SET_WEAK_SCAN, bytes([int(enabled)]))
 
 
 def build_service_set_array_enabled(request_id: int, role: int, enabled: bool) -> bytes:
@@ -864,6 +883,73 @@ def decode_service_rx_beam_polarization(data: bytes) -> ServiceRxBeamPolarizatio
 def decode_service_tx_beam_polarization(data: bytes) -> ServiceTxBeamPolarization:
     """解码 UFD45 发射阵面实际写出的原生极化码。"""
     return ServiceTxBeamPolarization(*_decode_service_beam_polarization(data, "SERVICE_TX_BEAM_POLARIZATION"))
+
+
+def decode_service_beam_pointing(data: bytes) -> ServiceBeamPointing:
+    """0x39 的写出时刻可保持，PA 状态来自有效期内的独立诊断样本。"""
+    if len(data) != 43:
+        raise CodecError("SERVICE_BEAM_POINTING invalid length")
+    schema, timestamp, flags, rs, rt, rp, ts, tt, tp, info, request, done, result = struct.unpack(
+        "<BIBIffIffIIIB", data
+    )
+    _require_service_schema(schema, "SERVICE_BEAM_POINTING")
+    disabled = (flags >> 2) & 3
+    if flags & 0xC0 or flags & disabled or (flags & 0x30) == 0x20:
+        raise CodecError("SERVICE_BEAM_POINTING invalid flags")
+
+    def sample(bit: int, sent: int, theta: float, phi: float) -> Optional[BeamWrite]:
+        if flags & bit:
+            if -90 <= theta <= 90 and -360 <= phi <= 360:
+                return BeamWrite(sent, theta, phi)
+            raise CodecError("SERVICE_BEAM_POINTING invalid angle")
+        if sent or theta or phi:
+            raise CodecError("SERVICE_BEAM_POINTING unexpected sample")
+        return None
+
+    pa = bool(flags & 32) if flags & 16 else None
+    if (pa is None and info) or (pa is not None and (timestamp - info) % 2**32 > 6500):
+        raise CodecError("SERVICE_BEAM_POINTING invalid PA sample")
+    if not request and (done or result):
+        raise CodecError("SERVICE_BEAM_POINTING missing PA request")
+    try:
+        code = ServiceResultCode(result)
+    except ValueError as exc:
+        raise CodecError("SERVICE_BEAM_POINTING invalid PA result") from exc
+    return ServiceBeamPointing(schema, timestamp, sample(1, rs, rt, rp), sample(2, ts, tt, tp),
+                               disabled, pa, info, request, done, code)
+
+
+def decode_service_device_time(data: bytes) -> ServiceDeviceTime:
+    fmt = "<BIBIh"
+    if len(data) != struct.calcsize(fmt):
+        raise CodecError("SERVICE_DEVICE_TIME invalid length")
+    schema, timestamp, state_code, utc, offset = struct.unpack(fmt, data)
+    _require_service_schema(schema, "SERVICE_DEVICE_TIME")
+    try:
+        state = DeviceTimeState(state_code)
+    except ValueError as exc:
+        raise CodecError("SERVICE_DEVICE_TIME unknown state") from exc
+    if state in (DeviceTimeState.SYNCHRONIZED, DeviceTimeState.HOLDOVER):
+        if utc == 0 or not -720 <= offset <= 840:
+            raise CodecError("SERVICE_DEVICE_TIME invalid clock")
+    elif utc or offset:
+        raise CodecError("SERVICE_DEVICE_TIME unexpected clock")
+    return ServiceDeviceTime(schema, timestamp, state, utc, offset)
+
+
+def decode_service_weak_scan(data: bytes) -> ServiceWeakScan:
+    """校验最近一次执行结果及当前独立的周期回读。"""
+    if len(data) != 17:
+        raise CodecError("SERVICE_WEAK_SCAN invalid length")
+    schema, timestamp, request_id, result, enabled, floor, default, effective = struct.unpack("<BIIBBHHH", data)
+    _require_service_schema(schema, "SERVICE_WEAK_SCAN")
+    if (result not in (0, 1, 2) or (request_id == 0) != (result == 0)
+            or enabled not in (0, 1) or default == 0 or effective < default
+            or (floor and not 50 <= floor <= 10000)
+            or (enabled and (floor or effective > 5000))
+            or (not enabled and effective != max(default, floor))):
+        raise CodecError("SERVICE_WEAK_SCAN invalid state")
+    return ServiceWeakScan(schema, timestamp, request_id, result, bool(enabled), floor, default, effective)
 
 
 def decode_service_global_sweep(data: bytes) -> ServiceGlobalSweep:
@@ -1902,6 +1988,8 @@ __all__ = [
     "build_service_apply_manual_geo",
     "build_service_set_manual_beam",
     "build_service_set_array_enabled",
+    "build_service_set_tx_pa",
+    "build_service_set_weak_scan",
     "build_service_set_manual_geo_tx",
     "build_service_set_capture_profile",
     "ORBIT_SCHEMA_VERSION", "ORBIT_UPLOAD_CHUNK_MAX", "ORBIT_FEATURE_SKY_SNAPSHOT",
@@ -1931,6 +2019,9 @@ __all__ = [
     "decode_service_rx_beam_polarization",
     "decode_service_tx_beam_polarization",
     "decode_service_global_sweep",
+    "decode_service_weak_scan",
+    "decode_service_beam_pointing",
+    "decode_service_device_time",
     "decode_service_device_monitor",
     "decode_orbit_report",
 ]
@@ -1942,8 +2033,8 @@ def decode_ins_trace(data: bytes) -> InsTraceRecord:
     if len(data) < header.size:
         raise CodecError("INS_TRACE header truncated")
     schema, kind, source, health, seq, source_seq, timestamp_us, received_us, flags = header.unpack_from(data)
-    lengths = {1: 68, 2: 100, 3: 196, 4: 80, 5: 192, 6: 120, 7: 56, 8: 76, 9: 96}
-    masks = {1: 1, 2: 15, 3: 15, 4: 3, 5: 15, 6: 255, 7: 63, 8: 3, 9: 15}
+    lengths = {1: 68, 2: 100, 3: 196, 4: 80, 5: 192, 6: 120, 7: 56, 8: 76, 9: 96, 10: 96, 11: 48, 12: 88}
+    masks = {1: 1, 2: 15, 3: 15, 4: 3, 5: 15, 6: 255, 7: 63, 8: 3, 9: 15, 10: 63, 11: 0, 12: 7}
     if kind not in lengths or not (schema == 1 or (schema == 2 and kind in (1, 2))):
         raise CodecError("INS_TRACE unsupported schema or kind")
     if schema == 2:
@@ -1952,7 +2043,7 @@ def decode_ins_trace(data: bytes) -> InsTraceRecord:
         expected_length = lengths[kind]
     if len(data) != expected_length or flags & ~masks[kind]:
         raise CodecError("INS_TRACE invalid length or flags")
-    if kind >= 6 and (source != 0 or health != 0 or (kind != 9 and source_seq != 0)):
+    if kind >= 6 and (source != 0 or health != 0 or (kind not in (9, 10) and source_seq != 0)):
         raise CodecError("INS_TRACE invalid RF diagnostic identity")
     values: dict[str, object] = {}
     if kind == 1:
@@ -2074,4 +2165,53 @@ def decode_ins_trace(data: bytes) -> InsTraceRecord:
         values.update(zip(names, (*items[:16], tuple(items[16:]))))
         if values["evidence"] not in (0, 1):
             raise CodecError("INS_TRACE invalid beam evidence")
+    elif kind == 10:
+        accepted, settled, attempted, geometry, applied, shadow = (bool(flags & (1 << i)) for i in range(6))
+        if ((attempted and (shadow or not accepted)) or (geometry and not attempted)
+                or (applied and not (geometry and settled)) or (attempted and settled and not applied)):
+            raise CodecError("INS_TRACE inconsistent yaw feedback flags")
+        epoch, correction, gain, dropped = struct.unpack_from("<IffI", data, 32)
+        values.update(tracking_epoch=epoch, yaw_correction_sequence=source_seq,
+                      applied_error_deg=correction, actual_gain=gain, trace_dropped_records=dropped,
+                      ins_accepted=accepted, tracking_settled=settled, rebase_attempted=attempted,
+                      geometry_valid=geometry, rebase_applied=applied, shadow=shadow)
+        # 未执行阶段的零填充没有角度语义，避免将缺失的 Trim 误读为归零。
+        if attempted:
+            values.update(zip(("roll_deg", "pitch_deg", "yaw_deg"), struct.unpack_from("<3f", data, 48)))
+            values["pose_sequence"] = struct.unpack_from("<I", data, 92)[0]
+        if geometry:
+            names = ("old_az_deg", "old_second_deg", "new_az_deg", "new_second_deg",
+                     "old_trim_az_deg", "old_trim_second_deg")
+            values.update(zip(names, struct.unpack_from("<6f", data, 60)))
+        if applied:
+            values.update(zip(("new_trim_az_deg", "new_trim_second_deg"), struct.unpack_from("<2f", data, 84)))
+    elif kind == 11:
+        bits, snr_db, dropped, model, indicator, reserved = struct.unpack_from("<IfIBBH", data, 32)
+        if reserved or model not in (1, 2):
+            raise CodecError("INS_TRACE invalid Modem SNR metadata")
+        values.update(wire_snr_bits=bits, wire_snr_db=struct.unpack_from("<f", data, 32)[0],
+                      dal_snr_db=snr_db, trace_dropped_records=dropped, modem_model=model, indicator=indicator)
+    elif kind == 12:
+        epoch, dropped, event, result, mask, reserved, *data_f = struct.unpack_from("<II4B11f", data, 32)
+        enabled, armed, frozen = (bool(flags & bit) for bit in (1, 2, 4))
+        if (reserved or mask > 15 or event not in range(1, 6) or result > 3
+                or (result and event != 2) or (event == 2 and enabled != (result == 0))
+                or (event in (3, 4) and enabled) or (event != 5 and (mask or armed or frozen))
+                or (event == 5 and (not enabled or data_f[4] <= 0))
+                or not all(math.isfinite(v) for v in data_f)):
+            raise CodecError("INS_TRACE invalid static EL trial metadata")
+        values.update(tracking_epoch=epoch, trace_dropped_records=dropped, el_event=event, el_result=result,
+                      el_enabled=enabled, new_trim_az_deg=data_f[9], new_trim_second_deg=data_f[10])
+        if event != 4:
+            values.update(old_trim_az_deg=data_f[7], old_trim_second_deg=data_f[8])
+        if event == 5:
+            values.update(phase_mask=mask, step_deg=data_f[4], armed_before=armed, frozen=frozen,
+                          round_valid=mask == 15 and not frozen)
+            for i, name in enumerate(("plus_az_db", "minus_az_db", "plus_second_db", "minus_second_db")):
+                if mask & (1 << i):
+                    if data_f[i] <= 0:
+                        raise CodecError("INS_TRACE invalid static EL phase")
+                    values[name] = data_f[i]
+            if armed and mask == 15:
+                values.update(grad_az_db_per_deg=data_f[5], grad_second_db_per_deg=data_f[6])
     return InsTraceRecord(schema, kind, source, health, seq, source_seq, timestamp_us, received_us, flags, values)

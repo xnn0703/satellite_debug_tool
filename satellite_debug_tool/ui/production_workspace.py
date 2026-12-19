@@ -2664,7 +2664,7 @@ class ProductionWorkspace(QWidget):
         store = ProductionResultStore(output_dir / "batch.sqlite3")
         try:
             batch = store.get_batch(batch_id)
-            recipe = ProductionRecipe.from_mapping(batch["recipe_json"])
+            recipe = ProductionRecipe.for_vehicle_resume(batch)
             configuration_file = output_dir / "production_configuration.json"
             resolved = None
             if configuration_file.is_file():

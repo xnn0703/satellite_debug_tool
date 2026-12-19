@@ -83,6 +83,7 @@ def test_m54_new_recipe_freezes_per_test_time_and_policy_without_rewriting_templ
     assert recipe.duration_for("static_acquisition") == 1800
     assert recipe.duration_for("locked_rocking") == 3600
     motion = payload["fixtures"]["motion_platform"]["profile"]
+    assert motion["sample_period_ms"] == 50
     assert motion["execution_mode"] == "until_observation_complete"
     assert "steady_duration_s" not in motion
     assert payload["duration_policy"]["tracking_criteria"]["acquisition_timeout_s"] == 300

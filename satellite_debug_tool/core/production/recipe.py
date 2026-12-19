@@ -12,6 +12,7 @@ from typing import Any, Mapping, Tuple
 from satellite_debug_tool.core.product import production_recipe_product_policy
 from satellite_debug_tool.core.motion_platform import CONTINUOUS_TRAJECTORY_PERIOD_MS
 from satellite_debug_tool.core.production.tracking_criteria import TrackingCriteriaPolicy
+from .models import BatchStatus
 
 
 _RECIPE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -89,6 +90,27 @@ class ProductionRecipe:
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any]) -> "ProductionRecipe":
+        return cls._load(payload, vehicle_resume=False)
+
+    @classmethod
+    def for_vehicle_resume(cls, batch: Mapping[str, Any]) -> "ProductionRecipe":
+        """仅接续挂起批次的车载段，保留原始台架周期和摘要。"""
+        if batch.get("status") != BatchStatus.SUSPENDED.value:
+            raise RecipeValidationError(("vehicle resume requires a suspended batch",))
+        recipe = cls._load(batch["recipe_json"], vehicle_resume=True)
+        if recipe.sha256 != batch.get("recipe_sha256"):
+            raise RecipeValidationError(("suspended recipe SHA-256 mismatch",))
+        if not any(recipe.payload["tests"].get(test, {}).get("enabled") for test in VEHICLE_TEST_IDS):
+            raise RecipeValidationError(("suspended recipe requires a vehicle phase",))
+        return recipe
+
+    def require_current_motion_period(self) -> None:
+        motion = self.payload["fixtures"].get("motion_platform")
+        if motion is not None:
+            _require_period(motion["profile"]["sample_period_ms"])
+
+    @classmethod
+    def _load(cls, payload: Mapping[str, Any], *, vehicle_resume: bool) -> "ProductionRecipe":
         if not isinstance(payload, Mapping):
             raise RecipeValidationError(("recipe root must be an object",))
         try:
@@ -106,6 +128,11 @@ class ProductionRecipe:
         if errors:
             raise RecipeValidationError(errors)
 
+        motion = normalized["fixtures"].get("motion_platform")
+        if motion is not None:
+            period = motion["profile"]["sample_period_ms"]
+            if not (vehicle_resume and period == 20):
+                _require_period(period)
         product_policy = production_recipe_product_policy(normalized["product"])
         if product_policy is None or product_policy.production_recipe_product is None:
             raise RecipeValidationError(("product must name a registered production product",))
@@ -161,6 +188,14 @@ class ProductionRecipe:
         temporary.write_text(self._canonical_json + "\n", encoding="utf-8")
         temporary.replace(destination)
         return destination
+
+
+def _require_period(period: int) -> None:
+    if period != CONTINUOUS_TRAJECTORY_PERIOD_MS:
+        raise RecipeValidationError((
+            "motion profile sample_period_ms must equal the fixed "
+            f"{CONTINUOUS_TRAJECTORY_PERIOD_MS} ms platform contract. Regenerate the recipe from its template.",
+        ))
 
 
 def _validate_recipe(payload: dict[str, Any]) -> list[str]:
@@ -425,11 +460,8 @@ def _validate_motion_platform(platform: Any, errors: list[str], *, schema: int) 
     if not isinstance(profile.get("profile_id"), str) or not profile["profile_id"].strip():
         errors.append("motion profile profile_id must be a non-empty string")
     sample_period = profile.get("sample_period_ms")
-    if sample_period != CONTINUOUS_TRAJECTORY_PERIOD_MS:
-        errors.append(
-            "motion profile sample_period_ms must equal the fixed "
-            f"{CONTINUOUS_TRAJECTORY_PERIOD_MS} ms platform contract"
-        )
+    if type(sample_period) is not int:
+        errors.append("motion profile sample_period_ms must be an integer")
     if schema == 2:
         if profile.get("execution_mode") != "until_observation_complete":
             errors.append("motion profile execution_mode must be 'until_observation_complete'")

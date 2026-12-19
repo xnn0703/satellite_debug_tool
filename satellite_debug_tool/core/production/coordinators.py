@@ -429,13 +429,14 @@ class FixtureSessionCoordinator(QObject):
         profile: WorkstationFixtureProfile,
         *,
         operator: str,
+        raw_enabled: bool = False,
     ) -> FixtureSessionContext:
         if self.active or self._recorder is not None:
             raise RuntimeError("fixture session is already active")
         recorder = FixtureSessionRecorder(
             profile,
             operator=operator,
-            root=self._session_root,
+            root=self._session_root, raw_enabled=raw_enabled,
         )
         handle = self._lease.acquire(f"fixture-debug:{recorder.session_id}")
         try:

@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import base64
-import csv
 import hashlib
 from io import BytesIO
 import json
@@ -31,6 +30,7 @@ from .archive import (
     stage_artifact_basename,
     stage_identity_component,
 )
+from .fixture_binary import verify_session
 from .models import AttemptStatus, BatchStatus
 from .presentation import tracking_reason_text
 from .recipe import VEHICLE_TEST_IDS
@@ -436,6 +436,16 @@ class ProductionReportService:
             for item in analysis.get("source_files", [])
         )
         quality_reasons = self._vehicle_reference_quality(attempts, events)
+        fixture_root = self.batch_output_dir / "fixtures"
+        sessions = set(path.parent for path in fixture_root.rglob("ms6222.bin"))
+        for path in fixture_root.rglob("manifest.json"):
+            if _read_json_file(path).get("schema_version", 1) != 1:
+                sessions.add(path.parent)
+        for session in sorted(sessions):
+            try:
+                verify_session(session, require_reference=True)
+            except (OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
+                quality_reasons.append(f"MS-6222 证据不完整 {session.name}，{exc}")
         if not sdb_files:
             quality_reasons.append("device SDB is missing")
         if analysis.get("source_errors"):
@@ -596,19 +606,6 @@ class ProductionReportService:
             "fixture/power_identity.json": _pretty_json(power_summary.get("identity", {"status": "unavailable"})),
             "fixture/power_scpi.jsonl": power_records or _json_line({"status": "unavailable"}),
             "fixture/motion_commands.jsonl": _fixture_lines(fixture_actions, "motion"),
-            "fixture/ms6222_raw.jsonl": _first_text(
-                self.batch_output_dir,
-                ("ms6222_raw.jsonl", "raw_frames.jsonl"),
-            ),
-            "fixture/ms6222_parsed.jsonl": _first_text_or_csv_jsonl(
-                self.batch_output_dir,
-                ("ms6222_parsed.jsonl", "parsed_samples.jsonl", "comparisons.jsonl"),
-                ("ms6222_parsed.csv", "parsed_frames.csv", "attitude_comparison.csv"),
-            ),
-            "fixture/attitude_comparison.csv": _first_text(
-                self.batch_output_dir,
-                ("attitude_comparison.csv",),
-            ),
             "fixture/calibration.json": _pretty_json(
                 _first_json(self.batch_output_dir, ("calibration.json", "ms6222_calibration.json"))
             ),
@@ -1527,9 +1524,7 @@ def _add_appendix(document: Document, snapshot: Mapping[str, Any]) -> None:
         "fixture/power_identity.json",
         "fixture/power_scpi.jsonl",
         "fixture/motion_commands.jsonl",
-        "fixture/ms6222_raw.jsonl",
-        "fixture/ms6222_parsed.jsonl",
-        "fixture/attitude_comparison.csv",
+        "fixture_sessions/",
         "fixture/calibration.json",
         "test/recipe.json",
         "test/attempts.json",
@@ -1712,40 +1707,6 @@ def _read_text_file(path: Path) -> str:
         return ""
 
 
-def _first_text(root: Path, names: Sequence[str]) -> str:
-    for name in names:
-        direct = root / name
-        if direct.is_file():
-            return _read_text_file(direct)
-        matches = tuple(root.glob(f"**/{name}"))
-        if matches:
-            return _read_text_file(matches[0])
-    return _json_line({"status": "unavailable"})
-
-
-def _first_text_or_csv_jsonl(
-    root: Path,
-    text_names: Sequence[str],
-    csv_names: Sequence[str],
-) -> str:
-    text = _first_text(root, text_names)
-    if text != _json_line({"status": "unavailable"}):
-        return text
-    for name in csv_names:
-        matches = (root / name, *sorted(root.glob(f"**/{name}")))
-        for path in matches:
-            if not path.is_file():
-                continue
-            try:
-                with path.open("r", encoding="utf-8", newline="") as stream:
-                    rows = list(csv.DictReader(stream))
-            except (OSError, UnicodeError, csv.Error):
-                continue
-            if rows:
-                return "".join(_json_line(row) for row in rows)
-    return text
-
-
 def _first_json(root: Path, names: Sequence[str]) -> dict[str, Any]:
     for name in names:
         direct = root / name
@@ -1812,7 +1773,11 @@ def _zip_entry_hashes(path: Path) -> dict[str, str]:
     result: dict[str, str] = {}
     with zipfile.ZipFile(path, "r") as archive:
         for name in archive.namelist():
-            result[name] = hashlib.sha256(archive.read(name)).hexdigest()
+            digest = hashlib.sha256()
+            with archive.open(name) as stream:
+                while chunk := stream.read(1024 * 1024):
+                    digest.update(chunk)
+            result[name] = digest.hexdigest()
     return result
 
 

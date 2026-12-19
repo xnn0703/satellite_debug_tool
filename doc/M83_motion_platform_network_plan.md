@@ -45,3 +45,7 @@
    - Windows 优先验证 [IP Helper 的 CreateUnicastIpAddressEntry](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-createunicastipaddressentry) 与 UAC，指定 /24 并核验地址可用状态。微软说明 [New-NetIPAddress](https://learn.microsoft.com/en-us/powershell/module/nettcpip/new-netipaddress?view=windowsserver2025-ps) 会关闭已启用的 DHCP。静态与 DHCP 两类环境分开验收，保留 DHCP 的能力经实测验证后才开放该模式的自动写入。
 2. **实现共享检查与入口。** 先补现状复现、选卡、授权和回读测试，再接运维版设置、启动、调试及正式批次。采用事件触发，复用现有进程和夹具生命周期。保持单次在途操作，避免后台轮询及各页面自行执行系统命令。
 3. **回归与现场验证。** 更新中英文翻译、项目说明、现场操作指南和 Windows 快速入门中旧厂家服务的描述。开发开始时建立同名开发记录，按验收编号记录实现、偏差、证据与待验项。分别报告软件回归、两平台真实网卡、双网段实机通信结果。
+
+## macOS 选卡修复（本地验证）
+
+截图中的有线接口同时发布两个 /24 地址，多个接口的硬件地址可显示为同一个占位值。以系统 IPv4 网络服务 UUID 集合识别网卡，保持同一接口多服务、接口改名、服务枚举换序的一致性。授权前后的快照均排除硬件地址。已有占位偏好只能用于只读识别已就绪的地址，缺址须重新确认选卡。地址、路由、活动状态和唯一性检查继续生效。暂不提交或发布。

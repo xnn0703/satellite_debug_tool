@@ -56,7 +56,7 @@ def test_worker_passively_parses_fragmented_serial_stream() -> None:
     frames = []
     connection_states = []
     worker = Ms6222SerialWorker("FAKE-RS422", serial_factory=_FakeSerial)
-    worker.frame_received.connect(frames.append)
+    worker.frames_received.connect(frames.extend)
     worker.connection_changed.connect(
         lambda connected, port: connection_states.append((connected, port))
     )
@@ -74,3 +74,24 @@ def test_worker_passively_parses_fragmented_serial_stream() -> None:
     assert statistics.parser.valid_frames == 1
     assert connection_states[0] == (True, "FAKE-RS422")
     assert connection_states[-1] == (False, "FAKE-RS422")
+
+
+def test_serial_read_batches_keep_invalid_frames_in_order(qapplication_session) -> None:
+    from satellite_debug_tool.core.production import Ms6222SerialWorker
+
+    good = _ins_frame()
+    bad = good[:-1] + bytes([good[-1] ^ 1])
+    device = _FakeSerial()
+    device._chunks = deque([good * 15 + bad + good * 3])
+    worker = Ms6222SerialWorker("TEST", serial_factory=lambda **kwargs: device)
+    batches = []
+    worker.frames_received.connect(batches.append)
+    worker.start()
+    try:
+        assert _wait_until(qapplication_session, lambda: len(batches) == 2)
+        assert [len(group) for group in batches] == [16, 4]
+        assert [frame.valid for group in batches for frame in group] == [True] * 15 + [False] * 2 + [True] * 3
+        assert [batches[0][-1].error, batches[1][0].error] == ["crc_mismatch", "noise"]
+    finally:
+        worker.stop()
+        assert worker.wait(2000)

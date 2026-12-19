@@ -35,11 +35,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional, Union
 
+from .ms_attitude import MsContext, SOURCES, FIXTURE_ATTITUDE_SCHEMA, freeze_sample
 from satellite_debug_tool.io.sdb_schema import (
     SDB_FOOTER,
     SDB_MAGIC,
     SDB_RECORD_CONTROL_TX,
     SDB_RECORD_GAP,
+    SDB_RECORD_MS_SAMPLE,
+    SDB_RECORD_MS_CONTEXT,
     SDB_RECORD_METADATA,
     SDB_RECORD_RX_CHUNK,
     SDB_RECORD_SUMMARY,
@@ -85,7 +88,7 @@ class DataRecorder:
         self._profile = profile_dict
         self._format_version = int(format_version)
         self._metadata = dict(metadata or {})
-        self._queue: "queue.Queue[Optional[tuple[int, int, bytes]]]" = queue.Queue(
+        self._queue: "queue.Queue[Optional[tuple[int, int, bytes | tuple[tuple[str, ...], bytes], int]]]" = queue.Queue(
             maxsize=queue_size
         )
         self._thread: Optional[threading.Thread] = None
@@ -95,6 +98,8 @@ class DataRecorder:
         self._pending_gap = 0
         self._written_frames = 0
         self._written_records = 0
+        self._peak_pending = 0
+        self._max_queue_delay_ns = 0
         self._write_failed = False
         self._finalize_ok = False
         self._reservation: Optional[RecordingReservation] = None
@@ -153,6 +158,8 @@ class DataRecorder:
         self._pending_gap = 0
         self._written_frames = 0
         self._written_records = 0
+        self._peak_pending = 0
+        self._max_queue_delay_ns = 0
         self._write_failed = False
         self._finalize_ok = False
         self._stop_requested = False
@@ -187,7 +194,7 @@ class DataRecorder:
         if self._format_version == SDB_VERSION_V3 and self._pending_gap:
             gap_payload = struct.pack("<I", self._pending_gap)
             try:
-                self._queue.put_nowait((SDB_RECORD_GAP, timestamp_ns, gap_payload))
+                self._queue.put_nowait((SDB_RECORD_GAP, timestamp_ns, gap_payload, time.monotonic_ns()))
                 self._pending_gap = 0
             except queue.Full:
                 self._dropped += 1
@@ -195,7 +202,7 @@ class DataRecorder:
                 return False
         try:
             self._queue.put_nowait(
-                (SDB_RECORD_RX_CHUNK, timestamp_ns, bytes(frame_data))
+                (SDB_RECORD_RX_CHUNK, timestamp_ns, bytes(frame_data), time.monotonic_ns())
             )
             return True
         except queue.Full:
@@ -212,7 +219,7 @@ class DataRecorder:
         timestamp_ns = time.time_ns() if host_timestamp_ns is None else int(host_timestamp_ns)
         try:
             self._queue.put_nowait(
-                (SDB_RECORD_CONTROL_TX, timestamp_ns, bytes(frame_data))
+                (SDB_RECORD_CONTROL_TX, timestamp_ns, bytes(frame_data), time.monotonic_ns())
             )
             return True
         except queue.Full:
@@ -226,11 +233,13 @@ class DataRecorder:
         if not self._is_recording or self._format_version != SDB_VERSION_V3:
             return False
         timestamp_ns = time.time_ns() if host_timestamp_ns is None else int(host_timestamp_ns)
-        payload = json.dumps(
-            metadata, ensure_ascii=False, separators=(",", ":")
-        ).encode("utf-8")
+        if metadata.get("schema") == FIXTURE_ATTITUDE_SCHEMA and metadata.get("source") in SOURCES:
+            kind, payload = SDB_RECORD_MS_SAMPLE, freeze_sample(metadata)
+        else:
+            kind = SDB_RECORD_METADATA
+            payload = json.dumps(metadata, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         try:
-            self._queue.put_nowait((SDB_RECORD_METADATA, timestamp_ns, payload))
+            self._queue.put_nowait((kind, timestamp_ns, payload, time.monotonic_ns()))
             return True
         except queue.Full:
             self._dropped += 1
@@ -352,6 +361,7 @@ class DataRecorder:
 
     def _run(self) -> None:
         """后台写盘循环；哨兵 None 触发退出。"""
+        ms = MsContext()
         try:
             while True:
                 queued = self._queue.get()
@@ -359,10 +369,17 @@ class DataRecorder:
                     break
                 if self._fp is None:
                     break
-                record_type, timestamp_ns, payload = queued
+                record_type, timestamp_ns, payload, queued_ns = queued
+                self._max_queue_delay_ns = max(self._max_queue_delay_ns, time.monotonic_ns() - queued_ns)
+                self._peak_pending = max(self._peak_pending, 1 + self._queue.qsize())
                 if self._format_version == SDB_VERSION_V2:
                     self._fp.write(payload)
                 else:
+                    if record_type == SDB_RECORD_MS_SAMPLE:
+                        context, payload = ms.encode(payload)
+                        if context is not None:
+                            self._write_v3_record(SDB_RECORD_MS_CONTEXT, timestamp_ns, context)
+                            self._written_records += 1
                     self._write_v3_record(record_type, timestamp_ns, payload)
                 self._written_records += 1
                 if record_type == SDB_RECORD_RX_CHUNK:
@@ -390,6 +407,10 @@ class DataRecorder:
                         "records": self._written_records,
                         "dropped_chunks": self._dropped,
                         "pending_gap_chunks": self._pending_gap,
+                        "writer_queue": {
+                            "peak_observed": self._peak_pending,
+                            "max_wait_ms": self._max_queue_delay_ns / 1e6,
+                        },
                         "session_facts": self._summary_facts,
                     },
                     ensure_ascii=False,

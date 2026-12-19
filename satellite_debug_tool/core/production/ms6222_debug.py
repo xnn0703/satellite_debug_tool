@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from enum import Enum
-import csv
 import hashlib
 import json
 from pathlib import Path
@@ -14,6 +14,7 @@ import threading
 from typing import Any, Mapping, Optional
 import uuid
 
+from .fixture_binary import BinaryEvidence
 from .ms6222_protocol import Ms6222FrameEnvelope
 from .ms6222_worker import Ms6222WorkerStatistics
 
@@ -38,6 +39,7 @@ class Ms6222ControlLease:
     """Process-local single owner for the physical MS-6222 serial stream."""
 
     def __init__(self) -> None:
+        self.record_raw = False
         self._lock = threading.Lock()
         self._handle: Optional[Ms6222LeaseHandle] = None
 
@@ -92,6 +94,7 @@ class Ms6222SessionRecorder:
         notes: str = "",
         root: Optional[Path] = None,
         session_id: Optional[str] = None,
+        raw_enabled: bool = False,
         queue_size: int = 8192,
     ) -> None:
         if not str(port).strip():
@@ -102,6 +105,7 @@ class Ms6222SessionRecorder:
         self.session_id = session_id or f"{timestamp}-{uuid.uuid4().hex[:8]}"
         self.root = root or (Path.home() / ".satellite_debug_tool" / "ms6222_sessions")
         self.session_dir = self.root / self.session_id
+        self.binary = BinaryEvidence(self.session_dir, raw_enabled)
         self.port = str(port).strip()
         self.operator = str(operator)
         self.notes = str(notes)
@@ -112,7 +116,11 @@ class Ms6222SessionRecorder:
         self._closed = False
         self._writer_error = ""
         self._started_utc = datetime.now(timezone.utc).isoformat()
-        self._counts = {"raw": 0, "valid": 0, "invalid": 0, "statistics": 0, "events": 0}
+        self._counts = {"frames": 0, "valid": 0, "invalid": 0, "statistics": 0, "events": 0}
+
+    def record_raw(self, segment: str, stamp: int, chunk: bytes) -> None:
+        if self.binary.raw_enabled:
+            self._enqueue("raw", (segment, stamp, chunk))
 
     @property
     def writer_error(self) -> str:
@@ -157,21 +165,9 @@ class Ms6222SessionRecorder:
             raise Ms6222DebugError(self._writer_error)
         return self.session_dir
 
-    def record_frame(self, envelope: Ms6222FrameEnvelope) -> None:
-        payload = {
-            "host_monotonic_ns": envelope.host_monotonic_ns,
-            "host_wall_time_ns": envelope.host_wall_time_ns,
-            "frame_type": envelope.frame_type.value,
-            "protocol_version": envelope.protocol_version,
-            "crc_valid": envelope.crc_valid,
-            "valid": envelope.valid,
-            "gps_time_s": envelope.gps_time_s,
-            "error": envelope.error,
-            "raw_hex": envelope.raw.hex(),
-            "record": asdict(envelope.record) if envelope.record is not None else None,
-        }
-        self._enqueue("frame", payload)
-        self._counts["raw"] += 1
+    def record_frame(self, envelope: Ms6222FrameEnvelope, *, eligible: bool | None = None) -> None:
+        self._enqueue("frame", (envelope, eligible))
+        self._counts["frames"] += 1
         self._counts["valid" if envelope.valid else "invalid"] += 1
 
     def record_statistics(self, statistics: Ms6222WorkerStatistics) -> None:
@@ -238,12 +234,14 @@ class Ms6222SessionRecorder:
             thread.join(10.0)
             if thread.is_alive():
                 raise Ms6222DebugError("MS-6222 session writer did not stop")
+        self._writer_error = self._writer_error or self.binary.completeness_error()
         if self._writer_error:
             status = "incomplete"
             conclusion = Ms6222Conclusion.INCONCLUSIVE
         summary = {
             "schema": "satellite.ms6222-debug-summary",
-            "schema_version": 1,
+            "schema_version": 2,
+            "binary": self.binary.metadata(),
             "session_id": self.session_id,
             "result_class": "ENGINEERING_ONLY",
             "status": status,
@@ -277,36 +275,26 @@ class Ms6222SessionRecorder:
     def _writer_main(self) -> None:
         try:
             with (
-                (self.session_dir / "raw_frames.jsonl").open("a", encoding="utf-8") as raw,
-                (self.session_dir / "parsed_frames.csv").open("a", encoding="utf-8", newline="") as parsed_file,
+                ExitStack() as stack,
                 (self.session_dir / "statistics.jsonl").open("a", encoding="utf-8") as stats,
                 (self.session_dir / "events.jsonl").open("a", encoding="utf-8") as events,
             ):
-                parsed = csv.writer(parsed_file)
-                parsed.writerow(("host_monotonic_ns", "host_wall_time_ns", "frame_type", "protocol_version", "gps_time_s", "record_json"))
+                self.binary.open(stack, motion=False)
+                self.binary.flush()
                 self._ready.set()
                 while True:
                     kind, payload = self._queue.get()
                     if kind == "stop":
                         break
                     if kind == "frame":
-                        raw.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
-                        if payload["valid"]:
-                            parsed.writerow(
-                                (
-                                    payload["host_monotonic_ns"],
-                                    payload["host_wall_time_ns"],
-                                    payload["frame_type"],
-                                    payload["protocol_version"],
-                                    payload["gps_time_s"],
-                                    json.dumps(payload["record"], ensure_ascii=False, sort_keys=True),
-                                )
-                            )
+                        self.binary.frame(*payload)
+                    elif kind == "raw":
+                        self.binary.raw(*payload)
                     elif kind == "statistics":
                         stats.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
                     elif kind == "event":
                         events.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
-                for stream in (raw, parsed_file, stats, events):
+                for stream in (stats, events):
                     stream.flush()
         except Exception as exc:
             self._writer_error = f"MS-6222 evidence writer failed: {exc}"
@@ -332,7 +320,8 @@ class Ms6222SessionRecorder:
     ) -> None:
         payload = {
             "schema": "satellite.ms6222-debug-session",
-            "schema_version": 1,
+            "schema_version": 2,
+            "binary": self.binary.metadata(),
             "session_id": self.session_id,
             "result_class": "ENGINEERING_ONLY",
             "status": status,

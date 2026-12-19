@@ -13,6 +13,9 @@ from satellite_debug_tool.core.protocol import (
     SERVICE_CAPABILITY_MANUAL_TX_BEAM,
     SERVICE_CAPABILITY_RX_ARRAY_SWITCH,
     SERVICE_CAPABILITY_TX_ARRAY_SWITCH,
+    SERVICE_CAPABILITY_WEAK_SCAN,
+    SERVICE_CAPABILITY_BEAM_POINTING,
+    SERVICE_CAPABILITY_TX_PA,
     SERVICE_FEATURE_DEVICE_MOUNT,
     SERVICE_FEATURE_MANUAL_GEO,
     ServiceCapabilities,
@@ -38,6 +41,7 @@ class CustomerServiceState:
     customer_service_supported: bool = False
     customer_service_ready: bool = False
     rf_control_ready: bool = False
+    rf_step_mhz: Optional[int] = None
     mount_configuration_ready: bool = False
     manual_geo_control_ready: bool = False
     manual_geo_direct_apply_ready: bool = False
@@ -46,6 +50,9 @@ class CustomerServiceState:
     manual_tx_beam_ready: bool = False
     rx_array_switch_ready: bool = False
     tx_array_switch_ready: bool = False
+    weak_scan_supported: bool = False
+    beam_pointing_supported: bool = False
+    tx_pa_supported: bool = False
 
 
 _CUSTOMER_PRODUCT_POLICIES = {
@@ -203,11 +210,19 @@ def customer_service_state(
         else 0
     )
     actual_mode = bool(rf_control_mask & SERVICE_CAPABILITY_RF_CONTROLS)
+    pointing = bool(rf_control_mask & SERVICE_CAPABILITY_BEAM_POINTING)
     return CustomerServiceState(
         hardware_type=normalized_type,
         customer_service_supported=service_supported,
         customer_service_ready=service_ready,
+        weak_scan_supported=bool(
+            service_supported and (normalized_type.startswith("afd01") or normalized_type == "ufd45")
+            and capabilities is not None
+            and capabilities.valid_mask & SERVICE_CAPABILITY_WEAK_SCAN
+        ),
         rf_control_ready=service_ready and _rf_capabilities_ready(capabilities),
+        # AFD01 变频器和阵面使用整数 MHz。0x24 只声明频率范围，步进来自产品合同。
+        rf_step_mhz=1 if service_supported and normalized_type.startswith("afd01") else None,
         mount_configuration_ready=(
             service_ready
             and int(service_protocol or 0) >= 8
@@ -217,6 +232,11 @@ def customer_service_state(
         manual_geo_control_ready=manual_geo_ready,
         manual_geo_direct_apply_ready=manual_geo_ready and service_protocol in (10, 11),
         rf_controls_ready=actual_mode,
+        beam_pointing_supported=pointing,
+        tx_pa_supported=(
+            pointing and actual_mode and normalized_type in {"afd01b2", "afd01c", "afd01d"}
+            and bool(rf_control_mask & SERVICE_CAPABILITY_TX_PA)
+        ),
         manual_rx_beam_ready=actual_mode and bool(rf_control_mask & SERVICE_CAPABILITY_MANUAL_RX_BEAM),
         manual_tx_beam_ready=actual_mode and bool(rf_control_mask & SERVICE_CAPABILITY_MANUAL_TX_BEAM),
         rx_array_switch_ready=actual_mode and bool(rf_control_mask & SERVICE_CAPABILITY_RX_ARRAY_SWITCH),

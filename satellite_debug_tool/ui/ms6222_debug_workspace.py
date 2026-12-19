@@ -343,8 +343,7 @@ class Ms6222DebugWorkspace(QWidget):
             self._lease.release(locals().get("handle"))
             self._show_error(str(exc))
             return
-        worker.frame_received.connect(self._on_frame)
-        worker.invalid_frame_received.connect(self._on_frame)
+        worker.frames_received.connect(self._on_frames)
         worker.statistics_changed.connect(self._on_statistics)
         worker.connection_changed.connect(self._on_connection_changed)
         worker.error_occurred.connect(self._on_error)
@@ -425,6 +424,13 @@ class Ms6222DebugWorkspace(QWidget):
             self._finish_capture(abort_reason=message)
 
     @Slot(object)
+    def _on_frames(self, frames: tuple) -> None:
+        source = self.sender()
+        for frame in frames:
+            if source is not self._worker:
+                return
+            self._on_frame(frame)
+
     def _on_frame(self, envelope: Ms6222FrameEnvelope) -> None:
         if self.sender() is not None and self.sender() is not self._worker:
             return
@@ -548,7 +554,7 @@ class Ms6222DebugWorkspace(QWidget):
         if self._recorder is not None or self._finalizer is not None:
             return
         recorder = Ms6222SessionRecorder(
-            port=self._port.currentText().strip(),
+            port=self._port.currentText().strip(), raw_enabled=self._lease.record_raw,
             operator=self._operator.text().strip(),
             notes=self._notes.text().strip(),
             root=self._session_root,
@@ -560,6 +566,8 @@ class Ms6222DebugWorkspace(QWidget):
             self._show_error(str(exc))
             return
         self._recorder = recorder
+        if recorder.binary.raw_enabled:
+            self._worker.set_raw_sink(recorder.record_raw)
         self._session_path = path
         self._capture_started_monotonic_ns = time.monotonic_ns()
         self._append_event(tr("Capture started: {path}", path=str(path)))
@@ -570,6 +578,8 @@ class Ms6222DebugWorkspace(QWidget):
         recorder = self._recorder
         if recorder is None or self._finalizer is not None:
             return
+        if recorder.binary.raw_enabled and self._worker is not None:
+            self._worker.set_raw_sink(None)
         self._recorder = None
         self._capture_started_monotonic_ns = 0
         conclusion = Ms6222Conclusion(str(self._conclusion.currentData()))

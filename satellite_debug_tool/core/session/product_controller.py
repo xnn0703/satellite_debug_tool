@@ -10,7 +10,7 @@ from typing import Any, Optional
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
-from satellite_debug_tool.core.product import Availability, ControlMode, NavigationSource
+from satellite_debug_tool.core.product import Availability, ControlMode, NavigationSource, OperationalSnapshot
 from satellite_debug_tool.core.product.service_store import ProductTelemetryCursor
 from satellite_debug_tool.core.link_trace import trace_message
 from satellite_debug_tool.core.protocol import (
@@ -31,6 +31,8 @@ from satellite_debug_tool.core.protocol import (
     build_service_set_manual_geo_tx,
     build_service_set_manual_beam,
     build_service_set_array_enabled,
+    build_service_set_weak_scan,
+    build_service_set_tx_pa,
     build_service_set_capture_profile,
     build_service_set_control_mode,
     build_service_set_device_mount,
@@ -124,6 +126,8 @@ class PendingProductControl:
     expected: Any
     response_received: bool = False
     readback_cursor: Optional[ProductTelemetryCursor] = None
+    request_timestamp_ms: Optional[int] = None
+    pa_written: bool = False
 
 
 @dataclass(frozen=True)
@@ -157,6 +161,8 @@ _PRODUCT_CONTROL_APPLIED_MASKS = {
     ServiceControlOp.SET_TX_ENABLE: 1 << 5,
     ServiceControlOp.SET_MANUAL_BEAM: 0,
     ServiceControlOp.SET_ARRAY_ENABLED: 0,
+    ServiceControlOp.SET_WEAK_SCAN: 0,
+    ServiceControlOp.SET_TX_PA: 0,
 }
 _CAPTURE_PROFILE_APPLIED_MASK = 1 << 6
 
@@ -758,6 +764,48 @@ class ProductControlController(QObject):
             return False
         return self._begin(request_id, ServiceControlOp.SET_MANUAL_BEAM, (role, theta_deg, phi_deg), frame)
 
+    def tx_pa_allowed(self, enabled: bool, operation: Optional[OperationalSnapshot] = None) -> bool:
+        """关断只要求当前能力及手动模式。开启另需阵列、PA 和变频器证据。"""
+        if not self._session.customer_service_state().tx_pa_supported:
+            return False
+        store = self._session.product_store
+        if operation is None:
+            operation = store.snapshot().operation
+        mode = operation.control_mode
+        if mode.availability != Availability.VALID or mode.value != ControlMode.MANUAL:
+            return False
+        if not enabled:
+            return True
+        arrays = store.rf_actuation_record
+        report = store.beam_pointing
+        return (
+            arrays is not None and bool(arrays.array_valid_mask & arrays.array_enabled_mask & 2)
+            and report.availability == Availability.VALID and report.value.pa_enabled is False
+            and not (report.value.disabled_mask & 2)
+            and operation.tx_enabled.availability == Availability.VALID and operation.tx_enabled.value is False
+        )
+
+    def request_tx_pa(self, enabled: bool) -> bool:
+        if not self.tx_pa_allowed(enabled):
+            self.status_changed.emit(ProductControlStatus.STATE_NOT_ALLOWED, {})
+            return False
+        request_id = secrets.randbelow(0xFFFFFFFF) + 1
+        return self._begin(request_id, ServiceControlOp.SET_TX_PA, enabled, build_service_set_tx_pa(request_id, enabled))
+
+    def request_weak_scan(self, enabled: bool) -> bool:
+        """在当前设备的独占事务中设置辅助搜星，等待 Tracking 任务回读。"""
+        service = self._session.customer_service_state()
+        record = self._session.product_store.weak_scan_record
+        if not service.weak_scan_supported:
+            self.status_changed.emit(ProductControlStatus.NOT_SUPPORTED, {})
+            return False
+        if not service.customer_service_ready or record is None or record.floor_ms:
+            self.status_changed.emit(ProductControlStatus.STATE_NOT_ALLOWED, {})
+            return False
+        request_id = secrets.randbelow(0xFFFFFFFF) + 1
+        frame = build_service_set_weak_scan(request_id, enabled)
+        return self._begin(request_id, ServiceControlOp.SET_WEAK_SCAN, enabled, frame)
+
     def request_array_enabled(self, role: int, enabled: bool) -> bool:
         """Submit an RX or TX array switch to the array owner."""
         service = self._session.customer_service_state()
@@ -781,6 +829,10 @@ class ProductControlController(QObject):
             int(rx_polarization),
             int(tx_polarization),
         )
+        step = self._session.customer_service_state().rf_step_mhz
+        if step is not None and any(frequency % step != 0 for frequency in expected[:2]):
+            self.status_changed.emit(ProductControlStatus.INVALID_REQUEST, {"rf_step_mhz": step})
+            return False
         request_id = self._session.next_request_id()
         return self._begin(
             request_id,
@@ -962,12 +1014,9 @@ class ProductControlController(QObject):
                 "Product control was accepted without complete applied evidence",
             )
             return
-        self._pending = PendingProductControl(
-            pending.request_id,
-            pending.operation,
-            pending.expected,
-            response_received=True,
-            readback_cursor=current_cursor,
+        self._pending = replace(
+            pending, response_received=True, readback_cursor=current_cursor,
+            request_timestamp_ms=request_cursor.timestamp_ms,
         )
         self.status_changed.emit(ProductControlStatus.WAITING_READBACK, {})
         self._timeout.start(5000)
@@ -979,6 +1028,14 @@ class ProductControlController(QObject):
         if pending is None:
             return
         manual_tx = isinstance(pending.expected, _ManualGeoTxControl)
+        if pending.operation == ServiceControlOp.SET_TX_PA:
+            if not self._session.customer_service_state().tx_pa_supported:
+                self._finish_unknown(ProductControlStatus.SESSION_CHANGED, "TX PA capability changed")
+                return
+            mode = self._session.product_store.snapshot().operation.control_mode
+            if mode.availability == Availability.VALID and mode.value == ControlMode.AUTO:
+                self._finish_unknown(ProductControlStatus.STATE_NOT_ALLOWED, "TX PA returned to automatic control")
+                return
         if manual_tx or pending.operation == ServiceControlOp.APPLY_MANUAL_GEO:
             failure = self._manual_geo_access(pending.operation)
             if failure is not None:
@@ -1007,6 +1064,31 @@ class ProductControlController(QObject):
                 self._pending = replace(pending, readback_cursor=current)
             return
         if not _cursor_proves_later_measurement(baseline, current):
+            return
+        if pending.operation == ServiceControlOp.SET_TX_PA:
+            report = self._session.product_store.beam_pointing
+            record = report.value
+            if report.availability != Availability.VALID or record.pa_request_id != pending.request_id:
+                return
+            # 设备持续携带最近一次写出结果。同一请求号的旧完成记录仍须通过发送前时标检查。
+            before = pending.request_timestamp_ms
+            if before is not None and not 0 < (record.pa_done_ms - before) % 2**32 < 2**31:
+                return
+            if record.pa_result != ServiceResultCode.ACCEPTED:
+                self._finish(_RESULT_STATUS[record.pa_result])
+            elif record.pa_enabled == pending.expected and 0 < (record.pa_info_ms - record.pa_done_ms) % 2**32 < 2**31:
+                self._finish(ProductControlStatus.APPLIED, pa_enabled=record.pa_enabled)
+            elif not pending.pa_written:
+                self._pending = replace(pending, pa_written=True)
+                self.status_changed.emit(ProductControlStatus.WAITING_READBACK, {"pa_written": True})
+            return
+        if pending.operation == ServiceControlOp.SET_WEAK_SCAN:
+            record = self._session.product_store.weak_scan_record
+            if record is not None and record.request_id == pending.request_id:
+                if record.result == 2:
+                    self._finish(ProductControlStatus.STATE_NOT_ALLOWED)
+                elif record.result == 1 and record.enabled == pending.expected:
+                    self._finish(ProductControlStatus.APPLIED)
             return
         if manual_tx:
             record = self._session.product_store.manual_geo_status_record
@@ -1080,6 +1162,10 @@ class ProductControlController(QObject):
             return store.manual_geo_telemetry_cursor
         if operation in (ServiceControlOp.SET_MANUAL_BEAM, ServiceControlOp.SET_ARRAY_ENABLED):
             return store.rf_actuation_telemetry_cursor
+        if operation == ServiceControlOp.SET_TX_PA:
+            return store.beam_pointing_telemetry_cursor
+        if operation == ServiceControlOp.SET_WEAK_SCAN:
+            return store.weak_scan_telemetry_cursor
         if operation == ServiceControlOp.APPLY_RF:
             return store.slow_telemetry_cursor
         return store.fast_telemetry_cursor

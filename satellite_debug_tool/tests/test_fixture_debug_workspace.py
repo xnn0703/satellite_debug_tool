@@ -12,27 +12,95 @@ import time
 import pytest
 
 
-def test_attitude_plot_series_breaks_measurement_time_gaps() -> None:
+@pytest.mark.parametrize("customer_mode", [False, True])
+def test_live_plot_is_opt_in_with_fresh_origin(qapp, tmp_path, monkeypatch, customer_mode):
+    from satellite_debug_tool.core.production import Ms6222StreamParser
+    from satellite_debug_tool.tests.test_ms6222_protocol import _ins_frame
+
+    view = _m74_workspace(tmp_path, monkeypatch, customer_mode=customer_mode)
+    now = time.monotonic_ns()
+    monkeypatch.setattr(time, "monotonic_ns", lambda: now)
+    parser = Ms6222StreamParser()
+
+    def sample(t):
+        view._on_ms_frame(parser.feed(_ins_frame(), host_monotonic_ns=t)[0])
+        view._refresh_plot()
+
+    try:
+        view.activate_view()
+        view._on_ms_connection_changed(True, "MS")
+        plot = view._attitude_plot
+        curve = plot._curves["roll"]["measured"]
+        assert plot.isHidden() and not view._show_plot.isChecked()
+        sample(now)
+        assert view._plot_data is None and len(view._measurements) == 1
+        assert "-2.500" in view._reference_attitude.text()
+        for _ in range(2):
+            now += 1_000_000_000
+            view._show_plot.click()
+            assert not plot.isHidden()
+            sample(now - 1)
+            assert curve.getData()[0] is None
+            now += 50_000_000
+            sample(now)
+            assert curve.getData()[0][0] == pytest.approx(0.05)
+            view._show_plot.click()
+            assert view._plot_data is None and curve.getData()[0] is None
+        view._show_plot.click()
+        view.deactivate_view()
+        now += 100_000_000
+        sample(now)
+        now += 100_000_000
+        view.activate_view()
+        sample(now - 1)
+        assert curve.getData()[0] is None
+        assert len(view._measurements) == 7
+    finally:
+        view.shutdown()
+        view.close()
+
+
+def test_plot_error_breaks_on_invalid_measurement_and_hidden_interval() -> None:
+    import numpy as np
     from satellite_debug_tool.core.production import TimedAttitude
-    from satellite_debug_tool.ui.fixture_debug_workspace import _attitude_plot_series
+    from satellite_debug_tool.ui.fixture_plot_data import FixturePlotData
 
-    samples = (
-        TimedAttitude(1_000_000_000, 1.0, 2.0, 3.0),
-        TimedAttitude(1_010_000_000, 1.1, 2.1, 3.1),
-        TimedAttitude(2_000_000_000, 1.2, 2.2, 3.2),
-    )
-    x, y = _attitude_plot_series(
-        samples,
-        axis="roll",
-        origin_ns=1_000_000_000,
-        break_time_gaps=True,
-    )
+    plot = FixturePlotData(0)
 
-    assert len(x) == 4
-    assert y[0] == pytest.approx(1.0)
-    assert y[1] == pytest.approx(1.1)
-    assert y[2] != y[2]
-    assert y[3] == pytest.approx(1.2)
+    def feed(name: str, ms: int, valid: bool = True) -> None:
+        plot.append(name, TimedAttitude(ms * 1_000_000, 0., 0., 0., valid), calibrated=True)
+
+    feed("target", 0)
+    feed("measured", 10)
+    feed("measured", 15, False)
+    feed("measured", 20)
+    feed("target", 25)
+    assert np.isnan(plot.streams["error"].series(25_000_000)[0][1]).any()
+    feed("measured", 26)
+    plot.resume(45_000_000)
+    feed("measured", 44)
+    feed("target", 50)
+    feed("measured", 55)
+    feed("target", 60)
+    x, y = plot.streams["error"].series(60_000_000)[0]
+    assert np.isnan(y).any()
+    assert x[0] == pytest.approx(0.01)
+    assert x[-1] == pytest.approx(0.055)
+    assert not np.isin(x, [0.026, 0.044]).any()
+
+
+def test_attitude_plot_series_breaks_measurement_time_gaps() -> None:
+    import numpy as np
+    from satellite_debug_tool.core.production import TimedAttitude
+    from satellite_debug_tool.ui.fixture_plot_data import Envelope
+
+    data = Envelope()
+    for t, v in [(0, 1.), (50, 1.1), (200, 1.2), (260, 1.3)]:
+        data.add(t * 1_000_000, TimedAttitude(t * 1_000_000, v, v, v))
+    x, y = data.series(260_000_000)[0]
+    assert np.isnan(y).any()
+    assert np.all(np.diff(x) >= 0)
+    assert y[0] == 1. and y[-1] == 1.3
 
 
 def test_fixture_attitude_plot_uses_one_shared_degree_axis_and_hides_unmapped_curves(
@@ -430,9 +498,11 @@ def test_reference_readouts_use_independent_ins_and_gnss_frames(
         assert all(value not in position.text() for value in ("118.80000000", "31.20000000", "12.300"))
 
         workspace._calibration = _m74_confirmed_calibration(workspace.profile)
+        workspace.activate_view()
+        workspace._show_plot.click()
         now_ns += 1_000_000_000
         assert deliver(ins_frame).valid
-        workspace.activate_view()
+        workspace._refresh_plot()
         displayed = (-1.750, -2.750, -32.250)
         assert attitude.text() == absolute_attitude
         for axis, expected in zip(("roll", "pitch", "yaw"), displayed):
@@ -820,14 +890,41 @@ def test_registered_model_installation_configuration_keeps_internal_id_read_only
 
 def test_fixture_plot_projection_has_fixed_point_budget() -> None:
     from satellite_debug_tool.core.production import TimedAttitude
-    from satellite_debug_tool.ui.fixture_debug_workspace import _bounded_plot_samples
+    from satellite_debug_tool.ui.fixture_plot_data import Envelope
 
-    samples = tuple(TimedAttitude(index, float(index), 0.0, 0.0) for index in range(10000))
-    projected = _bounded_plot_samples(samples, point_budget=2400)
+    data = Envelope()
+    for i in range(7201):
+        stamp = i * 50_000_000
+        data.add(stamp, TimedAttitude(stamp, i, -i, i))
+    x, y = data.series(stamp)[0]
+    assert len(x) <= 480
+    assert x[0] >= 300
+    assert y[-1] == 7200
 
-    assert len(projected) == 2400
-    assert projected[0] == samples[0]
-    assert projected[-1] == samples[-1]
+
+def test_live_plot_scrolls_over_latest_minute(qapp) -> None:
+    from satellite_debug_tool.core.production import TimedAttitude
+    from satellite_debug_tool.ui.fixture_debug_workspace import FixtureAttitudePlot
+    from satellite_debug_tool.ui.fixture_plot_data import FixturePlotData
+
+    plot = FixtureAttitudePlot()
+    plot.set_coordinate_valid(True)
+    data = FixturePlotData(1_000_000_000)
+    try:
+        for i in range(1501):
+            stamp = data.origin_ns + i * 50_000_000
+            point = TimedAttitude(stamp, i % 10, 0., 0.)
+            data.append("target", point, calibrated=True)
+            data.append("measured", point, calibrated=True)
+        plot.set_data(data)
+        assert plot._plot.viewRange()[0] == pytest.approx([15., 75.])
+        for curves in plot._curves.values():
+            for curve in curves.values():
+                x, _ = curve.getData()
+                assert 0 < len(x) <= 480
+                assert 15. <= x[0] <= x[-1] <= 75.
+    finally:
+        plot.close()
 
 
 def test_customer_mode_hides_maintenance_and_keeps_daily_pose_controls(
@@ -1212,6 +1309,41 @@ def test_fixture_workspace_preserves_installation_endpoints_and_reconciles_model
     workspace.close()
 
 
+@pytest.mark.parametrize("customer_mode", [True, False])
+def test_session_requires_three_safety_checks_and_records_no_assumed_center(
+    qapp, tmp_path: Path, monkeypatch, customer_mode: bool,
+) -> None:
+    from satellite_debug_tool.core.motion_platform import MotionPlatformError
+    from satellite_debug_tool.core.production import FixtureSessionConclusion
+
+    commands = []
+    workspace = _m74_workspace(tmp_path, monkeypatch, commands=commands, customer_mode=customer_mode)
+    try:
+        checks = workspace._safety_checks
+        assert [check.text() for check in checks] == ["运动区域已清空", "急停可用", "设备安装牢固"]
+        for missing in checks:
+            for check in checks:
+                check.setChecked(check is not missing)
+            assert not workspace._session_start.isEnabled()
+            with pytest.raises(MotionPlatformError, match="safety confirmations"):
+                workspace.start_engineering_session()
+        for check in checks:
+            check.setChecked(True)
+        assert workspace._session_start.isEnabled()
+        session = workspace.start_engineering_session()
+        assert _wait_until(qapp, workspace._move.isEnabled)
+        assert workspace._confirmed_motion_pose is None
+        workspace._begin_session_finish(conclusion=FixtureSessionConclusion.INCONCLUSIVE, notes="")
+        assert _wait_until(qapp, lambda: not workspace.session_active and workspace._finalizer is None)
+        assert commands == []
+        summary = json.loads((session / "summary.json").read_text(encoding="utf-8"))
+        assert summary["counts"]["targets"] == 0
+        assert all(not check.isChecked() for check in checks)
+    finally:
+        workspace.shutdown()
+        workspace.close()
+
+
 def test_motion_session_start_gate_uses_profile_and_safety_confirmation(
     qapp,
     tmp_path: Path,
@@ -1280,6 +1412,9 @@ def test_engineering_session_requires_no_batch_dut_or_reference(
     session_dir = workspace.start_engineering_session()
     assert workspace.session_active
     assert workspace._ms_worker is None
+    workspace._control.controller.add_command_callback(
+        lambda event: workspace._recorder.record("commands", "sent", event)
+    )
     assert _wait_until(
         qapp,
         lambda: workspace._control.controller.snapshot.state.value == "ready",
@@ -1306,8 +1441,10 @@ def test_engineering_session_requires_no_batch_dut_or_reference(
     summary = json.loads((session_dir / "summary.json").read_text(encoding="utf-8"))
     assert manifest["status"] == "complete"
     assert manifest["result_class"] == "ENGINEERING_ONLY"
-    assert summary["counts"]["ms_raw"] == 0
+    assert summary["counts"]["ms_frames"] == 0
     assert summary["counts"]["commands"] == 1
+    from satellite_debug_tool.core.production.fixture_binary import iter_commands
+    assert next(iter_commands(session_dir)).target_pose.roll_deg == pytest.approx(4.0)
     assert summary["metrics"]["coordinate_valid"] is False
     assert all(not check.isChecked() for check in workspace._safety_checks)
     workspace.shutdown()
@@ -1371,7 +1508,7 @@ def test_finishing_keeps_ms_evidence_until_current_a6t_completion(
     )
 
     summary = json.loads((session_dir / "summary.json").read_text(encoding="utf-8"))
-    assert summary["counts"]["ms_raw"] == 1
+    assert summary["counts"]["ms_frames"] == 1
     assert summary["counts"]["ms_invalid"] == 1
     workspace.shutdown()
 
@@ -1441,13 +1578,9 @@ def test_long_session_analysis_runs_outside_the_ui_thread(
     )
     recorder = workspace._recorder
     assert recorder is not None
-    recorder.record_target(TimedAttitude(now_ns, 0.0, 0.0, 0.0))
-    recorder.record_target(
-        TimedAttitude(now_ns + 100_000_000, 1.0, 0.0, 0.0)
-    )
-    recorder.record_measurement(
-        TimedAttitude(now_ns + 50_000_000, 0.5, 0.0, 0.0)
-    )
+    from satellite_debug_tool.tests.test_fixture_session import _submit_target, _submit_measurement
+    _submit_target(recorder, TimedAttitude(now_ns, 0.0, 0.0, 0.0))
+    _submit_measurement(recorder, workspace._measurements[-1])
     analysis_threads = []
     original_generate = recorder.generate_comparison_sample
 
@@ -1733,6 +1866,8 @@ def test_fixture_workspace_runtime_retranslates_dynamic_status(
         spin.setValue(spin.minimum())
     dialog.resize(960, 620)
     dialog.show()
+    assert workspace._attitude_plot.isHidden()
+    workspace._show_plot.click()
     qapp.processEvents()
     splitter = workspace.findChild(QSplitter)
     splitter.widget(0).setMaximumWidth(438)
@@ -1779,7 +1914,9 @@ def test_fixture_workspace_runtime_retranslates_dynamic_status(
 
     assert workspace._profile_status.text().startswith("Profile valid")
     assert workspace._ms_status.text() == "Reference disconnected"
-    assert workspace._safety_checks[0].text() == "Platform is centered"
+    assert [check.text() for check in workspace._safety_checks] == [
+        "Area is clear", "Emergency stop is available", "Fixture is secured",
+    ]
     assert workspace._manual_labels["roll"].text() == "Target roll"
     assert workspace._manual_labels["pitch"].text() == "Target pitch"
     assert workspace._manual_labels["yaw"].text() == "Target yaw"
@@ -1814,7 +1951,9 @@ def test_fixture_workspace_runtime_retranslates_dynamic_status(
 
     manager.set_preference("zh_CN")
     qapp.processEvents()
-    assert workspace._safety_checks[0].text() == "摇摆台已回中"
+    assert [check.text() for check in workspace._safety_checks] == [
+        "运动区域已清空", "急停可用", "设备安装牢固",
+    ]
     assert "横滚" in workspace._manual_labels["roll"].text()
     assert "俯仰" in workspace._manual_labels["pitch"].text()
     assert "偏航" in workspace._manual_labels["yaw"].text()
@@ -1867,3 +2006,74 @@ def test_active_session_requires_close_confirmation(
     assert workspace.confirm_shutdown()
     workspace.shutdown()
     workspace.close()
+
+
+def test_live_plot_switch_preserves_recording_and_comparisons(qapp, tmp_path, monkeypatch) -> None:
+    from satellite_debug_tool.core.motion_platform import MotionCommandEvent, PlatformPose
+    from satellite_debug_tool.core.production import Ms6222StreamParser
+    from satellite_debug_tool.core.production.fixture_session import FixtureSessionRecorder
+    from satellite_debug_tool.io import DataRecorder
+    from satellite_debug_tool.io.data_importer import DataImporter
+    from satellite_debug_tool.tests.test_ms6222_protocol import _ins_frame
+
+    start = time.monotonic_ns() + 1_000_000_000
+    parser = Ms6222StreamParser()
+    frames = [
+        parser.feed(
+            _ins_frame(), host_monotonic_ns=start + i * 25_000_000 + 5_000_000,
+            host_wall_time_ns=1_800_000_000_000_000_000 + i * 25_000_000,
+        )[0] for i in range(9)
+    ]
+
+    def replay(name, toggles):
+        root = tmp_path / name
+        root.mkdir()
+        view = _m74_workspace(root, monkeypatch)
+        view.activate_view()
+        view._on_ms_connection_changed(True, "MS")
+        view._calibration = _m74_confirmed_calibration(view.profile)
+        view._attitude_plot.set_coordinate_valid(True)
+        recorder = FixtureSessionRecorder(view.profile, root=root)
+        directory = recorder.start()
+        view._recorder = recorder
+        view._session_accepting_frames = True
+        sdb = DataRecorder(root / "device.sdb", format_version=3)
+        assert sdb.start()
+        view._telemetry.sample_published.connect(
+            lambda sample: sdb.write_metadata_event(sample.metadata_event(), host_timestamp_ns=sample.host_wall_time_ns)
+        )
+        try:
+            for i, frame in enumerate(frames):
+                if i in toggles:
+                    view._show_plot.click()
+                event = MotionCommandEvent(
+                    "trajectory_point", bytes([i]), PlatformPose(i, 2, 3, z_mm=100),
+                    (1,) * 6, 25, frame.host_monotonic_ns - 5_000_000, 1,
+                )
+                recorder.record("commands", "sent", event)
+                view._on_platform_send(event, "trajectory_point", i)
+                view._on_ms_frame(frame)
+                view._refresh_plot()
+            comparisons = recorder.generate_comparison_sample(calibration=view._calibration, max_target_gap_s=0.5)
+            assert len(comparisons) == len(frames) - 1
+            assert view._latest_calibrated == view._calibration.apply(view._measurements[-1])
+        finally:
+            view._session_accepting_frames = False
+            view._recorder = None
+            recorder.abort(reason="offline replay")
+            assert sdb.stop()
+            view.shutdown()
+            view.close()
+        events = DataImporter.open_sdb(sdb.filepath).metadata_events
+        assert len(events) == 3 * len(frames)
+        return (
+            [(e["source"], e["host_monotonic_ns"], e["valid"], e["roll_deg"], e["yaw_deg"]) for e in events],
+            comparisons,
+            [(directory / filename).read_bytes() for filename in (
+                "platform_commands.bin", "ms6222.bin",
+            )],
+        )
+
+    reference = replay("closed", ())
+    assert replay("open", (0,)) == reference
+    assert replay("toggle", (0, 3, 6)) == reference

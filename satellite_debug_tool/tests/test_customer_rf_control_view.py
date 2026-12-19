@@ -7,13 +7,14 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QLabel, QPushButton, QSpinBox
 
 from satellite_debug_tool.core.comm import EndpointDatagram, UdpEndpointBroker
 from satellite_debug_tool.core.product import ControlMode
 from satellite_debug_tool.core.product.service_store import PRODUCT_FAST_STATE_STALE_SECONDS
+from satellite_debug_tool.core.product.support_policy import _CUSTOMER_PRODUCT_POLICIES
 from satellite_debug_tool.core.profile import ProfileStore
 from satellite_debug_tool.i18n import tr
 from satellite_debug_tool.core.protocol import (
@@ -21,6 +22,11 @@ from satellite_debug_tool.core.protocol import (
     ManualGeoConfig,
     ManualGeoMode,
     MetaInfo,
+    SERVICE_CAPABILITY_BEAM_POINTING,
+    SERVICE_CAPABILITY_TX_PA,
+    BeamWrite,
+    ServiceBeamPointing,
+    build_service_set_tx_pa,
     SERVICE_CAPABILITY_MANUAL_GEO,
     SERVICE_CAPABILITY_MANUAL_RX_BEAM,
     SERVICE_CAPABILITY_MANUAL_TX_BEAM,
@@ -38,6 +44,7 @@ from satellite_debug_tool.core.protocol import (
     ServiceRfActuation,
     ServiceSlowState,
     build_service_apply_manual_geo,
+    build_service_apply_rf,
     build_frame,
     build_service_set_array_enabled,
     build_service_set_control_mode,
@@ -135,6 +142,18 @@ def _seed_service(
     )
 
 
+@pytest.fixture
+def rf_sample_time(monkeypatch) -> None:
+    """同一批模拟回报的编辑和事务断言使用固定时刻，报告过期另由专用用例推进。"""
+    from satellite_debug_tool.core.product import service_store
+    from satellite_debug_tool.ui import customer_rf_control_view
+
+    received = time.monotonic()
+    clock = SimpleNamespace(monotonic=lambda: received)
+    monkeypatch.setattr(service_store, "time", clock)
+    monkeypatch.setattr(customer_rf_control_view, "time", clock)
+
+
 def _deliver_readback_timeout(view: CustomerRfControlView, deadline: float, monkeypatch) -> None:
     from satellite_debug_tool.core.product import service_store
     from satellite_debug_tool.ui import customer_rf_control_view
@@ -182,6 +201,120 @@ def test_manual_controls_wait_for_manual_readback(app) -> None:
     assert view._rx_polar.model().item(3).isEnabled()
 
 
+def _type_during_telemetry(
+    live: _LiveDouble, field: QDoubleSpinBox | QSpinBox, draft: str, report: ServiceSlowState | ServiceManualGeoStatus,
+) -> None:
+    assert field.isEnabled()
+    field.setFocus()
+    field.selectAll()
+    original = field.value()
+    for index, digit in enumerate(draft, 1):
+        QTest.keyClicks(field.lineEdit(), digit)
+        assert live.product_store().feed(replace(report, timestamp=report.timestamp + index))
+        assert field.cleanText() == draft[:index]
+        assert field.lineEdit().cursorPosition() == index
+        assert field.value() == original
+    assert not live.sent
+
+
+@pytest.mark.parametrize(
+    ("hardware_type", "protocol"),
+    [
+        (product, version)
+        for product, policy in _CUSTOMER_PRODUCT_POLICIES.items()
+        if product != "ufd45"
+        for version in sorted(policy.supported_service_protocols)
+    ],
+)
+@pytest.mark.parametrize(
+    ("field_name", "draft", "rx", "tx"),
+    [
+        ("_rx_freq", "19800.000", 19800.0, 29956.0),
+        ("_tx_freq", "29700.000", 19968.0, 29700.0),
+    ],
+)
+@pytest.mark.usefixtures("rf_sample_time")
+def test_frequency_edit_survives_telemetry_until_applied(
+    app, hardware_type: str, protocol: int, field_name: str, draft: str, rx: float, tx: float,
+) -> None:
+    live = _LiveDouble(hardware_type=hardware_type)
+    if hardware_type == "esa01":
+        if field_name == "_rx_freq":
+            draft, rx = "19800.125", 19800.125
+        else:
+            draft, tx = "29700.625", 29700.625
+    direct = protocol == 8
+    _seed_service(
+        live, service_protocol=protocol, manual=not direct,
+        capabilities_valid_mask=0xFF | SERVICE_CAPABILITY_RF_CONTROLS if direct else 0xFF,
+    )
+    store = live.product_store()
+    view = CustomerRfControlView(live)
+    view.show()
+    view.activate_view()
+    try:
+        report = ServiceSlowState(1, 2, 0xFF, 31.8, 118.8, 10.0, 19968.0, 29956.0, 3, 2, False)
+        assert store.feed(report)
+        field = getattr(view, field_name)
+        original = field.value()
+        _type_during_telemetry(live, field, draft, report)
+
+        changed = replace(report, timestamp=20, rx_frequency_mhz=19969.0, tx_frequency_mhz=29957.0)
+        assert store.feed(changed)
+        assert "19969.000" in view._rf_readback.text()
+        assert "29957.000" in view._rf_readback.text()
+        assert field.cleanText() == draft
+        assert not live.sent
+        # macOS 点击按钮时编辑框可继续持有焦点，直接应用必须读取当前文本。
+        view._apply_rf_btn.click()
+        request_id = view._pending.request_id
+        assert live.sent == [build_service_apply_rf(request_id, rx, tx, 3, 2)]
+        store.feed(ServiceControlResponse(1, request_id, ServiceControlOp.APPLY_RF, 0, 0x1E, 0, rx, tx, 3, 2, False))
+        assert store.feed(replace(changed, timestamp=21))
+        assert view._pending is not None
+        assert field.value() == float(draft)
+        assert store.feed(replace(report, timestamp=22, rx_frequency_mhz=rx, tx_frequency_mhz=tx))
+        assert view._pending is None
+        assert store.feed(replace(report, timestamp=23))
+        assert field.value() == original
+    finally:
+        view.close()
+
+
+@pytest.mark.parametrize("hardware_type", ("afd01c", "ufd45"))
+@pytest.mark.usefixtures("rf_sample_time")
+def test_apply_preserves_partial_frequency_without_sending_previous_value(app, hardware_type: str) -> None:
+    live = _LiveDouble(hardware_type=hardware_type)
+    geo = hardware_type == "ufd45"
+    _seed_service(
+        live, manual=True, service_protocol=11 if geo else 8,
+        capabilities_valid_mask=SERVICE_CAPABILITY_MANUAL_GEO | SERVICE_CAPABILITY_RF_CONTROLS if geo else 0xFF,
+        feature_flags=SERVICE_FEATURE_MANUAL_GEO if geo else 0x03,
+    )
+    view = CustomerRfControlView(live)
+    view.show()
+    view.activate_view()
+    try:
+        if geo:
+            config = ManualGeoConfig(134, 11404500, 9750, 0, ManualGeoMode.DVB, 19000000, 0, 0, 14000000, 12800)
+            live.product_store().feed(ServiceManualGeoStatus(1, 2, 4, config, 20, True, True, True, False, True))
+        field = view._geo_tx_rf if geo else view._tx_freq
+        apply = view._geo_apply if geo else view._apply_rf_btn
+        view.activateWindow()
+        field.setFocus()
+        app.processEvents()
+        assert field.hasFocus()
+        field.selectAll()
+        draft = "14" if geo else "29"
+        QTest.keyClicks(field.lineEdit(), draft)
+        QTest.mouseClick(apply, Qt.MouseButton.LeftButton)
+        assert not live.sent
+        assert field.cleanText() == draft
+        assert view._transaction_state.text() == tr("Invalid request")
+    finally:
+        view.close()
+
+
 @pytest.mark.parametrize("hardware_type", ("afd01", "ufd45"))
 def test_pointing_parameters_follow_capability_and_beam_requires_actual_manual_mode(
     app, hardware_type: str, monkeypatch,
@@ -207,7 +340,7 @@ def test_pointing_parameters_follow_capability_and_beam_requires_actual_manual_m
         view._geo_rf.setValue(11404.5)
         view._geo_symbol.setValue(19000)
     else:
-        view._rx_freq.setValue(19800.5)
+        view._rx_freq.setValue(19800.0)
     apply = view._geo_apply if ufd45 else view._apply_rf_btn
 
     assert view._auto_btn.isChecked()
@@ -227,14 +360,16 @@ def test_pointing_parameters_follow_capability_and_beam_requires_actual_manual_m
     op = ServiceControlOp.APPLY_MANUAL_GEO if ufd45 else ServiceControlOp.APPLY_RF
     assert len(live.sent) == 1
     assert live.sent[-1][11] == op
-    store.feed(ServiceControlResponse(1, request_id, op, 0, 0, 0, 0, 0, 0, 0, False))
+    store.feed(ServiceControlResponse(1, request_id, op, 0, 0 if ufd45 else 0x1E, 0, 0, 0, 0, 0, False))
+    assert view._pending is not None
     if ufd45:
         config = ManualGeoConfig(134.0, 11404500, 9750, 0, ManualGeoMode.DVB, 19000000)
         store.feed(ServiceManualGeoStatus(1, 2, request_id, config, 20, True, False, False, False))
     else:
-        store.feed(ServiceSlowState(1, 2, 0xFF, 31.8, 118.8, 10.0, 19800.5, 29798.0, 2, 3, False))
+        store.feed(ServiceSlowState(1, 2, 0xFF, 31.8, 118.8, 10.0, 19800.0, 29798.0, 2, 3, False))
     store.feed(auto)
     assert view._pending is None
+    assert view._transaction_state.property("result") == "ok"
     assert view._auto_btn.isChecked()
     assert not view._beam_apply.isEnabled()
 
@@ -498,22 +633,25 @@ def test_ufd45_v10_applies_geo_directly_from_baseband_source(app) -> None:
     assert not view._manual_btn.isChecked()
 
 
+@pytest.mark.parametrize("protocol", sorted(_CUSTOMER_PRODUCT_POLICIES["ufd45"].supported_service_protocols))
 @pytest.mark.parametrize(
-    ("field_name", "draft"),
+    ("field_name", "draft", "expected"),
     [
-        ("_geo_lon", "135"),
-        ("_geo_rf", "11405.5"),
-        ("_geo_symbol", "19500"),
-        ("_geo_search", "210"),
-        ("_geo_roll", "32"),
-        ("_geo_tx_rf", "14001"),
+        ("_geo_lon", "135", {"sat_lon_deg": 135}),
+        ("_geo_rf", "11405.5", {"rx_rf_khz": 11405500}),
+        ("_geo_symbol", "19500", {"symbol_rate_sps": 19500000}),
+        ("_geo_search", "210", {"search_khz": 210}),
+        ("_geo_roll", "32", {"roll_percent": 32}),
+        ("_geo_tx_rf", "14001", {"tx_rf_khz": 14001000}),
     ],
 )
-def test_ufd45_geo_telemetry_preserves_uncommitted_number(app, field_name, draft) -> None:
+def test_ufd45_geo_telemetry_preserves_uncommitted_number(
+    app, protocol: int, field_name: str, draft: str, expected: dict[str, int],
+) -> None:
     live = _LiveDouble(hardware_type="ufd45")
     _seed_service(
-        live, service_protocol=11,
-        capabilities_valid_mask=SERVICE_CAPABILITY_MANUAL_GEO | SERVICE_CAPABILITY_RF_CONTROLS,
+        live, service_protocol=protocol, manual=protocol == 9,
+        capabilities_valid_mask=SERVICE_CAPABILITY_MANUAL_GEO | (SERVICE_CAPABILITY_RF_CONTROLS if protocol == 11 else 0),
         feature_flags=SERVICE_FEATURE_MANUAL_GEO,
     )
     view = CustomerRfControlView(live)
@@ -528,22 +666,24 @@ def test_ufd45_geo_telemetry_preserves_uncommitted_number(app, field_name, draft
         previous = ServiceManualGeoStatus(1, 2, 4, config, 20, True, True, True, False, True)
         assert store.feed(previous)
         field = getattr(view, field_name)
-        editor = field.lineEdit()
-        field.setFocus()
-        field.selectAll()
-        value = field.value()
-        QTest.keyClicks(editor, draft)
-        draft_text = editor.text()
-        assert draft in draft_text
-        assert field.value() == value
-
-        assert store.feed(replace(previous, timestamp=3, locked=True))
+        original = field.value()
+        _type_during_telemetry(live, field, draft, replace(previous, locked=True))
         assert tr("Tracking locked") in view._geo_evidence.text()
-        assert editor.text() == draft_text
+        view._geo_apply.click()
+        request_id = view._pending.request_id
+        target = replace(config, **expected)
+        assert live.sent == [build_service_apply_manual_geo(request_id, target)]
+        store.feed(ServiceControlResponse(1, request_id, ServiceControlOp.APPLY_MANUAL_GEO, 0, 0, 0, 0, 0, 0, 0, False))
+        assert view._pending is not None
+        assert store.feed(replace(previous, timestamp=20, request_id=request_id, config=target))
+        assert view._pending is None
+        assert store.feed(replace(previous, timestamp=21))
+        assert field.value() == original
     finally:
         view.close()
 
 
+@pytest.mark.usefixtures("rf_sample_time")
 def test_ufd45_rf_view_applies_new_geo_while_customer_recorder_is_ready(app, monkeypatch) -> None:
     endpoint = ("192.168.1.45", 4004)
     sent: list[bytes] = []
@@ -872,3 +1012,216 @@ def test_array_switch_requires_fresh_readback(app, monkeypatch) -> None:
     assert switch.isEnabled()
     assert switch.isChecked()
     view.deactivate_view()
+
+
+def _pointing_view(model: str = "afd01c", manual: bool = True):
+    live = _LiveDouble(hardware_type=model)
+    view = CustomerRfControlView(live)
+    _seed_service(
+        live, manual=manual, service_protocol=11 if model == "ufd45" else 8,
+        capabilities_valid_mask=(
+            SERVICE_CAPABILITY_BEAM_POINTING | SERVICE_CAPABILITY_TX_PA | SERVICE_CAPABILITY_RF_CONTROLS
+            | SERVICE_CAPABILITY_TX_ARRAY_SWITCH | SERVICE_CAPABILITY_RX_ARRAY_SWITCH
+            | SERVICE_CAPABILITY_MANUAL_RX_BEAM | SERVICE_CAPABILITY_MANUAL_TX_BEAM | 0xFF
+        ),
+    )
+    view.activate_view()
+    store = live.product_store()
+    store.feed(ServiceRfActuation(2, 3, 3, 0, 0, 0))
+    report = ServiceBeamPointing(
+        1, 100, BeamWrite(32, 10.0, 0.0), BeamWrite(33, -12.5 if model == "ufd45" else 12.5, 2.0),
+        0, False, 70, 0, 0, ServiceResultCode.ACCEPTED,
+    )
+    assert store.feed(report)
+    return live, view, store, report
+
+
+@pytest.mark.parametrize("model", ["afd01", "afd01a", "afd01b2", "afd01c", "afd01d", "ufd45"])
+@pytest.mark.parametrize("manual", [False, True])
+def test_independent_pointing_and_pa_capabilities(app, model, manual):
+    live, view, store, report = _pointing_view(model, manual)
+    rx, tx = view._beam_readbacks
+    assert not rx.isHidden() and not tx.isHidden()
+    assert "10.00°" in rx.text() and "0.00°" in rx.text()
+    assert ("-12.50°" if model == "ufd45" else "12.50°") in tx.text() and "2.00°" in tx.text()
+    if model in {"afd01b2", "afd01c", "afd01d"}:
+        assert view._pa_switch.isEnabled() is manual
+        if not manual:
+            assert not view._controller.request_tx_pa(True)
+            assert not view._controller.request_tx_pa(False)
+    else:
+        assert view._pa_switch is None
+        assert not view._controller.request_tx_pa(True)
+    view._beam_role.setCurrentIndex(1)
+    view._beam_theta.setValue(5.25)
+    view._tx_freq.setValue(29250.125)
+    view._tx_freq.lineEdit().setCursorPosition(3)
+    previous = rx.text()
+    assert store.feed(replace(report, timestamp=101, tx=None, disabled_mask=2))
+    assert tx.text().endswith(tr("Array off")) and rx.text() == previous
+    assert store.feed(replace(report, timestamp=102, tx=None))
+    assert tx.text().endswith("—") and rx.text() == previous
+    assert store.feed(replace(report, timestamp=103, rx=None))
+    assert rx.text().endswith("—") and "12.50°" in tx.text()
+    assert view._beam_theta.value() == 5.25
+    if model != "ufd45":
+        assert view._tx_freq.value() == 29250.125 and view._tx_freq.lineEdit().cursorPosition() == 3
+    assert not live.sent
+
+
+def test_pa_requires_new_matching_info_after_write(app):
+    live, view, store, report = _pointing_view()
+    view._pa_switch.click()
+    pending = view._pending
+    assert pending and pending.operation == ServiceControlOp.SET_TX_PA
+    rid = pending.request_id
+    assert live.sent == [build_service_set_tx_pa(rid, True)]
+    assert not view._pa_switch.isChecked() and not view._array_switches[1].isEnabled()
+    store.feed(ServiceControlResponse(1, rid, 10, 0, 0, 0, 0, 0, 0, 0, False))
+    assert view._pending.response_received
+    final = replace(report, timestamp=110, pa_enabled=True, pa_info_ms=108, pa_request_id=rid, pa_done_ms=104)
+    store.feed(replace(final, timestamp=104, pa_request_id=rid % 0xFFFFFFFF + 1, pa_info_ms=104))
+    assert not view._pending.pa_written
+    store.feed(replace(final, timestamp=105, pa_done_ms=90, pa_info_ms=91))
+    assert not view._pending.pa_written
+    store.feed(replace(final, timestamp=106, pa_enabled=None, pa_info_ms=0))
+    assert view._pending.pa_written
+    assert "PA_EN" in view._transaction_state.text()
+    for timestamp, info, enabled in [(107, 70, True), (108, 104, True), (109, 107, False)]:
+        store.feed(replace(final, timestamp=timestamp, pa_info_ms=info, pa_enabled=enabled))
+        assert view._pending is not None
+    store.feed(final)
+    assert view._pending is None and view._pa_switch.isChecked()
+    assert view._transaction_state.text() == tr("Array reports PA on")
+    assert len(live.sent) == 1
+
+
+@pytest.mark.parametrize("failure", ["ack", "write", "timeout", "withdraw"])
+def test_pa_unconfirmed_result_releases_transaction(app, failure):
+    live, view, store, report = _pointing_view()
+    view._pa_switch.click()
+    rid = view._pending.request_id
+    store.feed(ServiceControlResponse(1, rid, 10, 3 if failure == "ack" else 0, 0, 0, 0, 0, 0, 0, False))
+    if failure == "write":
+        store.feed(replace(report, timestamp=120, pa_request_id=rid, pa_done_ms=110,
+                           pa_result=ServiceResultCode.INTERNAL_ERROR))
+    elif failure == "timeout":
+        view._controller._on_timeout()
+    elif failure == "withdraw":
+        caps = store.capabilities_record
+        store.feed(replace(caps, valid_mask=caps.valid_mask & ~SERVICE_CAPABILITY_TX_PA))
+        assert view._pa_switch.isHidden() and view._pa_off.isHidden()
+    assert view._pending is None and view._controller.transaction_available
+    assert view._transaction_state.property("result") == "error"
+    assert not view._pa_switch.isChecked() and len(live.sent) == 1
+
+
+def test_pa_off_remains_explicit_with_unknown_feedback_and_closed_array(app):
+    live, view, store, report = _pointing_view()
+    store.feed(ServiceRfActuation(3, 3, 1, 0, 0, 0))
+    assert not view._controller.request_tx_pa(True)
+    store.feed(replace(report, timestamp=101, pa_enabled=None, pa_info_ms=0, disabled_mask=2, tx=None))
+    assert view._pa_switch.isHidden() and view._pa_off.isEnabled()
+    view._pa_off.click()
+    rid = view._pending.request_id
+    assert live.sent == [build_service_set_tx_pa(rid, False)]
+    store.feed(ServiceControlResponse(1, rid, 10, 0, 0, 0, 0, 0, 0, 0, False))
+    store.feed(replace(report, timestamp=110, pa_request_id=rid, pa_info_ms=109, pa_done_ms=107))
+    assert view._pending is None and view._transaction_state.text() == tr("Array reports PA off")
+
+
+def test_pointing_freshness_epoch_and_identity(app):
+    live, view, store, report = _pointing_view()
+    rx, tx = view._beam_readbacks
+    assert not store.feed(report)
+    assert not store.feed(replace(report, timestamp=99))
+    assert store.feed(replace(report, timestamp=120), received_monotonic=time.monotonic() - 2)
+    assert rx.property("stale") and "10.00°" in rx.text()
+    assert view._pa_switch.isHidden() and not view._controller.request_tx_pa(True)
+    store.begin_telemetry_epoch()
+    assert store.beam_pointing.value is None
+    assert store.feed(replace(report, timestamp=0xFFFFFFF0))
+    assert store.feed(replace(report, timestamp=1))
+    store.invalidate_presence_reports()
+    assert store.beam_pointing.value is None and rx.isHidden() and view._pa_switch.isHidden()
+    assert not store.feed(report)
+    _seed_service(live, manual=True, service_protocol=8, capabilities_valid_mask=0x3FFFF)
+    assert store.feed(report)
+    store.feed(ServiceIdentity(1, 2, 0x17, "AFD01C", "NEW", "0.0.143", "", 8))
+    assert store.beam_pointing.value is None and store.rf_actuation_record is None and tx.isHidden()
+    assert not store.feed(report)
+
+
+def test_pa_transaction_interlocks_and_auto_takeover(app):
+    live, view, store, report = _pointing_view()
+    lease = object()
+    assert live.session_core().try_acquire_device_transaction(lease)
+    try:
+        assert not view._controller.request_tx_pa(True)
+        assert not live.sent
+    finally:
+        assert live.session_core().release_device_transaction(lease)
+    fast = ServiceFastState(1, 2, 0xFFF, 1, 0, False, 3, 3, True, 0., 0., 0., 0., 0., 15.)
+    store.feed(fast)
+    assert not view._pa_switch.isEnabled() and not view._controller.request_tx_pa(True)
+    assert not live.sent
+    store.feed(replace(fast, timestamp=3, tx_enabled=False))
+    view._pa_switch.click()
+    rid = view._pending.request_id
+    store.feed(ServiceControlResponse(1, rid, 10, 0, 0, 0, 0, 0, 0, 0, False))
+    store.feed(ServiceFastState(1, 4, 0xFFF, 0, 0, False, 3, 3, False, 0., 0., 0., 0., 0., 15.))
+    store.feed(replace(report, timestamp=115, pa_enabled=True, pa_info_ms=114, pa_done_ms=110, pa_request_id=rid))
+    assert view._pending is None and view._transaction_state.property("result") == "error"
+    assert view._pa_switch.isChecked() and not view._pa_switch.isEnabled()
+    assert len(live.sent) == 1
+
+
+def test_pa_array_enable_is_independent_and_pa_time_wraps(app):
+    live, view, store, report = _pointing_view()
+    store.feed(ServiceRfActuation(3, 3, 1, 0, 0, 0))
+    view._array_switches[1].click()
+    rid = view._pending.request_id
+    store.feed(ServiceControlResponse(1, rid, 8, 0, 0, 0, 0, 0, 0, 0, False))
+    store.feed(ServiceRfActuation(4, 3, 3, rid, 8, 0))
+    assert live.sent == [build_service_set_array_enabled(rid, 1, True)]
+    assert view._pending is None and not view._pa_switch.isChecked()
+    assert store.feed(replace(report, timestamp=0x80000000, pa_info_ms=0x7FFFFFF0))
+    assert store.feed(replace(report, timestamp=0xFFFFFFF0, pa_info_ms=0xFFFFFFE0))
+    view._pa_switch.click()
+    rid = view._pending.request_id
+    store.feed(ServiceControlResponse(1, rid, 10, 0, 0, 0, 0, 0, 0, 0, False))
+    store.feed(replace(report, timestamp=3, pa_enabled=True, pa_info_ms=2, pa_done_ms=0xFFFFFFFF, pa_request_id=rid))
+    assert view._pending is None and view._transaction_state.text() == tr("Array reports PA on")
+
+
+@pytest.mark.parametrize("model", ["afd01", "afd01a", "afd01b2", "afd01c", "afd01d"])
+@pytest.mark.parametrize("field_name, draft", [("_rx_freq", "19967.500"), ("_tx_freq", "29250.125")])
+@pytest.mark.usefixtures("rf_sample_time")
+def test_afd01_frequency_step_keeps_fractional_draft_local(app, model, field_name, draft):
+    live = _LiveDouble(hardware_type=model)
+    view = CustomerRfControlView(live)
+    view.activate_view()
+    _seed_service(live, manual=True, service_protocol=8, capabilities_valid_mask=0xFF | SERVICE_CAPABILITY_RF_CONTROLS)
+    field = getattr(view, field_name)
+    report = ServiceSlowState(1, 2, 0xFF, 31.8, 118.8, 10.0, 19967.0, 29250.0, 3, 2, False)
+    _type_during_telemetry(live, field, draft, report)
+    view._apply_rf_btn.click()
+    assert not live.sent and view._pending is None
+    assert tr("Minimum step {step} MHz", step=1) in view._range_hint.text()
+    assert "1 MHz" in view._transaction_state.text()
+    assert live.product_store().feed(replace(report, timestamp=30))
+    assert field.value() == float(draft)
+    assert view._apply_rf_btn.isEnabled()
+    field.setValue(19968 if field_name == "_rx_freq" else 29251)
+    view._apply_rf_btn.click()
+    assert len(live.sent) == 1 and view._pending is not None
+
+
+@pytest.mark.parametrize("model, version", [("esa01", 6), ("ufd45", 11)])
+def test_afd01_frequency_step_hint_is_scoped_to_product(app, model, version):
+    live = _LiveDouble(hardware_type=model)
+    _seed_service(live, manual=True, service_protocol=version)
+    view = CustomerRfControlView(live)
+    view.activate_view()
+    assert tr("Minimum step {step} MHz", step=1) not in view._range_hint.text()
+    assert live.customer_service_state().rf_step_mhz is None

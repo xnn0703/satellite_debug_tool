@@ -274,8 +274,9 @@ def test_command_dispatch_is_reported_before_evidence_failure(
     qapplication_session,
 ) -> None:
     class _FailingRecorder:
-        def record_command(self, *_args, **_kwargs) -> None:
-            raise RuntimeError("evidence disk failed")
+        def record(self, *_args, **_kwargs) -> None:
+            from satellite_debug_tool.core.production.fixture_session import FixtureSessionError
+            raise FixtureSessionError("evidence disk failed")
 
         def record_event(self, *_args, **_kwargs) -> None:
             raise RuntimeError("evidence disk failed")
@@ -289,6 +290,7 @@ def test_command_dispatch_is_reported_before_evidence_failure(
         controller_factory=_factory(commands),
         recorder=_FailingRecorder(),
     )
+    worker.controller.add_command_callback(lambda event: worker._recorder.record("commands", "sent", event))
     worker.confirm_preflight()
     worker.send_result.connect(
         lambda result, action, sequence: sent_results.append((result.action, action, sequence))
@@ -304,3 +306,60 @@ def test_command_dispatch_is_reported_before_evidence_failure(
     assert evidence_failures == ["evidence disk failed"]
     assert not worker.evidence_ready
     assert worker.wait(2000)
+
+
+def test_shutdown_reports_failed_offline_evidence_once(qapplication_session) -> None:
+    from satellite_debug_tool.core.production.fixture_session import FixtureSessionError
+
+    class Recorder:
+        def record(self, stream, event_type, payload):
+            if event_type == "state" and payload["state"] == "offline":
+                raise FixtureSessionError("fixture evidence queue is full")
+
+    transport = _FakeSocket()
+    transport.feedback(_feedback_frame())
+    recorder = Recorder()
+    worker = FixtureControlWorker(
+        _profile(), recorder=recorder, controller_factory=lambda profile: DirectMotionPlatformController(
+            profile.to_motion_config(), socket_factory=lambda: transport, recorder=recorder,
+        ),
+    )
+    errors = []
+    worker.evidence_failed.connect(errors.append)
+    worker.connected.connect(worker.shutdown, Qt.ConnectionType.DirectConnection)
+    worker.run()
+    assert transport.closed
+    assert errors == ["fixture evidence queue is full"]
+    assert not worker.evidence_ready
+
+
+@pytest.mark.parametrize("frame", [_feedback_frame(sequence=2), b"malformed"])
+def test_feedback_evidence_failure_stops_worker_and_releases_transport(
+    qapplication_session, tmp_path, frame: bytes,
+) -> None:
+    from satellite_debug_tool.core.production.fixture_session import FixtureSessionRecorder
+
+    recorder = FixtureSessionRecorder(_profile(), root=tmp_path)
+    recorder.start()
+    transport = _FakeSocket()
+    transport.feedback(_feedback_frame())
+    worker = FixtureControlWorker(
+        _profile(), recorder=recorder, controller_factory=lambda profile: DirectMotionPlatformController(
+            profile.to_motion_config(), socket_factory=lambda: transport, recorder=recorder,
+        ),
+    )
+    errors = []
+    worker.evidence_failed.connect(errors.append)
+    worker.start()
+    try:
+        assert _wait_until(qapplication_session, lambda: worker.controller.snapshot.ready)
+        recorder._set_writer_error("fixture evidence queue is full")
+        transport.feedback(frame)
+        assert _wait_until(qapplication_session, lambda: worker.isFinished())
+        assert errors == ["fixture evidence queue is full"]
+        assert transport.closed
+    finally:
+        worker.shutdown()
+        assert worker.wait(2000)
+        result = recorder.abort(reason="injected failure")
+    assert result.status == "incomplete"
