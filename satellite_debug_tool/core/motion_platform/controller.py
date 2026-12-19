@@ -234,8 +234,7 @@ class DirectMotionPlatformController:
             generation = self._snapshot.generation
             self._action_generation = generation
             self._set_state_locked(MotionPlatformState.HOMING, "home command sent")
-        self._send_frame(
-            MotionCommandEvent(
+            event = MotionCommandEvent(
                 action="home",
                 raw_command=HOME_FRAME,
                 target_pose=None,
@@ -244,7 +243,8 @@ class DirectMotionPlatformController:
                 monotonic_ns=started,
                 generation=generation,
             )
-        )
+            self._send_for_settlement_locked(event)
+        self._publish_sent_event(event)
         deadline_ns = started + self._config.home_timeout_ms * 1_000_000
         observed_home = False
         with self._condition:
@@ -258,7 +258,7 @@ class DirectMotionPlatformController:
                     raise MotionPlatformError(snapshot.details)
                 if snapshot.state == MotionPlatformState.OFFLINE:
                     raise MotionPlatformError(snapshot.details or "controller is offline")
-                if feedback is not None and feedback.received_command == HOME_COMMAND:
+                if self._feedback_history and feedback is not None and feedback.received_command == HOME_COMMAND:
                     observed_home = True
                 if (
                     observed_home
@@ -402,8 +402,9 @@ class DirectMotionPlatformController:
         action: str = "trajectory",
     ) -> MotionActionResult:
         targets = solve_actuator_targets(self._config, pose)
-        started = self._clock_ns()
         with self._condition:
+            started = self._clock_ns()
+            self._feedback_history.clear()
             generation = self._snapshot.generation
             if self._snapshot.state == MotionPlatformState.TRAJECTORY:
                 self._snapshot = replace(self._snapshot, state=MotionPlatformState.MOVING)
@@ -415,6 +416,11 @@ class DirectMotionPlatformController:
             targets.pulses,
             int(timeout_ms or self._config.action_timeout_ms),
         )
+
+    def _send_for_settlement_locked(self, event: MotionCommandEvent) -> None:
+        # 发送与开启新反馈窗口在同一把锁内完成。相同主机时标无法区分指令前后的帧。
+        self._send_datagram(self._socket, event)
+        self._feedback_history.clear()
 
     def _send_and_wait(
         self,
@@ -449,7 +455,7 @@ class DirectMotionPlatformController:
                 monotonic_ns=started,
                 generation=generation,
             )
-            self._send_datagram(self._socket, event)
+            self._send_for_settlement_locked(event)
         self._publish_sent_event(event)
         return self._wait_for_settlement(action, started, generation, target_pose, target_pulses, timeout_ms)
 
@@ -552,11 +558,12 @@ class DirectMotionPlatformController:
         target_pulses: tuple[int, ...],
     ) -> tuple[bool, bool, tuple[int, ...]]:
         """Return motion-stop and target-guard facts from one feedback window."""
-        now = self._clock_ns()
-        window_ns = self._config.stationary_window_ms * 1_000_000
-        if now - started_ns < window_ns:
+        # 静止时长由接收样本覆盖；等待线程调度延迟不能延长窗口。
+        if len(self._feedback_history) < 2 or not self._feedback_is_fresh_locked():
             return False, False, ()
-        cutoff = now - window_ns
+        cutoff = self._feedback_history[-1][0] - self._config.stationary_window_ms * 1_000_000
+        if cutoff < started_ns:
+            return False, False, ()
         after_command = [
             sample
             for sample in self._feedback_history

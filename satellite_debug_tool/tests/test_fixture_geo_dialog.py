@@ -506,9 +506,8 @@ def test_workspace_alignment_flows_through_existing_worker_and_feedback(qapp, tm
     def finish_target(pose):
         pulses = solve_actuator_targets(config, pose).pulses
         # 回中时旧脉冲也可能等于目标，只从发送后首个新反馈开始计算静止窗口。
-        previous_ns = controller.snapshot.feedback_monotonic_ns
         feedback(pulses)
-        assert _wait_until(qapp, lambda: controller.snapshot.feedback_monotonic_ns > previous_ns)
+        assert _wait_until(qapp, lambda: controller._last_feedback.sequence_id == sequence)
         first = controller.snapshot
         assert first.actual_pulses == pulses
         assert workspace._confirmed_motion_pose is None

@@ -10,7 +10,7 @@ from typing import Callable, Optional
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
     QBoxLayout,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QMessageBox,
     QPushButton,
@@ -385,6 +386,8 @@ class CustomerOverviewView(QWidget):
 
     def _setup_ui(self, enable_3d: bool) -> None:
         self._root_layout = QVBoxLayout(self)
+        # 允许先按新视口切换密度。上一档固定图高不应成为下一次缩放的硬下限。
+        self._root_layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         self._root_layout.setContentsMargins(10, 8, 10, 10)
         self._root_layout.setSpacing(8)
 
@@ -804,7 +807,21 @@ class CustomerOverviewView(QWidget):
             self._reflow_info_groups()
             self._reflow_component_cards()
 
-    def sizeHint(self):
+    def minimumSizeHint(self) -> QSize:
+        size = super().minimumSizeHint()
+        # 滚动容器按最紧凑档计算可收缩高度；保留其余项目的真实布局需求。
+        if self._density:
+            dense = self._DENSITIES["dense"]
+            extra = (self._signal_panel.minimumHeight() - dense["lower"][0]
+                     + self._model_panel.minimumHeight() - dense["main_min"])
+            cards = self._component_panel
+            wrapped = 0
+            if cards.isVisibleTo(self):
+                wrapped = max(0, cards.heightForWidth(cards.width()) - cards.minimumHeight())
+            size.setHeight(size.height() - extra + wrapped)
+        return size
+
+    def sizeHint(self) -> QSize:
         # QScrollArea otherwise prefers the tall beam plot's natural hint and
         # creates a page scrollbar even though every panel can fit its minimum.
         return self.minimumSizeHint()
@@ -817,45 +834,47 @@ class CustomerOverviewView(QWidget):
             return "compact"
         return "dense"
 
+    _DENSITIES = {
+        "regular": {
+            "root": (10, 8, 10, 10, 8),
+            "connection": (10, 6, 10, 6, 7),
+            "info": (5, 4, 5, 4, 6, 4, 28),
+            "panel": (6, 6, 6, 6, 5),
+            "beam": (8, 6, 8, 6, 4),
+            "lower": (240, 188, 180, 60),
+            "attitude": (240, 220),
+            "polar": (210, 180),
+            "main_min": 300,
+        },
+        "compact": {
+            "root": (7, 5, 7, 7, 5),
+            "connection": (8, 4, 8, 4, 5),
+            "info": (4, 3, 4, 3, 4, 3, 25),
+            "panel": (4, 4, 4, 4, 3),
+            "beam": (5, 4, 5, 4, 3),
+            "lower": (175, 132, 126, 52),
+            "attitude": (180, 155),
+            "polar": (170, 135),
+            "main_min": 235,
+        },
+        "dense": {
+            "root": (5, 4, 5, 5, 3),
+            "connection": (6, 3, 6, 3, 4),
+            "info": (3, 2, 3, 2, 3, 2, 22),
+            "panel": (3, 3, 3, 3, 2),
+            "beam": (4, 3, 4, 3, 2),
+            "lower": (122, 90, 86, 44),
+            "attitude": (150, 120),
+            "polar": (135, 105),
+            "main_min": 175,
+        },
+    }
+
     def _apply_density(self, density: str) -> None:
         if self._density == density:
             return
         self._density = density
-        config = {
-            "regular": {
-                "root": (10, 8, 10, 10, 8),
-                "connection": (10, 6, 10, 6, 7),
-                "info": (5, 4, 5, 4, 6, 4, 28),
-                "panel": (6, 6, 6, 6, 5),
-                "beam": (8, 6, 8, 6, 4),
-                "lower": (240, 188, 180, 60),
-                "attitude": (240, 220),
-                "polar": (210, 180),
-                "main_min": 300,
-            },
-            "compact": {
-                "root": (7, 5, 7, 7, 5),
-                "connection": (8, 4, 8, 4, 5),
-                "info": (4, 3, 4, 3, 4, 3, 25),
-                "panel": (4, 4, 4, 4, 3),
-                "beam": (5, 4, 5, 4, 3),
-                "lower": (175, 132, 126, 52),
-                "attitude": (180, 155),
-                "polar": (170, 135),
-                "main_min": 235,
-            },
-            "dense": {
-                "root": (5, 4, 5, 5, 3),
-                "connection": (6, 3, 6, 3, 4),
-                "info": (3, 2, 3, 2, 3, 2, 22),
-                "panel": (3, 3, 3, 3, 2),
-                "beam": (4, 3, 4, 3, 2),
-                "lower": (122, 90, 86, 44),
-                "attitude": (150, 120),
-                "polar": (135, 105),
-                "main_min": 175,
-            },
-        }[density]
+        config = self._DENSITIES[density]
 
         root = config["root"]
         self._root_layout.setContentsMargins(*root[:4])
@@ -926,12 +945,16 @@ class CustomerOverviewView(QWidget):
     def _reflow_info_groups(self) -> None:
         # 按两组当前内容的最小宽度分配空间，长模式名和授时标题并排放不下时分行。
         layout = self._info_layout
-        required = (self._state_group_layout.minimumSize().width() + layout.spacing()
-                    + self._data_group_layout.minimumSize().width())
+        state_width = self._state_group_layout.minimumSize().width()
+        data_width = self._data_group_layout.minimumSize().width()
         margins = self._root_layout.contentsMargins() + layout.contentsMargins()
-        available = self.width() - margins.left() - margins.right() - 2 * layout.parentWidget().frameWidth()
+        edges = margins.left() + margins.right() + 2 * layout.parentWidget().frameWidth()
+        minimum = max(state_width, data_width) + edges
+        if self.minimumWidth() != minimum:
+            self.setMinimumWidth(minimum)
+        required = state_width + layout.spacing() + data_width + edges
         direction = QBoxLayout.Direction
-        layout.setDirection(direction.LeftToRight if required <= available else direction.TopToBottom)
+        layout.setDirection(direction.LeftToRight if required <= self.width() else direction.TopToBottom)
 
     def _reflow_status(self, columns: int) -> None:
         items = list(self._status_values.values())

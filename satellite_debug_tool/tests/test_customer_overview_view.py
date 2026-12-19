@@ -1697,3 +1697,33 @@ def test_narrow_overview_reflows_from_wide_card_and_header_minimums(app) -> None
     finally:
         view.close()
         view.deleteLater()
+
+
+def test_overview_reserves_whole_title_row_and_shrinks_from_tall_panels(app) -> None:
+    """同时施加比视口宽的授时标题和较高的上一档内容，检查两种尺寸约束。"""
+    from satellite_debug_tool.core.protocol import SERVICE_CAPABILITY_DEVICE_TIME
+
+    live = _LiveDouble()
+    live.products.feed(ServiceIdentity(1, 1, 0x17, "UFD45", "S1", "0.0.47", "", 11))
+    live.products.feed(ServiceCapabilities(1, 1, SERVICE_CAPABILITY_DEVICE_TIME, 0, 0, 0, 0, 0, 0, 0))
+    view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=False)
+    try:
+        view.resize(1200, 740)
+        view.show()
+        view.refresh()
+        view._data_group_title.setMinimumWidth(140)
+        view._time_summary.setMinimumWidth(319)
+        view._pll_lock_summary.setMinimumWidth(310)
+        view._state_group_title.setMinimumHeight(110)
+        view.refresh()
+        app.processEvents()
+        view.resize(720, 620)
+        app.processEvents()
+        assert view._density == "dense"
+        assert view._time_summary.width() >= 319
+        assert view._time_summary.x() > view._data_group_title.geometry().right()
+        assert view._pll_lock_summary.x() > view._time_summary.geometry().right()
+        assert view._pll_lock_summary.geometry().right() < view._info_layout.parentWidget().width()
+    finally:
+        view.close()
+        view.deleteLater()

@@ -1212,3 +1212,43 @@ def test_shared_stop_bypasses_blocked_send_consumer(soft: bool) -> None:
         assert result.stopped and result.center_confirmed == soft
         assert consumed.count("normal") < 0.4 * 1000 / trajectory.sample_period_ms
         assert consumed.count("fade") == (200 // trajectory.sample_period_ms if soft else 0)
+
+
+@pytest.mark.parametrize("action", ["center", "home", "trajectory"])
+def test_settlement_requires_full_feedback_span_after_boundary(action: str) -> None:
+    """同一时钟刻度内的旧反馈、排队交付和等待线程延迟都不能补齐静止窗口。"""
+    now_ns = 1_000_000_000
+    socket = _FakeSocket()
+    controller = DirectMotionPlatformController(_config(), socket_factory=lambda: socket, clock_ns=lambda: now_ns)
+    pose = controller.config.center_pose
+    pulses = (0,) * 6 if action == "home" else solve_actuator_targets(controller.config, pose).pulses
+
+    def frame(index: int) -> bytes:
+        return _feedback_frame(pulses, sequence=index, controller_time=index,
+                               command=3 if action == "home" else 0xC0, result=int(action == "home"))
+
+    socket.feedback(frame(1))
+    assert controller.connect().ready
+    results, errors = [], []
+    if action == "trajectory":
+        controller.mark_trajectory_active()
+    run = {"center": controller.recover_to_center, "home": controller.home,
+           "trajectory": lambda: controller.wait_for_target(pose)}[action]
+    worker = threading.Thread(target=_capture_result, args=(results, errors, run))
+    worker.start()
+    try:
+        expected = MotionPlatformState.HOMING if action == "home" else MotionPlatformState.MOVING
+        with controller._condition:
+            assert controller._condition.wait_for(lambda: controller.snapshot.state == expected, timeout=1)
+        for index, elapsed_ms in ((2, 80), (3, 80), (4, 99)):
+            now_ns = 1_000_000_000 + elapsed_ms * 1_000_000
+            controller.process_feedback(parse_feedback_frame(frame(index)))
+            worker.join(0.06)
+            assert worker.is_alive(), (results, errors)
+        now_ns = 1_100_000_000
+        controller.process_feedback(parse_feedback_frame(frame(5)))
+        worker.join(1)
+        assert not errors and len(results) == 1 and results[0].successful
+    finally:
+        controller.close()
+        worker.join(1)
