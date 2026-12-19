@@ -13,6 +13,7 @@ import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -467,14 +468,13 @@ class CustomerOverviewView(QWidget):
 
         info_band = QFrame()
         info_band.setObjectName("customerInfoBand")
-        info_band.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        info_band.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self._info_layout = QHBoxLayout(info_band)
         self._info_layout.setContentsMargins(5, 4, 5, 4)
         self._info_layout.setSpacing(6)
 
-        state_group = QFrame()
-        state_group.setObjectName("customerInfoGroup")
-        self._state_group_layout = QVBoxLayout(state_group)
+        # 标题行随文本和密度改变，两个分组在同一轮布局中分配宽度。
+        self._state_group_layout = QVBoxLayout()
         self._state_group_layout.setContentsMargins(4, 2, 4, 2)
         self._state_group_layout.setSpacing(3)
         self._state_group_title = QLabel(tr("Status"))
@@ -498,9 +498,7 @@ class CustomerOverviewView(QWidget):
             self._status_grid.setColumnStretch(column, 1)
         self._state_group_layout.addLayout(self._status_grid)
 
-        data_group = QFrame()
-        data_group.setObjectName("customerInfoGroup")
-        self._data_group_layout = QVBoxLayout(data_group)
+        self._data_group_layout = QVBoxLayout()
         self._data_group_layout.setContentsMargins(4, 2, 4, 2)
         self._data_group_layout.setSpacing(3)
         self._data_group_title = QLabel(tr("Runtime data"))
@@ -540,8 +538,8 @@ class CustomerOverviewView(QWidget):
             self._data_grid.setColumnStretch(column, 1)
         self._data_group_layout.addLayout(self._data_grid)
 
-        self._info_layout.addWidget(state_group, 5)
-        self._info_layout.addWidget(data_group, 7)
+        self._info_layout.addLayout(self._state_group_layout, 5)
+        self._info_layout.addLayout(self._data_group_layout, 7)
         self._root_layout.addWidget(info_band)
 
         self._main_grid = QGridLayout()
@@ -666,8 +664,9 @@ class CustomerOverviewView(QWidget):
 
         self._component_panel = QFrame()
         self._component_panel.setObjectName("customerSection")
+        # 列数由可用宽度决定，旧列布局的最小宽度不能阻止窗口缩小。
         self._component_panel.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum
         )
         self._component_layout = QGridLayout(self._component_panel)
         self._component_layout.setSpacing(4)
@@ -802,6 +801,7 @@ class CustomerOverviewView(QWidget):
         super().resizeEvent(event)
         if hasattr(self, "_main_grid"):
             self._apply_density(self._density_for_height(event.size().height()))
+            self._reflow_info_groups()
             self._reflow_component_cards()
 
     def sizeHint(self):
@@ -922,6 +922,16 @@ class CustomerOverviewView(QWidget):
             150 if density == "regular" else 122 if density == "compact" else 94
         )
         self._snr_plot.setMinimumHeight(plot_height)
+
+    def _reflow_info_groups(self) -> None:
+        # 按两组当前内容的最小宽度分配空间，长模式名和授时标题并排放不下时分行。
+        layout = self._info_layout
+        required = (self._state_group_layout.minimumSize().width() + layout.spacing()
+                    + self._data_group_layout.minimumSize().width())
+        margins = self._root_layout.contentsMargins() + layout.contentsMargins()
+        available = self.width() - margins.left() - margins.right() - 2 * layout.parentWidget().frameWidth()
+        direction = QBoxLayout.Direction
+        layout.setDirection(direction.LeftToRight if required <= available else direction.TopToBottom)
 
     def _reflow_status(self, columns: int) -> None:
         items = list(self._status_values.values())
@@ -1211,6 +1221,7 @@ class CustomerOverviewView(QWidget):
             op.rx_pll_locked,
         )
         self._set_pll_lock_summary(pll_summary, pll_status)
+        self._reflow_info_groups()
 
         beam_values = {
             "beam_el": op.beam_el_deg,
@@ -1584,6 +1595,7 @@ class CustomerOverviewView(QWidget):
         if title is not None:
             name = QLabel(title)
             name.setObjectName("customerComponentName")
+            name.setWordWrap(True)
             name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             layout.addWidget(name)
         detail = QLabel()
@@ -1632,6 +1644,7 @@ class CustomerOverviewView(QWidget):
             layout.setSpacing(1)
             self._converter_temperature_name = QLabel(tr("Converter temperature"))
             self._converter_temperature_name.setObjectName("customerComponentName")
+            self._converter_temperature_name.setWordWrap(True)
             layout.addWidget(self._converter_temperature_name)
             layout.addStretch()
             self._converter_temperature_card = card
@@ -1871,7 +1884,6 @@ class CustomerOverviewView(QWidget):
             f"#customerConnectionBar, #customerInfoBand, #customerSection {{ "
             f"background: {pal['panel']}; border: 1px solid {pal['border']}; border-radius: 6px; }}"
             f"#customerIdentity, #customerSectionTitle, #customerInfoTitle {{ color: {pal['text']}; font-weight: 600; }}"
-            f"#customerInfoGroup {{ background: {pal['panel']}; border: 0; }}"
             f"#customerStatusItem {{ background: {pal['card_2']}; border: 1px solid {pal['border']}; "
             f"border-radius: 5px; padding: 3px 7px; color: {pal['text_2']}; }}"
             f"#customerStatusItem[density='dense'] {{ padding: 1px 3px; font-size: 10px; }}"

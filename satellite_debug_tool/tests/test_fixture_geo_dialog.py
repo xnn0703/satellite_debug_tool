@@ -469,14 +469,15 @@ def test_customer_fixture_button_opens_read_only_calculation_from_serial_frames(
         workspace.close()
 
 
-def test_workspace_alignment_flows_through_existing_worker_and_feedback(qapp, tmp_path, monkeypatch):
+@pytest.mark.parametrize("delayed_feedback", [False, True])
+def test_workspace_alignment_flows_through_existing_worker_and_feedback(qapp, tmp_path, monkeypatch, delayed_feedback):
     from satellite_debug_tool.core.config import Settings
     from satellite_debug_tool.core.motion_platform import (
         DirectMotionPlatformController, build_position_frame, solve_actuator_targets,
     )
     from satellite_debug_tool.core.production import FixtureCalibrationStore, FixtureControlLease, FixtureProfileStore
     from satellite_debug_tool.tests.test_fixture_control import _wait_until
-    from satellite_debug_tool.tests.test_motion_platform_component import _FakeSocket, _feedback_frame
+    from satellite_debug_tool.tests.test_motion_platform_component import _DelayedFeedbackSocket, _FakeSocket, _feedback_frame
     from satellite_debug_tool.ui.fixture_debug_workspace import FixtureDebugWorkspace
 
     profile = fixture_model_presets()[0].create_profile()
@@ -484,9 +485,12 @@ def test_workspace_alignment_flows_through_existing_worker_and_feedback(qapp, tm
     profile_store.save(profile)
     settings = Settings(config_directory=tmp_path)
     settings.set("production.fixture_profile_id", profile.profile_id)
-    transport = _FakeSocket()
+    transport = _DelayedFeedbackSocket() if delayed_feedback else _FakeSocket()
     config = replace(profile.to_motion_config(), stationary_window_ms=20, feedback_fresh_ms=1600)
-    controller = DirectMotionPlatformController(config, socket_factory=lambda: transport)
+    controller = DirectMotionPlatformController(
+        config, socket_factory=lambda: transport,
+        clock_ns=transport.clock_ns if delayed_feedback else time.monotonic_ns,
+    )
     workspace = FixtureDebugWorkspace(
         settings, FixtureControlLease(), profile_store=profile_store,
         calibration_store=FixtureCalibrationStore(tmp_path / "calibrations"),
@@ -501,9 +505,15 @@ def test_workspace_alignment_flows_through_existing_worker_and_feedback(qapp, tm
 
     def finish_target(pose):
         pulses = solve_actuator_targets(config, pose).pulses
+        # 回中时旧脉冲也可能等于目标，只从发送后首个新反馈开始计算静止窗口。
+        previous_ns = controller.snapshot.feedback_monotonic_ns
         feedback(pulses)
-        assert _wait_until(qapp, lambda: controller.snapshot.actual_pulses == pulses)
-        time.sleep(0.026)
+        assert _wait_until(qapp, lambda: controller.snapshot.feedback_monotonic_ns > previous_ns)
+        first = controller.snapshot
+        assert first.actual_pulses == pulses
+        assert workspace._confirmed_motion_pose is None
+        end_ns = first.feedback_monotonic_ns + config.stationary_window_ms * 1_000_000
+        assert _wait_until(qapp, lambda: time.monotonic_ns() >= end_ns)
         feedback(pulses)
         assert _wait_until(qapp, lambda: workspace._confirmed_motion_pose is not None)
 

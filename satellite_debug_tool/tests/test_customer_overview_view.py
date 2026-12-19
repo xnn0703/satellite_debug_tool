@@ -1657,3 +1657,43 @@ def test_overview_device_time_uses_reported_zone_and_status(app, monkeypatch, mo
         view.close()
         view.deleteLater()
         manager.set_preference(previous)
+
+
+def test_narrow_overview_reflows_from_wide_card_and_header_minimums(app) -> None:
+    """模拟长模式名和较宽的单卡最小尺寸，宽窗缩小时本轮布局即完成分行。"""
+    live = _LiveDouble()
+    live.products.feed(ServiceIdentity(1, 100, 0x17, "UFD45", "S1", "0.0.47", "", 11))
+    temperatures = tuple(
+        ServiceMonitorTemperature(key, MonitorTemperatureSource.SOURCE_PENDING, False, 0, 0.0)
+        for key in (MonitorTemperatureId.ACU, MonitorTemperatureId.LNB, MonitorTemperatureId.ARRAY)
+    )
+    live.products.feed(ServiceDeviceMonitor(1, 200, temperatures, tuple(
+        ServiceMonitorFan(index, MonitorFanMetric.PWM, MonitorFanStatus.READY, True, 200, 100)
+        for index in (1, 2)
+    )))
+    view = CustomerOverviewView(live, _SettingsDouble(), enable_3d=False, enable_external_power=False)
+    try:
+        view.resize(1440, 920)
+        view.show()
+        view.refresh()
+        view._state_group_title.setMinimumWidth(360)
+        view._data_group_title.setMinimumWidth(400)
+        assert len(view._component_cards) == 5
+        for item in view._component_cards:
+            item.setMinimumWidth(194)
+        app.processEvents()
+        for width in (790, 1440):
+            view.resize(width, 920)
+            app.processEvents()
+            left, right = view._state_group_layout.geometry(), view._data_group_layout.geometry()
+            if width == 790:
+                assert view.width() == width
+                assert left.bottom() < right.top()
+                assert view._component_columns == 3
+            else:
+                assert left.right() < right.left()
+                assert view._component_columns == 5
+            assert view._data_group_title.width() >= 400
+    finally:
+        view.close()
+        view.deleteLater()
