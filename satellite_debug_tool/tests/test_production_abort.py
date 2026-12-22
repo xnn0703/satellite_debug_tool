@@ -114,7 +114,7 @@ def test_actual_button_remains_responsive_and_refresh_preserves_abort(qapplicati
     assert workspace.batch['status'] == 'ready'
     gate.set()
     until(qapplication_session, lambda: workspace.batch['status'] == 'aborted')
-    until(qapplication_session, lambda: not workspace._abort_archive.isRunning())
+    until(qapplication_session, lambda: not workspace.archive_active)
     assert workspace._execution_hardware is None
     assert workspace._production_power_worker is None
     workspace.close()

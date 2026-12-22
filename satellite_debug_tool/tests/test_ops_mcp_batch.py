@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -79,6 +78,7 @@ def test_mcp_batch_reads_leave_workspace_and_home_untouched(tmp_path, monkeypatc
 
 
 def test_mcp_batch_formal_lifecycle(tmp_path, monkeypatch, qapplication_session) -> None:
+    from PySide6.QtCore import QEvent
     from satellite_debug_tool.ui.production_workspace import ProductionWorkspace
 
     settings = _settings(tmp_path, monkeypatch)
@@ -125,10 +125,13 @@ def test_mcp_batch_formal_lifecycle(tmp_path, monkeypatch, qapplication_session)
             handler.dispatch("batch_abort", {"batch_id": "other"})
         window.production_entry_blocked = True
         status = handler.dispatch("batch_abort", {"batch_id": "M92-test"})
-        deadline = time.monotonic() + 5
-        while ws._batch_cleanup_active() and time.monotonic() < deadline:
-            qapplication_session.processEvents()
-            time.sleep(0.005)
+        assert ws._abort_coordinator._cleanup.wait(5000)
+        qapplication_session.sendPostedEvents(ws._abort_coordinator, QEvent.Type.MetaCall)
+        assert ws._archive_worker.wait(5000)
+        assert handler.dispatch("batch_status", {})["archive_active"]
+        with pytest.raises(ValueError, match="batch_busy"):
+            handler.dispatch("batch_next", {"batch_id": "M92-test"})
+        qapplication_session.sendPostedEvents(ws, QEvent.Type.MetaCall)
         status = handler.dispatch("batch_status", {})
         assert status["batch"]["status"] == "aborted"
         assert status["abort_state"] == "aborted" and not status["archive_active"]
@@ -137,7 +140,6 @@ def test_mcp_batch_formal_lifecycle(tmp_path, monkeypatch, qapplication_session)
         assert ws.shutdown()
         qapplication_session.processEvents()
         ws.deleteLater()
-        from PySide6.QtCore import QEvent
         qapplication_session.sendPostedEvents(ws, QEvent.Type.DeferredDelete)
 
 

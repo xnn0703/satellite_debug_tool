@@ -568,8 +568,11 @@ def test_visual_batch_start_uses_selected_power_profile_and_exact_participants(
         qapplication_session.processEvents()
         time.sleep(0.005)
     assert workspace.batch["status"] == BatchStatus.ABORTED.value
-    if workspace._abort_archive is not None:
-        assert workspace._abort_archive.wait(5000)
+    deadline = time.monotonic() + 5
+    while workspace.archive_active and time.monotonic() < deadline:
+        qapplication_session.processEvents()
+        time.sleep(.005)
+    assert not workspace.archive_active
     summary = json.loads(
         (workspace.batch_output_dir / "power_supply_summary.json").read_text(
             encoding="utf-8"
@@ -641,9 +644,10 @@ def test_power_preparation_starts_with_offline_devices_and_ready_batch_can_abort
         time.sleep(.005)
     assert workspace.batch['status'] == 'aborted'
     deadline = time.monotonic() + 3
-    while workspace._abort_archive.isRunning() and time.monotonic() < deadline:
+    while workspace.archive_active and time.monotonic() < deadline:
         qapplication_session.processEvents()
         time.sleep(.005)
+    assert not workspace.archive_active
     workspace.close()
     workspace.deleteLater()
     from PySide6.QtCore import QCoreApplication, QEvent

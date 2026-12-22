@@ -656,12 +656,10 @@ def test_one_online_device_can_start_and_late_device_does_not_join(
 
     workspace.abort_batch()
     deadline = time.monotonic() + 5
-    while (workspace._abort_coordinator.active or
-           (workspace._abort_archive is not None and workspace._abort_archive.isRunning())) and time.monotonic() < deadline:
+    while workspace._batch_cleanup_active() and time.monotonic() < deadline:
         qapp.processEvents()
         time.sleep(.002)
-    assert not workspace._abort_coordinator.active
-    assert workspace._abort_archive is None or not workspace._abort_archive.isRunning()
+    assert not workspace._batch_cleanup_active()
     assert workspace.shutdown()
     workspace.close()
 
@@ -726,12 +724,23 @@ def test_vehicle_only_start_reads_sn_and_uid_without_bench_or_previous_batch(
     attempt, = workspace.result_store.list_attempts(batch_id)
     assert attempt["test_id"] == "locked_drive"
     workspace.abort_batch()
-    deadline = time.monotonic() + 5
-    while (workspace._abort_coordinator.active or
-           (workspace._abort_archive is not None and workspace._abort_archive.isRunning())) and time.monotonic() < deadline:
-        qapp.processEvents()
-        time.sleep(.002)
-    qapp.processEvents()
+    from PySide6.QtCore import QEvent
+
+    # 分步投递主线程事件，确定性覆盖归档线程退出后、索引回调前的窗口。
+    coordinator = workspace._abort_coordinator
+    assert coordinator._cleanup.wait(5000)
+    qapp.sendPostedEvents(coordinator, QEvent.Type.MetaCall)
+    assert coordinator.state.value == "aborted", coordinator.error
+    assert workspace._archive_worker.wait(5000)
+    assert workspace._batch_cleanup_active()
+    assert not (workspace.batch_output_dir / "batch_archive_index.json").exists()
+    assert not workspace.confirm_shutdown()
+    assert not workspace.shutdown()
+    workspace._prepare_next_batch()
+    assert workspace.batch["batch_id"] == batch_id
+    qapp.sendPostedEvents(workspace, QEvent.Type.MetaCall)
+    assert not workspace._batch_cleanup_active()
+    assert not workspace._archive_retry_required, workspace._footer_status.text()
     index = json.loads((workspace.batch_output_dir / "batch_archive_index.json").read_text())
     assert index["stage"] == "vehicle"
     assert index["devices"][0]["serial_number"] == "AFD01C-READBACK"
@@ -1124,9 +1133,9 @@ def test_hidden_production_workspace_toggles_without_changing_engineering_tabs(
     qapp.processEvents()
 
 
-@pytest.mark.parametrize("restore_pending", (False, True))
+@pytest.mark.parametrize("flow", ("normal", "restore", "power_failure"))
 def test_complete_batch_archives_reports_in_background(
-    qapp, settings, tmp_path: Path, monkeypatch, restore_pending: bool,
+    qapp, settings, tmp_path: Path, monkeypatch, flow: str,
 ) -> None:
     """完成收尾立即返回；报告归档在后台 worker 完成，期间入口被守卫。"""
 
@@ -1191,7 +1200,7 @@ def test_complete_batch_archives_reports_in_background(
     workspace._batch_coordinator._batch = store.get_batch("BATCH-BG")
     try:
         with monkeypatch.context() as scoped:
-            if restore_pending:
+            if flow == "restore":
                 pending = SimpleNamespace(
                     serial_number=serial, endpoint=("192.168.1.12", 4004), slot=1,
                     state=DeviceSessionState.IDENTIFIED, recording_armed=True,
@@ -1203,8 +1212,12 @@ def test_complete_batch_archives_reports_in_background(
 
                 scoped.setattr(workspace._fleet, "sessions", lambda: (pending,))
                 scoped.setattr(workspace._fleet, "finalize_recordings", finalize)
-            workspace._begin_complete_batch(source="auto")
-            if restore_pending:
+            if flow == "power_failure":
+                workspace._on_production_power_failed("power fault", (), "test-power")
+                assert workspace.batch["status"] == BatchStatus.INCOMPLETE.value
+            else:
+                workspace._begin_complete_batch(source="auto")
+            if flow == "restore":
                 assert workspace.batch["status"] == BatchStatus.RUNNING.value
                 assert workspace._archive_worker is None
                 assert workspace._pending_complete_source == "auto"
@@ -1215,18 +1228,16 @@ def test_complete_batch_archives_reports_in_background(
                 QCoreApplication.processEvents()
 
         assert workspace._archive_worker is not None
-        assert workspace._archive_worker.isRunning()
+        assert workspace._archive_worker.wait(10000)
+        assert workspace._batch_cleanup_active()
+        assert not workspace.confirm_shutdown()
+        assert not workspace.shutdown()
         with pytest.raises(ResultStoreError):
             workspace.complete_batch()
 
-        deadline = __import__("time").monotonic() + 10
-        while (
-            workspace._archive_worker is not None
-            and __import__("time").monotonic() < deadline
-        ):
-            QCoreApplication.processEvents()
-        assert workspace._archive_worker is None
         from PySide6.QtCore import QEvent
+        QCoreApplication.sendPostedEvents(workspace, QEvent.Type.MetaCall)
+        assert not workspace.archive_active
         for _ in range(3):
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             QCoreApplication.processEvents()
@@ -1234,10 +1245,12 @@ def test_complete_batch_archives_reports_in_background(
         expected = tr(
             "Batch completed; generated {count} device archive(s).", count=1
         )
+        if flow == "power_failure":
+            expected = tr("Device report archives are ready.")
         assert workspace._footer_status.text() == expected
         summary = json.loads((output / "batch_summary.json").read_text(encoding="utf-8"))
         assert summary["batch_id"] == "BATCH-BG"
-        assert summary["status"] == BatchStatus.COMPLETED.value
+        assert summary["status"] == (BatchStatus.INCOMPLETE if flow == "power_failure" else BatchStatus.COMPLETED).value
         assert summary["reports"][0]["serial_number"] == serial
         assert summary["reports"][0]["document_path"].endswith(".docx")
     finally:

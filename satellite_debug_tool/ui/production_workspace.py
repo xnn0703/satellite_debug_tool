@@ -168,7 +168,6 @@ class ProductionWorkspace(QWidget):
         self._abort_coordinator = ProductionAbortCoordinator(self)
         self._abort_coordinator.changed.connect(self._render_abort)
         self._abort_coordinator.settled.connect(self._on_abort_settled)
-        self._abort_archive = None
         self._archive_worker: Optional[ProductionCleanupWorker] = None
         self._archive_retry_required = False
         self._pending_complete_source = ""
@@ -2424,14 +2423,7 @@ class ProductionWorkspace(QWidget):
         if self._fleet is not None:
             self._fleet.finalize_recordings(wait_for_capture_restore=False)
         self._batch_state.setText(tr("Batch incomplete"))
-        if self._batch is not None:
-            self._start_archive_worker(
-                {
-                    "batch_id": self._batch["batch_id"],
-                    "service": self._report_service(),
-                    "batch_status": self._batch["status"],
-                }
-            )
+        self._archive_terminal_batch()
         self._show_execution_message(self._footer_status.text(), title_source=tr_source("Batch incomplete"))
         self._render_steps()
         self._update_start_gate()
@@ -2489,12 +2481,7 @@ class ProductionWorkspace(QWidget):
             self._batch_coordinator.mark_incomplete()
             if self._fleet is not None:
                 self._fleet.finalize_recordings(wait_for_capture_restore=False)
-            try:
-                self._archive_terminal_batch()
-            except (ResultStoreError, OSError, ValueError) as exc:
-                self.append_event(
-                    tr("Evidence archive failed: {details}", details=str(exc))
-                )
+            self._archive_terminal_batch()
         else:
             self._batch_coordinator.cancel_start_reservation()
         self._footer_status.setText(
@@ -2906,20 +2893,34 @@ class ProductionWorkspace(QWidget):
     def _on_complete_batch(self) -> None:
         if self._archive_retry_required and self._batch is not None and not self._batch_cleanup_active():
             self._complete_source = "manual"
+            self._archive_terminal_batch()
+            return
+        self._begin_complete_batch(source="manual")
+
+    def _archive_terminal_batch(self) -> None:
+        if self._batch is None or self.archive_active:
+            return
+        try:
             self._start_archive_worker({
                 "service": self._report_service(), "batch_id": self._batch["batch_id"],
                 "batch_status": self._batch["status"],
             })
-            return
-        self._begin_complete_batch(source="manual")
+        except (ResultStoreError, OSError, ValueError) as exc:
+            self._archive_retry_required = True
+            self.append_event(tr("Evidence archive failed: {details}", details=str(exc)))
+            self._update_start_gate()
+
+    @property
+    def archive_active(self) -> bool:
+        """从启动归档到主线程处理完索引和结果，工作区持续持有该任务。"""
+        return self._archive_worker is not None
 
     def _batch_cleanup_active(self) -> bool:
         return (
             self._abort_coordinator.active
             or self._preparation.state is PreparationState.WAITING_DEVICES
             or bool(self._pending_complete_source)
-            or self._archive_worker is not None
-            or self._abort_archive is not None
+            or self.archive_active
         )
 
     @Slot()
@@ -2980,7 +2981,7 @@ class ProductionWorkspace(QWidget):
 
         if self._execution is not None and self._execution.active:
             raise ResultStoreError("automatic execution is active")
-        if self._archive_worker is not None and self._archive_worker.isRunning():
+        if self.archive_active:
             raise ResultStoreError("report generation is already running")
         self._stop_execution()
         if self._fleet is not None:
@@ -3054,7 +3055,7 @@ class ProductionWorkspace(QWidget):
             report_progress=True,
         )
         worker.progress.connect(self._on_archive_progress)
-        worker.finished.connect(lambda: self._on_archive_finished(worker))
+        worker.finished.connect(self._on_archive_finished)
         worker.batch_status = context.get("batch_status", "")
         worker.manual_source = self._complete_source == "manual"
         self._archive_worker = worker
@@ -3085,12 +3086,22 @@ class ProductionWorkspace(QWidget):
             "document": tr("Writing report document"),
         }.get(stage, stage)
 
-    def _on_archive_finished(self, worker: ProductionCleanupWorker) -> None:
-        if self._archive_worker is not worker:
-            worker.deleteLater()
+    @Slot()
+    def _on_archive_finished(self) -> None:
+        worker = self._archive_worker
+        if worker is None or self.sender() is not worker:
             return
+        try:
+            self._apply_archive_result(worker)
+        finally:
+            self._release_archive(worker)
+
+    def _release_archive(self, worker: ProductionCleanupWorker) -> None:
         self._archive_worker = None
         worker.deleteLater()
+        self._update_start_gate()
+
+    def _apply_archive_result(self, worker: ProductionCleanupWorker) -> None:
         error = worker.error
         if error:
             self._archive_retry_required = True
@@ -3098,7 +3109,6 @@ class ProductionWorkspace(QWidget):
             self._footer_status.setText(message)
             self.append_event(message)
             self.status_message.emit(message, 8000)
-            self._update_start_gate()
             return
         artifacts = list(worker.result or [])
         try:
@@ -3108,7 +3118,6 @@ class ProductionWorkspace(QWidget):
             message = tr("Evidence archive failed: {details}", details=str(exc))
             self._footer_status.setText(message)
             self.status_message.emit(message, 8000)
-            self._update_start_gate()
             return
         if worker.batch_status == BatchStatus.COMPLETED.value:
             message = tr(
@@ -3121,7 +3130,6 @@ class ProductionWorkspace(QWidget):
         if worker.manual_source:
             self.status_message.emit(message, 6000)
         self._complete_source = ""
-        self._update_start_gate()
 
     def _write_batch_summary(self, artifacts) -> None:
         if self._batch is None:
@@ -3249,9 +3257,9 @@ class ProductionWorkspace(QWidget):
             self._fleet.finalize_recordings(wait_for_capture_restore=False)
         service = self._report_service()
         batch_id = batch["batch_id"]
-        self._abort_archive = ProductionCleanupWorker(lambda: service.archive_batch(batch_id), parent=self)
-        self._abort_archive.finished.connect(self._on_abort_archive_finished)
-        self._abort_archive.start()
+        self._archive_worker = ProductionCleanupWorker(lambda: service.archive_batch(batch_id), parent=self)
+        self._archive_worker.finished.connect(self._on_abort_archive_finished)
+        self._archive_worker.start()
         self._fixture_page_button.setEnabled(True)
         self._power_page_button.setEnabled(True)
         self._batch_state.setText(tr("Batch aborted"))
@@ -3268,23 +3276,23 @@ class ProductionWorkspace(QWidget):
 
     @Slot()
     def _on_abort_archive_finished(self) -> None:
-        worker = self._abort_archive
-        if worker is None:
+        worker = self._archive_worker
+        if worker is None or self.sender() is not worker:
             return
-        self._abort_archive = None
-        worker.deleteLater()
         try:
-            self._write_portable_index(tuple(worker.result or ()))
-        except (OSError, ValueError, ResultStoreError) as exc:
-            self._archive_retry_required = True
-            self._on_fleet_error(str(exc))
-        if worker.error:
-            self._archive_retry_required = True
-            message = tr("Evidence archive failed: {details}", details=worker.error)
-            self.append_event(message)
-            self._footer_status.setText(message)
-            self.status_message.emit(message, 8000)
-        self._update_start_gate()
+            try:
+                self._write_portable_index(tuple(worker.result or ()))
+            except (OSError, ValueError, ResultStoreError) as exc:
+                self._archive_retry_required = True
+                self._on_fleet_error(str(exc))
+            if worker.error:
+                self._archive_retry_required = True
+                message = tr("Evidence archive failed: {details}", details=worker.error)
+                self.append_event(message)
+                self._footer_status.setText(message)
+                self.status_message.emit(message, 8000)
+        finally:
+            self._release_archive(worker)
 
     def _on_identity_conflict(self, details: str) -> None:
         message = tr("Identity conflict: {details}", details=details)
@@ -3357,9 +3365,7 @@ class ProductionWorkspace(QWidget):
             return
 
     def shutdown(self) -> bool:
-        if self._abort_coordinator.active or (self._abort_archive is not None and self._abort_archive.isRunning()):
-            return False
-        if self._archive_worker is not None and self._archive_worker.isRunning():
+        if self._abort_coordinator.active or self.archive_active:
             return False
         if self._production_power_worker is not None:
             self._production_power_worker.request_verified_off()
@@ -3382,10 +3388,10 @@ class ProductionWorkspace(QWidget):
         return True
 
     def confirm_shutdown(self) -> bool:
-        if self._abort_coordinator.active or (self._abort_archive is not None and self._abort_archive.isRunning()):
+        if self._abort_coordinator.active:
             self._footer_status.setText(tr("Batch cleanup is active; waiting for evidence finalization."))
             return False
-        if self._archive_worker is not None and self._archive_worker.isRunning():
+        if self.archive_active:
             self._footer_status.setText(tr("Device report generation is running; retry exit after it completes"))
             return False
         if (

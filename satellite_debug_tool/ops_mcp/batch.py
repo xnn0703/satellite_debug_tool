@@ -152,7 +152,7 @@ class Handler:
             "fixture_owners": workspace._fixture_runtime.ownership_snapshot(),
             "fixtures": [asdict(workspace._fixture_runtime.fact(name))
                          for name in ("motion", "reference", "power", "vehicle")],
-            "archive_active": workspace._archive_worker is not None or workspace._abort_archive is not None,
+            "archive_active": workspace.archive_active,
             "archive_retry_required": workspace._archive_retry_required,
             "identity_checks": dict(workspace._identity_checks),
             "expected_operator_action": expected.value if expected else None,
