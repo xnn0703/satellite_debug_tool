@@ -68,8 +68,10 @@ def host(qapplication_session, tmp_path, monkeypatch, request):
     assert bundle.binding.attach()
     runtime = bundle.binding.runtime
 
-    def feed(*records):
-        dg = EndpointDatagram(EP, b"", time.time_ns(), time.monotonic_ns())
+    def feed(*records, received=None):
+        stamp = received or (time.time_ns(), time.monotonic_ns())
+        # 已解码入口仍按时间与载荷去重。同一时钟刻度内的不同报告须保留各自的内容。
+        dg = EndpointDatagram(EP, repr(records).encode("utf-8"), *stamp)
         runtime.feed_decoded_datagram(dg, records)
 
     def wire(data):
@@ -165,8 +167,9 @@ def test_mount_restart_retains_owner(host):
     host.runtime.refresh_presence(time.monotonic() + 100)
     assert gate.state == RuntimeOperationGateState.VERIFYING_RETURN
     epoch = host.runtime.core.product_store.telemetry_epoch
+    tick = (time.time_ns(), time.monotonic_ns())
     for timestamp in (1000, 1100, 1200):
-        host.feed(_fast(timestamp, 0))
+        host.feed(_fast(timestamp, 0), received=tick)
     assert host.runtime.core.product_store.telemetry_epoch == epoch + 1
     assert gate.state == RuntimeOperationGateState.VERIFYING_RETURN
     host.feed(host.meta, _identity(1250), _nav(1250), _mount(1250, 12.))
@@ -209,10 +212,11 @@ def test_weak_scan_needs_matching_readback(host):
     command = host.call("maintenance_set_weak_scan", dict(TARGET, enabled=True))
     query = dict(KEY, operation_id=command["operation_id"])
     rid = command["request_id"]
+    tick = (time.time_ns(), time.monotonic_ns())
     host.feed(ServiceControlResponse(1, rid, ServiceControlOp.SET_WEAK_SCAN, 0, 0, 0, 0, 0, 0, 0, False),
-              ServiceWeakScan(1, 11, rid ^ 1, 1, True, 0, 100, 100))
+              ServiceWeakScan(1, 11, rid ^ 1, 1, True, 0, 100, 100), received=tick)
     assert host.call("device_operation_status", query)["status"] == "waiting_readback"
-    host.feed(ServiceWeakScan(1, 12, rid, 1, True, 0, 100, 200))
+    host.feed(ServiceWeakScan(1, 12, rid, 1, True, 0, 100, 200), received=tick)
     assert host.call("device_operation_status", query)["status"] == "applied"
     assert host.call("maintenance_status", KEY)["weak_scan"]["effective_ms"] == 200
 

@@ -9,6 +9,7 @@ import tempfile
 from types import SimpleNamespace
 
 import pytest
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QMessageBox
 
 from satellite_debug_tool.core.config import Settings, SettingsSaveError
@@ -20,7 +21,9 @@ from satellite_debug_tool.ui.settings_dialog import SettingsDialog, SETTINGS_SCO
 
 
 @pytest.fixture
-def settings(tmp_path, monkeypatch):
+def settings(tmp_path, monkeypatch, qapplication_session):
+    # 离线测试没有 app.exec() 主循环。在下一次全局换肤前完成已关闭窗口的销毁。
+    qapplication_session.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     with tempfile.TemporaryDirectory(dir=None if os.name == "nt" else "/tmp") as root:
         monkeypatch.setattr(protocol, "registry_dir", lambda: Path(root))
         monkeypatch.setattr(sys, "argv", ["ops"])
@@ -30,6 +33,7 @@ def settings(tmp_path, monkeypatch):
             sock.bind(("127.0.0.1", 0))
             result.set("device_udp.local_port", sock.getsockname()[1])
         yield result
+        qapplication_session.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def call(window, method, **params):
