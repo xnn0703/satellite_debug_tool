@@ -712,6 +712,8 @@ class FixtureDebugWorkspace(QWidget):
         self._session_accepting_frames = False
         self._evidence_ready = True
         self._control_session_id = ""
+        self.last_session_result = None
+        self.control_error = ""
         self._targets: deque[TimedAttitude] = deque(maxlen=1)
         # Calibration needs only a recent capture window. Full measurements and
         # comparisons are persisted by FixtureSessionRecorder.
@@ -1690,21 +1692,40 @@ class FixtureDebugWorkspace(QWidget):
         except (FixtureLeaseError, FixtureProfileError, MotionPlatformError, OSError, RuntimeError) as exc:
             self._show_error(str(exc))
 
-    def start_engineering_session(self, *, qualification: bool = False) -> Path:
+    def start_agent_session(self, *, area_clear: bool, emergency_stop_available: bool,
+                            fixture_secured: bool) -> Path:
+        """由本次明确给出的三项现场事实建立工程会话，沿用共享的门禁与证据。"""
+        checks = (area_clear, emergency_stop_available, fixture_secured)
+        if self.session_active or self._ms_worker is not None or self._qualification_start_pending:
+            raise MotionPlatformError("fixture is busy")
+        if len(self._safety_checks) != len(checks) or any(value is not True for value in checks):
+            raise MotionPlatformError("all motion safety confirmations are required")
+        for check, confirmed in zip(self._safety_checks, checks):
+            check.setChecked(confirmed)
+        try:
+            return self.start_engineering_session(agent=True)
+        except Exception:
+            self.clear_safety_confirmation()
+            raise
+
+    def start_engineering_session(self, *, qualification: bool = False, agent: bool = False) -> Path:
         if self._profile is None:
             raise FixtureProfileError("no fixture profile is selected")
         if not all(check.isChecked() for check in self._safety_checks):
             raise MotionPlatformError("all motion safety confirmations are required")
         if self._fixture_runtime is not None and self._fixture_runtime.network is not None:
             profile = self._profile
-            self._fixture_runtime.network.require(self, profile)
+            if agent:
+                self._fixture_runtime.network.require_ready(profile)
+            else:
+                self._fixture_runtime.network.require(self, profile)
             if self._profile is not profile or not all(check.isChecked() for check in self._safety_checks):
                 raise MotionPlatformError(tr("Platform setup changed. Start again."))
         if qualification:
             self._require_qualification_reference()
         context = self._session_coordinator.begin(
             self._profile,
-            operator=str(self._settings.get("production.last_operator", "") or ""),
+            operator="MCP" if agent else str(self._settings.get("production.last_operator", "") or ""),
             raw_enabled=bool(self._reference_lease and self._reference_lease.record_raw),
         )
         recorder = context.recorder
@@ -1743,6 +1764,8 @@ class FixtureDebugWorkspace(QWidget):
         if recorder.binary.raw_enabled and self._ms_worker is not None:
             self._ms_worker.set_raw_sink(recorder.record_raw)
         self._control_session_id = context.session_dir.name
+        self.last_session_result = None
+        self.control_error = ""
         self._targets.clear()
         self._measurements.clear()
         self._reset_attitude_source()
@@ -2033,12 +2056,15 @@ class FixtureDebugWorkspace(QWidget):
         except MotionPlatformError as exc:
             self._show_error(str(exc))
 
-    def _stop_sequence(self) -> None:
+    def _stop_sequence(self, *, request_id: str = "") -> None:
         self._stop_outer_loop()
         control = self._control
         if control is not None:
             try:
-                control.request_soft_center()
+                if request_id:
+                    control.request_soft_center(request_id=request_id)
+                else:
+                    control.request_soft_center()
             except MotionPlatformError as exc:
                 self._show_error(str(exc))
                 return
@@ -2367,6 +2393,8 @@ class FixtureDebugWorkspace(QWidget):
             )
 
     def _on_control_failed(self, request_id: str, details: str) -> None:
+        if not request_id:
+            self.control_error = details
         self._pending_command = None
         self._pending_snapshot = None
         if self._geo_dialog is not None:
@@ -2878,6 +2906,7 @@ class FixtureDebugWorkspace(QWidget):
             self._finish_after_control()
 
     def _on_session_finalized(self, result) -> None:
+        self.last_session_result = (self._control_session_id, result.status, "")
         if self._qualification_export_pending:
             try:
                 archive_path = create_fixture_session_zip(result.session_dir)
@@ -2904,6 +2933,7 @@ class FixtureDebugWorkspace(QWidget):
         self._release_session_state()
 
     def _on_session_finalize_failed(self, details: str) -> None:
+        self.last_session_result = (self._control_session_id, "failed", details)
         self._append_event_display(
             tr("Session finalization failed: {details}", details=details)
         )

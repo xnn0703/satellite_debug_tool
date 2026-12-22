@@ -61,6 +61,12 @@ SATELLITE_DEBUG_LOCALE=en_US python3 -m satellite_debug_tool.main
 SATELLITE_DEBUG_LOCALE=zh_CN python3 -m satellite_debug_tool.main
 ```
 
+## 运维版 MCP 设备、工装与自动化控制
+
+完成一次 [Codex 配置](doc/ops_mcp_guide.md#首次配置)后，正常启动源码运维版即可。可以直接说“用 satellite-ops 连接 192.168.251.12，设备 UDP 端口 4004，核对 SN 和锁定状态”。Agent 可配置和连接最多四台设备、查总览和 SNR 统计、独立连接 TCP 或串口 Shell 发单行命令。支持工程 App 和认证客户包升级、射频、维护、Modem、网络测试、外接电源、摇摆台、MS-6222、SDB 录制、自动化批次和离线回放。
+
+**默认允许同一系统账号下的本机进程执行完整控制，包括发射、升级、重启、供断电和机械运动。** 运维版设置可切换下次启动权限。启动时加 `--mcp` 限定本次只读，加 `--mcp-shell` 本次开放全部。详见[使用说明](doc/ops_mcp_guide.md)、[升级记录](doc/M91_ops_mcp_ota_dev_log.md)和[控制接口验证](doc/M92_ops_mcp_controls_dev_log.md)。
+
 ## 运行测试
 
 ```bash

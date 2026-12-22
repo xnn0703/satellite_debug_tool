@@ -294,8 +294,19 @@ class TestSerialShellLink:
             os.close(master)
             os.close(slave)
 
+    def test_short_write_is_a_link_failure(self):
+        stream = Mock()
+        stream.write.return_value = 1
+        link = SerialShellLink("COM7", 115200)
+        link._serial = stream
+        with pytest.raises(ShellLinkError, match="short write"):
+            link.send(b"status\r")
+        stream.write.assert_called_once()
+        stream.close.assert_called_once()
+
     def test_send_submits_bytes_without_draining(self):
         stream = Mock()
+        stream.write.return_value = 3
         link = SerialShellLink("/dev/cu.test", 115200)
         link._serial = stream
         link.send(b"rb\r")

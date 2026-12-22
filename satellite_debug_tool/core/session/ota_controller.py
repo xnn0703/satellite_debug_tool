@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 import logging
+import operator
 import time
 from typing import Any, Optional
 import zlib
@@ -272,6 +273,8 @@ class OtaController(QObject):
         self,
         data: bytes,
         filename: str,
+        *,
+        expected_build: str = "",
     ) -> OtaArtifactToken | None:
         """Select immutable raw bytes for the explicitly engineering-only flow."""
 
@@ -279,6 +282,7 @@ class OtaController(QObject):
             source=OtaArtifactSource.ENGINEERING_RAW,
             data=data,
             filename=filename,
+            target_version=expected_build,
         )
 
     def configure_verified_package(
@@ -419,10 +423,10 @@ class OtaController(QObject):
             and artifact is not None
             and endpoint == artifact.scope.endpoint
         ):
-            if not self._operation_gateway.try_acquire_operation(
-                self._lease_token,
-                purpose="ota-return-verification",
-            ):
+            # 本次回读只采信当前代际，不能把重启前的旧包与返回后的身份拼接。
+            self._returned_firmware_facts.clear()
+            self._returned_identity_fact_names.clear()
+            if not self._operation_gateway.retain_return_verification(self._lease_token):
                 self._finish_unknown(
                     OtaStatus.TRANSACTION_ACTIVE,
                     "OTA return verification could not retain its operation owner",
@@ -601,13 +605,13 @@ class OtaController(QObject):
             return
         before = self._firmware_before or "?"
         self._known_debug_enabled = False
-        if artifact.source is OtaArtifactSource.VERIFIED_PACKAGE:
+        if artifact.target_version:
+            # 加密包以认证的语义版本为准。绑定构建的工程镜像要求每个来源回报完整版本串。
+            matches = (self._versions_equal if artifact.source is OtaArtifactSource.VERIFIED_PACKAGE
+                       else operator.eq)
             returned_versions = self._returned_firmware_values(artifact.scope)
-            if all(
-                self._versions_equal(artifact.target_version, value)
-                for value in returned_versions
-            ):
-                if self._versions_equal(artifact.target_version, before):
+            if all(matches(artifact.target_version, value) for value in returned_versions):
+                if matches(artifact.target_version, before):
                     self._finish_unknown(
                         OtaStatus.APPLICATION_UNCONFIRMED,
                         "OTA package application was not independently confirmed",
@@ -1083,6 +1087,13 @@ class OtaController(QObject):
             self._finish(OtaStatus.NO_FILE)
             return
         self._response_timer.stop()
+        if not self._operation_gateway.retain_return_verification(self._lease_token):
+            self._finish_unknown(
+                OtaStatus.TRANSACTION_ACTIVE,
+                "OTA return verification could not retain its operation owner",
+                restore_debug=False,
+            )
+            return
         self._set_state(OtaState.WAIT_REBOOT)
         self.progress_changed.emit(100)
         self._session.set_handshake_retries_paused(False)
@@ -1149,7 +1160,7 @@ class OtaController(QObject):
             )
             return
         returned = self._returned_firmware_value(artifact.scope)
-        if artifact.source is OtaArtifactSource.VERIFIED_PACKAGE:
+        if artifact.target_version:
             self._finish_unknown(
                 OtaStatus.TARGET_VERSION_NOT_CONFIRMED,
                 "OTA target version was not confirmed by returned firmware facts",

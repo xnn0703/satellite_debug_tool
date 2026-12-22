@@ -452,11 +452,13 @@ class IperfTestController(QObject):
             raise IperfValidationError("iperf3 does not support --json-stream")
         return version
 
-    def start(self, config: IperfTestConfig) -> None:
+    def start(self, config: IperfTestConfig, *, launch_by: Optional[float] = None) -> None:
         if self.active:
             raise IperfValidationError("an iperf3 test is already active")
         config.validate()
         self.inspect_executable(config.executable)
+        if launch_by is not None and time.monotonic() >= launch_by:
+            raise IperfValidationError("iperf_preflight_expired")
         if self._resource_claim is not None:
             self._resource_claim(config)
             self._resource_claimed = True

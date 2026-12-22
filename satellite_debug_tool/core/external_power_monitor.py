@@ -305,12 +305,12 @@ class ExternalPowerWorker(QThread):
         self._config = config
         self._session_factory = session_factory
         self._initial_generation = 0
-        self._actions: queue.Queue[tuple[ExternalPowerAction, str]] = queue.Queue()
+        self._actions: queue.Queue[tuple[ExternalPowerAction, str, Optional[int]]] = queue.Queue()
         self._release_requested = threading.Event()
         self._release_action_id = ""
 
-    def request_action(self, action: ExternalPowerAction, action_id: str) -> None:
-        self._actions.put((ExternalPowerAction(action), str(action_id).strip()))
+    def request_action(self, action: ExternalPowerAction, action_id: str, generation: Optional[int] = None) -> None:
+        self._actions.put((ExternalPowerAction(action), str(action_id).strip(), generation))
 
     def request_release_local(self, action_id: str) -> None:
         # 独立终止意图优先于尚未开始的控制动作；当前 SCPI 操作先完成。
@@ -346,7 +346,7 @@ class ExternalPowerWorker(QThread):
                 )
                 while not self.isInterruptionRequested() and not self._release_requested.is_set():
                     try:
-                        action, action_id = self._actions.get_nowait()
+                        action, action_id, expected_generation = self._actions.get_nowait()
                     except queue.Empty:
                         action = None
                     if self._release_requested.is_set():
@@ -355,6 +355,9 @@ class ExternalPowerWorker(QThread):
                         self.sample_ready.emit(session.read_sample(generation))
                     else:
                         try:
+                            # 请求在轮询期间入队，执行前确认仍是提交时的连接。
+                            if expected_generation is not None and expected_generation != generation:
+                                raise PowerSupplyError("power connection changed")
                             sample = session.execute(action, action_id, generation)
                         except (OSError, PowerSupplyError, ValueError) as exc:
                             self.action_finished.emit(
@@ -447,6 +450,7 @@ class ExternalPowerMonitor(QObject):
         self._pending_actions = 0
         self._local_hold = False
         self._last_generation = store.snapshot.generation
+        self.last_outcome: Optional[ExternalPowerActionOutcome] = None
 
     @property
     def host(self) -> str:
@@ -479,7 +483,9 @@ class ExternalPowerMonitor(QObject):
             and float(current_set_a) == self._current_set_a
         ):
             return
-        self._stop_worker()
+        if not self._stop_worker():
+            raise PowerSupplyError("power monitor is still stopping")
+        self.last_outcome = None
         self._host = normalized
         self._voltage_set_v = float(voltage_set_v)
         self._current_set_a = float(current_set_a)
@@ -521,7 +527,7 @@ class ExternalPowerMonitor(QObject):
         self._active = True
         self._sync_worker()
 
-    def release_local(self) -> None:
+    def release_local(self, action_id: str = "") -> None:
         if self._local_hold:
             return
         self._local_hold = True
@@ -533,11 +539,11 @@ class ExternalPowerMonitor(QObject):
         worker = self._worker
         if worker is None or not worker.isRunning():
             self._on_action_finished(ExternalPowerActionOutcome(
-                ExternalPowerAction.RELEASE_LOCAL, "", False,
+                ExternalPowerAction.RELEASE_LOCAL, action_id, False,
                 error="power supply connection is unavailable",
             ))
             return
-        worker.request_release_local(f"local-{time.time_ns()}")
+        worker.request_release_local(action_id or f"local-{time.time_ns()}")
 
     def shutdown(self, timeout_ms: int = 5000) -> bool:
         self._active = False
@@ -545,7 +551,7 @@ class ExternalPowerMonitor(QObject):
 
     def request_action(self, action: ExternalPowerAction, action_id: str = "") -> None:
         if action is ExternalPowerAction.RELEASE_LOCAL:
-            self.release_local()
+            self.release_local(action_id)
             return
         worker = self._worker
         if self._local_hold:
@@ -554,7 +560,7 @@ class ExternalPowerMonitor(QObject):
             raise PowerSupplyError("external power supply is not connected")
         token = str(action_id).strip() or f"customer-{time.time_ns()}"
         self._pending_actions += 1
-        worker.request_action(action, token)
+        worker.request_action(action, token, self._store.snapshot.generation)
 
     def _sync_worker(self) -> None:
         if self._local_hold or not self._active or not self._host or self._worker is not None:
@@ -626,6 +632,7 @@ class ExternalPowerMonitor(QObject):
         elif self._local_hold:
             return
         self._pending_actions = max(0, self._pending_actions - 1)
+        self.last_outcome = outcome
         self.action_finished.emit(outcome)
 
 

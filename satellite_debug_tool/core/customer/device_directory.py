@@ -547,6 +547,7 @@ class CustomerDeviceDirectory(QObject):
         )
         gate_operation_busy = gate_state in {
             "MUTATING",
+            "VERIFYING_RETURN",
             "PRODUCTION_FROZEN",
             "TERMINATING",
         }
@@ -557,6 +558,7 @@ class CustomerDeviceDirectory(QObject):
         )
         derived_business = {
             "MUTATING": "OPERATION_BUSY",
+            "VERIFYING_RETURN": "OPERATION_BUSY",
             "PRODUCTION_FROZEN": "PRODUCTION_FROZEN",
             "TERMINATING": "TERMINATING",
         }.get(gate_state, "")
@@ -691,10 +693,12 @@ class CustomerDeviceDirectory(QObject):
     def select(self, endpoint: Optional[Endpoint]) -> CustomerDeviceMutationResult:
         return self.select_endpoint(endpoint)
 
-    def add(self, endpoint: Endpoint) -> CustomerDeviceMutationResult:
+    def add(self, endpoint: Endpoint, *, select: bool = True) -> CustomerDeviceMutationResult:
         self._assert_open_and_mutable()
         normalized = normalize_customer_endpoint(endpoint)
         if normalized in self._configured_endpoints:
+            if not select:
+                return CustomerDeviceMutationResult("add", normalized, False)
             selected = self.select_endpoint(normalized)
             return CustomerDeviceMutationResult(
                 "add",
@@ -710,19 +714,20 @@ class CustomerDeviceDirectory(QObject):
         records = dict(self._records)
         records[normalized] = self._new_record(normalized)
         previous_active = self._active_endpoint
+        new_active = normalized if select or previous_active is None else previous_active
         try:
-            self._persist_configuration(new_endpoints, normalized, records)
+            self._persist_configuration(new_endpoints, new_active, records)
         except Exception:
             lease.release()
             raise
         self._configured_endpoints = tuple(new_endpoints)
         self._records = records
-        self._active_endpoint = normalized
+        self._active_endpoint = new_active
         self._leases[normalized] = lease
         self._wire_runtime(normalized)
         self.devices_changed.emit()
-        if previous_active != normalized:
-            self.active_endpoint_changed.emit(normalized)
+        if previous_active != new_active:
+            self.active_endpoint_changed.emit(new_active)
         return CustomerDeviceMutationResult(
             "add",
             normalized,
@@ -850,7 +855,7 @@ class CustomerDeviceDirectory(QObject):
         core_busy = bool(
             getattr(getattr(runtime, "core", None), "device_transaction_active", False)
         )
-        if gate_state in {"MUTATING", "PRODUCTION_FROZEN", "TERMINATING"}:
+        if gate_state in {"MUTATING", "VERIFYING_RETURN", "PRODUCTION_FROZEN", "TERMINATING"}:
             raise CustomerDeviceBusyError("finish the endpoint operation before Edit/Delete")
         if core_busy or supplemental.operation_busy:
             raise CustomerDeviceBusyError("finish the endpoint operation before Edit/Delete")

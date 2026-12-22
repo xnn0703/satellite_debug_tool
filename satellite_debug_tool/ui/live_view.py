@@ -323,6 +323,10 @@ class LiveView(QWidget):
         self._customer_full_started_monotonic_ns = 0
         self._customer_full_intervals_monotonic_ns: list[tuple[int, int]] = []
         self._customer_recording_path: Optional[Path] = None
+        self._last_customer_path: Optional[Path] = None
+        self._customer_capture_result = ""
+        self._customer_stop_result = ""
+        self._customer_dropped = 0
         self._customer_capture_confirmed = False
         self._capture_restore_debug = False
         self._capture_profile_controller = CaptureProfileController(
@@ -1023,6 +1027,12 @@ class LiveView(QWidget):
     def connection_phase(self) -> DeviceConnectionPhase:
         return self._device_connection_phase
 
+    @property
+    def connection_change_busy(self) -> bool:
+        """后台断开连接须等待录制收尾以及工程 Debug 操作完成。"""
+        return (self._is_recording or self._customer_recording_state is not CustomerRecordingState.IDLE
+                or self._debug_controller.pending_target is not None or self._debug_controller.enabled)
+
     def is_recording(self) -> bool:
         return self._is_recording
 
@@ -1093,22 +1103,46 @@ class LiveView(QWidget):
     def toggle_customer_recording(self) -> None:
         state = self._customer_recording_state
         if state == CustomerRecordingState.ACTIVE and self._is_recording:
-            self._stop_recording(restore_customer_profile=self._customer_recording)
+            self.stop_customer_recording()
             return
         if state != CustomerRecordingState.IDLE:
             return
 
         filepath = self._choose_recording_path(customer=True)
-        if filepath is None:
-            return
+        if filepath is not None:
+            self.start_customer_recording(filepath)
+
+    def customer_recording_status(self) -> dict[str, object]:
+        """录制生命周期、完整采集协商与文件关闭结果分别呈现。"""
+        return {
+            "state": self._customer_recording_state.value,
+            "capture_stage": self._customer_capture_stage.value,
+            "capture_result": self._customer_capture_result,
+            "stop_result": self._customer_stop_result,
+            "path": str(self._customer_recording_path or self._last_customer_path or ""),
+            "dropped_chunks": (self._recorder.dropped_count
+                               if self._customer_recording and self._recorder is not None
+                               else self._customer_dropped),
+        }
+
+    def stop_customer_recording(self) -> bool:
+        if self._customer_recording_state != CustomerRecordingState.ACTIVE or not self._customer_recording:
+            return False
+        stopped = self._stop_recording(restore_customer_profile=True)
+        return stopped or self._customer_recording_state == CustomerRecordingState.STOPPING
+
+    def start_customer_recording(self, filepath: Path) -> bool:
+        if self._customer_recording_state != CustomerRecordingState.IDLE or self._is_recording:
+            return False
         if not self._start_recording(
             format_version=SDB_VERSION_V3,
             customer=True,
             filepath=filepath,
         ):
-            return
+            return False
         self._set_customer_capture_stage(CustomerCaptureStage.WAITING_DEVICE)
         self._try_start_armed_customer_recording()
+        return True
 
     def show_gnss_details(self) -> None:
         self._toggle_gnss()
@@ -1889,8 +1923,12 @@ class LiveView(QWidget):
             and self._recorder is not None
             and self._customer_recording
         ):
+            # 当前档位协商属于失效代际，文件及 recorder 继续等待新设备证据。
+            self._capture_profile_controller.reset()
             self._customer_capture_confirmed = False
             self._set_customer_capture_stage(CustomerCaptureStage.WAITING_DEVICE)
+            if self._customer_recording_state is CustomerRecordingState.STOPPING:
+                QTimer.singleShot(0, self._finish_deferred_customer_stop)
             self._recorder.write_metadata_event(
                 {"event": "device_offline", "phase": phase.value}
             )
@@ -2794,6 +2832,8 @@ class LiveView(QWidget):
         return time.monotonic_ns()
 
     def _set_customer_capture_stage(self, stage: CustomerCaptureStage) -> None:
+        if stage in (CustomerCaptureStage.WAITING_DEVICE, CustomerCaptureStage.NEGOTIATING_FULL):
+            self._customer_capture_result = ""
         if self._customer_capture_stage is stage:
             return
         now_monotonic_ns = (
@@ -2906,6 +2946,9 @@ class LiveView(QWidget):
         ok: bool,
         result: str,
     ) -> None:
+        self._customer_capture_result = result
+        if target and self._customer_recording_state is CustomerRecordingState.STOPPING:
+            QTimer.singleShot(0, self._finish_deferred_customer_stop)
         if not ok:
             if result == CaptureProfileResult.SEND_FAILED.value:
                 self.status_message.emit(
@@ -3165,6 +3208,9 @@ class LiveView(QWidget):
         self._customer_recording = customer
         if customer:
             self._customer_recording_path = Path(actual_target)
+            self._last_customer_path = self._customer_recording_path
+            self._customer_stop_result = ""
+            self._customer_dropped = 0
             self._customer_recording_started_ns = time.time_ns()
             self._customer_full_started_monotonic_ns = 0
             self._customer_full_intervals_monotonic_ns = []
@@ -3273,8 +3319,9 @@ class LiveView(QWidget):
         if (
             was_customer
             and restore_customer_profile
-            and self._customer_recorder_lease is not None
-            and self._customer_recorder_lease.ufd45_rf_in_flight
+            and (self._capture_pending_target is True or (
+                self._customer_recorder_lease is not None and self._customer_recorder_lease.ufd45_rf_in_flight
+            ))
         ):
             self._set_customer_recording_state(CustomerRecordingState.STOPPING)
             return False
@@ -3304,6 +3351,9 @@ class LiveView(QWidget):
         except (OSError, RuntimeError):
             stopped = False
             dropped = recorder.dropped_count if recorder is not None else 0
+        if was_customer:
+            self._customer_dropped = dropped
+            self._customer_stop_result = "closed" if stopped else "close_failed"
         if not stopped:
             if self._customer_recording_state is CustomerRecordingState.STOPPING:
                 self._set_customer_recording_state(CustomerRecordingState.ACTIVE)

@@ -1366,6 +1366,42 @@ class ProductionWorkspace(QWidget):
         self._footer_status.setText(tr("Review the retained settings, then start the next test."))
         self._update_start_gate()
 
+    def create_configured_batch(
+        self, *, batch_id: str, operator: str, template_id: str,
+        device_count: int, station_id: str = "", reference_id: str = "",
+    ) -> dict:
+        """按显式目录 ID 准备正式批次，沿用交互入口的配置解析、录制和快照。"""
+        from PySide6.QtCore import QSignalBlocker
+
+        if self._batch is not None:
+            raise ResultStoreError("batch_active")
+        storage = resolve_production_storage(self._settings)
+        if (storage.root / batch_id).is_symlink():
+            raise ResultStoreError("batch_output_link")
+        self.refresh_production_configurations()
+        template = self._product_templates.get(template_id)
+        if template is None or type(device_count) is not int or not 1 <= device_count <= 4:
+            raise ResultStoreError("batch_selection_invalid")
+        vehicle = production_test_stage(template.tests) == "vehicle"
+        combo = self._vehicle_reference_combo if vehicle else self._station_profile_combo
+        profile_id = reference_id if vehicle else station_id
+        if (station_id if vehicle else reference_id) or not profile_id or combo.findData(profile_id) < 0:
+            raise ResultStoreError("batch_profile_invalid")
+        with QSignalBlocker(self._product_template_combo), QSignalBlocker(combo), QSignalBlocker(self._device_count_spin):
+            self._product_template_combo.setCurrentIndex(self._product_template_combo.findData(template_id))
+            combo.setCurrentIndex(combo.findData(profile_id))
+            self._device_count_spin.setValue(device_count)
+        self._on_configuration_selection_changed()
+        if self._resolved_configuration is None:
+            raise ResultStoreError("batch_configuration_unavailable")
+        self._production_storage_mode = storage.mode
+        self._output_edit.setText(str(storage.root))
+        self._operator_edit.setText(operator)
+        self._batch_id_edit.setText(batch_id)
+        if not self.activate():
+            raise ResultStoreError("batch_discovery_failed")
+        return self.create_batch()
+
     def create_batch(self) -> dict:
         if self._batch is not None:
             raise ResultStoreError("a batch is already active in this workspace")
@@ -1974,12 +2010,7 @@ class ProductionWorkspace(QWidget):
         )
         self._resume_button.setVisible(self._batch is None)
         self._vehicle_gate_button.setVisible(suspended)
-        self._vehicle_gate_button.setEnabled(
-            suspended
-            and bool(self._identity_checks)
-            and all(state == "consistent" for state in self._identity_checks.values())
-            and len(self._identity_checks) >= len(self._registered_serials)
-        )
+        self._vehicle_gate_button.setEnabled(self.vehicle_gate_ready())
         if self._batch is not None and self._batch.get("status") in {
             BatchStatus.ABORTED.value,
             BatchStatus.COMPLETED.value,
@@ -2036,7 +2067,7 @@ class ProductionWorkspace(QWidget):
             self._footer_status.setText(message)
             self.status_message.emit(message, 8000)
 
-    def start_batch(self) -> dict:
+    def start_batch(self, *, interactive: bool = True) -> dict:
         network = self._fixture_runtime.network
         if network is not None and "motion" not in fixture_requirements(self._recipe):
             network.cancel_pending()
@@ -2050,7 +2081,7 @@ class ProductionWorkspace(QWidget):
         if self._recipe is not None and self._recipe.stage == "vehicle":
             raise ResultStoreError(tr("Select a local MS-6222 profile for vehicle tests."))
         if self._resolved_configuration is not None:
-            self._begin_powered_batch_start()
+            self._begin_powered_batch_start(interactive=interactive)
             return dict(self._batch)
         participants, reason = self._evaluate_start_gate()
         if reason:
@@ -2103,7 +2134,7 @@ class ProductionWorkspace(QWidget):
             self._start_execution(participants)
         return dict(batch)
 
-    def _begin_powered_batch_start(self) -> None:
+    def _begin_powered_batch_start(self, *, interactive: bool = True) -> None:
         if self._production_power_worker is not None:
             raise ResultStoreError("production power preparation is already active")
         participants, reason = self._evaluate_start_gate(require_devices=False)
@@ -2115,7 +2146,10 @@ class ProductionWorkspace(QWidget):
         network = self._fixture_runtime.network
         if network is not None and "motion" in fixture_requirements(self._recipe):
             batch_id = self._batch["batch_id"]
-            network.require(self, resolved.motion_profile)
+            if interactive:
+                network.require(self, resolved.motion_profile)
+            else:
+                network.require_ready(resolved.motion_profile)
             _, reason = self._evaluate_start_gate(require_devices=False)
             if (reason or self._resolved_configuration is not resolved
                     or self._batch["batch_id"] != batch_id or self._production_power_worker is not None):
@@ -2704,24 +2738,36 @@ class ProductionWorkspace(QWidget):
         self._identity_checks = {serial: "pending" for serial in frozen}
         self._participant_serials = tuple(sorted(frozen))
 
-    def _on_vehicle_gate(self) -> None:
+    def vehicle_gate_ready(self) -> bool:
+        return bool(
+            self._batch and self._batch["status"] == BatchStatus.SUSPENDED.value
+            and self._identity_checks and all(state == "consistent" for state in self._identity_checks.values())
+            and len(self._identity_checks) >= len(self._registered_serials)
+        )
+
+    def prepare_vehicle_stage(self, *, interactive: bool) -> None:
         """重新准备原批次的录制和当前装车身份。"""
+        if self._resolved_configuration is None or self._fleet is None:
+            raise ResultStoreError(tr("Select a local MS-6222 profile for vehicle tests."))
+        reference = self._resolved_configuration.reference_profile
         try:
-            if self._resolved_configuration is None or self._fleet is None:
-                raise ResultStoreError(tr("Select a local MS-6222 profile for vehicle tests."))
-            reference = self._resolved_configuration.reference_profile
-            try:
-                self._vehicle_calibration(reference)
-            except ProductionConfigurationError:
-                self._configure_vehicle_alignment(reference=reference)
-                self._vehicle_calibration(reference)
-            if not self._fleet.arm_batch_recording(
-                self._batch["batch_id"], self._batch_output_dir, stage="vehicle"
-            ):
-                self._fleet.finalize_recordings(wait_for_capture_restore=False)
-                raise ResultStoreError(tr("Evidence recording is not ready"))
-            self._preparation.begin(require_power=False)
-            self._update_start_gate()
+            self._vehicle_calibration(reference)
+        except ProductionConfigurationError:
+            if not interactive:
+                raise
+            self._configure_vehicle_alignment(reference=reference)
+            self._vehicle_calibration(reference)
+        if not self._fleet.arm_batch_recording(
+            self._batch["batch_id"], self._batch_output_dir, stage="vehicle"
+        ):
+            self._fleet.finalize_recordings(wait_for_capture_restore=False)
+            raise ResultStoreError(tr("Evidence recording is not ready"))
+        self._preparation.begin(require_power=False)
+        self._update_start_gate()
+
+    def _on_vehicle_gate(self) -> None:
+        try:
+            self.prepare_vehicle_stage(interactive=True)
         except (ResultStoreError, RuntimeError, ValueError, OSError) as exc:
             message = tr("Cannot start vehicle tests: {details}", details=str(exc))
             self._footer_status.setText(message)

@@ -85,6 +85,10 @@ class SessionOperationGateway(SessionCommandSender, Protocol):
     def release_operation(self, owner: object) -> bool:
         ...
 
+    def retain_return_verification(self, owner: object) -> bool:
+        """校验完成后只保留重启回读的独占权。"""
+        ...
+
     def begin_terminating(self, owner: object) -> bool:
         ...
 
@@ -174,6 +178,9 @@ class LegacySessionOperationGateway:
 
     def release_operation(self, owner: object) -> bool:
         return bool(self._session.release_device_transaction(owner))
+
+    def retain_return_verification(self, owner: object) -> bool:
+        return bool(self._session.try_acquire_device_transaction(owner))
 
     def begin_terminating(self, owner: object) -> bool:
         return bool(self._session.device_transaction_available(owner))

@@ -57,6 +57,7 @@ class RuntimePresencePhase(str, Enum):
 class RuntimeOperationGateState(str, Enum):
     IDLE = "idle"
     MUTATING = "mutating"
+    VERIFYING_RETURN = "verifying_return"
     PRODUCTION_FROZEN = "production_frozen"
     TERMINATING = "terminating"
 
@@ -278,6 +279,16 @@ class RuntimeOperationGate(QObject):
         self._set_state(RuntimeOperationGateState.IDLE)
         return True
 
+    def retain_return_verification(self, owner: object, capability_token: int) -> bool:
+        """等待重启回读的事务不再发写操作。设备重启期间保留互斥，身份继续按新代际认证。"""
+        current = self._current
+        if (current is None or current.purpose not in {"ota", "mount-configuration"} or not _owners_equal(current.owner, owner)
+                or current.capability_token != capability_token
+                or self.state not in (RuntimeOperationGateState.MUTATING, RuntimeOperationGateState.VERIFYING_RETURN)):
+            return False
+        self._set_state(RuntimeOperationGateState.VERIFYING_RETURN)
+        return True
+
     def begin_terminating(self) -> bool:
         if self._current is None:
             return False
@@ -488,6 +499,10 @@ class RuntimeOperationGateway(SessionOperationGateway):
             return False
         self._gate_owner = None
         return True
+
+    def retain_return_verification(self, owner: object) -> bool:
+        return bool(_owners_equal(self._gate_owner, owner)
+                    and self._runtime.operation_gate.retain_return_verification(owner, self.capability.token))
 
     def begin_terminating(self, owner: object) -> bool:
         gate = self._runtime.operation_gate

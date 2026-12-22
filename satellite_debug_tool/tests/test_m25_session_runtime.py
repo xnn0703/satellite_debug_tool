@@ -1040,3 +1040,48 @@ def _meta_product_identity(serial_number: str) -> bytes:
         payload += bytes([len(encoded)]) + encoded
     payload += bytes([2])
     return build_frame(CmdType.SERVICE_IDENTITY, payload)
+
+
+def test_verified_udp_ota_reserves_readback_through_stale_and_clock_reset(monkeypatch, qapplication_session):
+    """实机 M91 时序：校验通过、等待重启、首帧回归、设备时钟归零、身份返回。"""
+    from satellite_debug_tool.tests.test_customer_playback_view import _fast
+
+    runtime, capability, sent = _runtime_for_controller(monkeypatch, suffix=149)
+    ep = runtime.endpoint
+    core = runtime.core
+    runtime.feed_datagram(_datagram(ep, _fast(600000, 0., 0.), monotonic_s=1.1))
+    core.profile_store.apply_profile_semantics("afd01", ProfileSemanticsReport(
+        table_ver=1, capabilities=[ProfileSemanticCapabilityEntry("ota", True),
+                                  ProfileSemanticCapabilityEntry("command_response_context", True)]))
+    gateway = runtime.operation_gateway(capability)
+    ota = OtaController(core, operation_gateway=gateway)
+    ota._on_profile_changed("afd01")
+    statuses = []
+    ota.status_changed.connect(lambda status, _: statuses.append(status))
+    target = "V0.0.143 beta a87b51114915.d"
+    assert ota.configure_engineering_file(b"A", "app.bin", expected_build=target)
+    assert ota.start(pause_debug=False)
+    for message in ("OTA_BEGIN=READY", "OTA_DATA=0", "OTA_END=VERIFIED"):
+        ota.feed_record(CommandResponse(RespCode.SUCCESS, message))
+        qapplication_session.processEvents()
+    assert ota.state is OtaState.WAIT_REBOOT
+    runtime.refresh_presence(now_monotonic=25.)
+    assert runtime.presence_phase is RuntimePresencePhase.STALE
+    assert runtime.identity_authorization_scope is None
+    for i in range(3):
+        runtime.feed_datagram(_datagram(ep, _fast(1000 + i * 100, 0., 0.), monotonic_s=32+i*.1))
+    assert core.product_store.telemetry_epoch == 2
+    assert ota.active, statuses
+    assert runtime.operation_count == 1
+    assert runtime.identity_authorization_scope is None
+    before = len(sent)
+    ota._on_reboot_tick()
+    assert len(sent) == before + 1
+    runtime.feed_datagram(_datagram(ep, _meta_info("AFD01-149"), monotonic_s=33))
+    assert runtime.capability_identity_ready(capability)
+    assert not runtime.acquire_operation(capability, object(), purpose="other")
+    assert not gateway.send(b"mutation", operation=SessionOperationClass.MUTATING)
+    assert ota.active
+    ota.feed_record(MetaInfo(2, target, "afd01", "AFD01-149"))
+    assert statuses[-1] is OtaStatus.TARGET_VERSION_CONFIRMED
+    assert runtime.operation_count == 0

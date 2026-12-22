@@ -1496,6 +1496,8 @@ class MountConfigurationController(QObject):
             build_device_reboot(),
             operation=SessionOperationClass.MUTATING,
         ):
+            if self._pending is not None:
+                self._retain_restart_owner()
             return
         if self._pending is not None:
             self._finish_unknown(
@@ -1617,10 +1619,11 @@ class MountConfigurationController(QObject):
                 "Mount session generation changed before the requested restart",
             )
             return
-        if not self._operation_gateway.try_acquire_operation(
-            self._lease_token,
-            purpose="mount-return-verification",
-        ):
+        self._retain_restart_owner()
+
+    def _retain_restart_owner(self) -> None:
+        """重启指令发送后只保留回读核验权，等待新代际重新认证。"""
+        if not self._operation_gateway.retain_return_verification(self._lease_token):
             self._finish_unknown(
                 MountConfigurationStatus.SESSION_CHANGED,
                 "Mount return verification could not retain its operation owner",

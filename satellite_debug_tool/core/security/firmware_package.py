@@ -109,7 +109,7 @@ _DEVICE_WIRE_VERSION_PATTERN = re.compile(
     rf"(?P<minor>{_VERSION_COMPONENT})\."
     rf"(?P<patch>{_VERSION_COMPONENT})"
     r"(?:\.(?P<variant>[A-Za-z]))?"
-    rf"(?:\s+(?P<stage>alpha|beta|rc)(?:[._-]?(?P<stage_number>{_VERSION_COMPONENT}))?)?"
+    rf"(?:\s+(?:release|(?P<stage>alpha|beta|rc)(?:[._-]?(?P<stage_number>{_VERSION_COMPONENT}))?))?"
     r"(?:\s+(?P<git_identity>[0-9A-Fa-f]{7,40})(?:\.[0-9A-Za-z])?)?$",
     re.IGNORECASE,
 )

@@ -251,6 +251,14 @@ class ProductServiceStore(QObject):
         """快速遥测已经到达，可作为订阅生效证据。"""
         return self._fast is not None
 
+    def fast_availability(self, now: float) -> Availability:
+        """快状态帧的新鲜度独立于各测量字段的有效位。"""
+        if self._fast is None:
+            return Availability.PENDING
+        if self._is_stale("fast", now, PRODUCT_FAST_STATE_STALE_SECONDS):
+            return Availability.STALE
+        return Availability.VALID
+
     @property
     def telemetry_epoch(self) -> int:
         """Return the connection-scoped Product telemetry epoch."""
@@ -891,10 +899,12 @@ class ProductServiceStore(QObject):
         values = np.asarray([value for _, value in self._receiver_history], dtype=np.float32)
         return times, values
 
-    def snr_history(self, *, window_s: float = 300.0) -> tuple[np.ndarray, np.ndarray]:
-        if not self._snr_history:
+    def snr_history(self, *, window_s: float = 300.0, finite_only: bool = False) -> tuple[np.ndarray, np.ndarray]:
+        # 统计窗口以最后一个有限样本为终点，绘图窗口保留原始断点。
+        samples = ([s for s in self._snr_history if math.isfinite(s[1])]
+                   if finite_only else list(self._snr_history))
+        if not samples:
             return np.array([], dtype=np.float64), np.array([], dtype=np.float32)
-        samples = list(self._snr_history)
         end = samples[-1][0]
         cutoff = end - int(max(0.0, window_s) * 1000.0)
         selected = [(timestamp, value) for timestamp, value in samples if timestamp >= cutoff]
@@ -1121,7 +1131,7 @@ class ProductServiceStore(QObject):
         operation = fallback
         fast = self._fast
         if fast is not None:
-            stale = self._is_stale("fast", now, PRODUCT_FAST_STATE_STALE_SECONDS)
+            stale = self.fast_availability(now) == Availability.STALE
             operation = replace(
                 operation,
                 control_mode=self._dynamic(

@@ -200,6 +200,36 @@ class PlaybackSeriesProvider:
         self._finalized = True
         return self.summary
 
+    def sample_page(
+        self, channel_id: int, start_ms: float, end_ms: float,
+        *, limit: int, cursor: str = "",
+    ) -> dict:
+        """在已构建的回放时间轴上逐页取值，保留同一时刻的多个样本和断点。"""
+        if not self._finalized or channel_id not in self._channel_counts or not 1 <= limit <= 1024:
+            raise ValueError("invalid_playback_query")
+        after, row_id = start_ms, 0
+        if cursor:
+            try:
+                stamp, ordinal = cursor.split(":")
+                after, row_id = float(stamp), int(ordinal)
+                if not start_ms <= after <= end_ms or not 0 < row_id < 2**63:
+                    raise ValueError
+            except ValueError as exc:
+                raise ValueError("invalid_cursor") from exc
+        with closing(sqlite3.connect(self._path.as_uri() + "?mode=ro", uri=True)) as connection:
+            rows = connection.execute(
+                "SELECT timestamp_ms, value, rowid FROM samples WHERE channel_id = ? "
+                "AND (timestamp_ms, rowid) > (?, ?) AND timestamp_ms <= ? "
+                "ORDER BY timestamp_ms, rowid LIMIT ?",
+                (channel_id, after, row_id, end_ms, limit + 1),
+            ).fetchall()
+        page = rows[:limit]
+        return {
+            "samples": [[ts, val if val is not None and math.isfinite(val) else None]
+                        for ts, val, _ in page],
+            "next_cursor": f"{page[-1][0]}:{page[-1][2]}" if len(rows) > limit else None,
+        }
+
     def load_window(
         self,
         start_timestamp_ms: Optional[float] = None,

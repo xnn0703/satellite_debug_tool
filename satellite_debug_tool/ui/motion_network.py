@@ -61,6 +61,7 @@ class MotionNetwork(QObject):
         self.result: Result | None = None
         self.busy = False
         self._pause: Result | None = None
+        self._inspection: Result | None = None
         self._closed = False
         self._permit: Path | None = None
         self._request: Request | None = None
@@ -148,13 +149,48 @@ class MotionNetwork(QObject):
         self._closed = True
         self.cancel_pending()
 
-    def require(self, parent: QWidget, profile: WorkstationFixtureProfile) -> None:
-        """业务入口等待本轮回读，模态窗口保持事件分发和实时采集。"""
+    def _requires_check(self, profile: WorkstationFixtureProfile) -> bool:
         if (profile.local_ipv4, profile.controller_ipv4) != (str(LOCAL.ip), str(CONTROLLER)):
             self.cancel_pending()
-            return
+            return False
         if self._closed or self.runtime.motion_owner:
             raise RuntimeError(tr("Motion platform network is busy."))
+        return True
+
+    def inspect_for_action(self, resume: Callable[[], None]) -> None:
+        """后台只读检查。仅本次回调可消费检查结果，动作仍需重新核对会话。"""
+        if self.busy or self._closed or self._inspection is not None:
+            raise ValueError("motion_network_busy")
+
+        def checked() -> None:
+            self.finished.disconnect(checked)
+            if self._closed:
+                return
+            self._inspection = self.result
+            try:
+                resume()
+            finally:
+                self._inspection = None
+
+        self.finished.connect(checked)
+        self.check(inspect_only=True)
+
+    def require_ready(self, profile: WorkstationFixtureProfile) -> None:
+        """在动作实际准入点复核同一轮网卡快照和当前配置。"""
+        if not self._requires_check(profile):
+            return
+        result = self._inspection
+        if self.busy or result is None:
+            raise RuntimeError("motion_network_check_required")
+        if result.ready:
+            result = decide(result.snapshot, self.preferences())
+        if not result.ready:
+            raise RuntimeError(f"motion_network_{result.state}")
+
+    def require(self, parent: QWidget, profile: WorkstationFixtureProfile) -> None:
+        """业务入口等待本轮回读，模态窗口保持事件分发和实时采集。"""
+        if not self._requires_check(profile):
+            return
         dialog = QDialog(parent)
         dialog.setWindowTitle(tr("Motion platform network"))
         QVBoxLayout(dialog).addWidget(QLabel(tr("Checking the platform Ethernet adapter…")))

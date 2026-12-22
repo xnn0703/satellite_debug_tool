@@ -126,6 +126,8 @@ class Ms6222DebugWorkspace(QWidget):
         self._recorder: Optional[Ms6222SessionRecorder] = None
         self._finalizer: Optional[_FinalizeThread] = None
         self._session_path: Optional[Path] = None
+        self.last_error = ""
+        self.capture_result = ""
         self._view_active = False
         self._theme = "dark"
         self._attitude_samples: deque[tuple[int, float, float, float]] = deque(maxlen=30000)
@@ -332,7 +334,12 @@ class Ms6222DebugWorkspace(QWidget):
         if self._worker is not None:
             self._disconnect()
             return
-        port = self._port.currentText().strip()
+        self.connect_port(self._port.currentText().strip())
+
+    def connect_port(self, port: str) -> None:
+        if self._worker is not None or self.session_active or self._finalizer is not None:
+            return
+        self.last_error = ""
         if not port:
             self._show_error(tr("Select an MS-6222 serial port."))
             return
@@ -343,6 +350,10 @@ class Ms6222DebugWorkspace(QWidget):
             self._lease.release(locals().get("handle"))
             self._show_error(str(exc))
             return
+        self.select_profile_port(port)
+        self._latest_statistics = None
+        self._last_valid_monotonic_ns = 0
+        self._last_frame_wall_ns = 0
         worker.frames_received.connect(self._on_frames)
         worker.statistics_changed.connect(self._on_statistics)
         worker.connection_changed.connect(self._on_connection_changed)
@@ -483,6 +494,8 @@ class Ms6222DebugWorkspace(QWidget):
         self._update_actions()
 
     def _on_statistics(self, statistics: Ms6222WorkerStatistics) -> None:
+        if self.sender() is not None and self.sender() is not self._worker:
+            return
         self._latest_statistics = statistics
         parser = statistics.parser
         self._status_labels["rates"].setText(
@@ -547,7 +560,7 @@ class Ms6222DebugWorkspace(QWidget):
         for (_key, label, _source), text in zip(self._rawimu_values, texts):
             label.setText(text)
 
-    def _start_capture(self) -> None:
+    def _start_capture(self, *, operator: str | None = None) -> None:
         if not self._connected:
             self._show_error(tr("Open the MS-6222 serial port before starting capture."))
             return
@@ -555,8 +568,8 @@ class Ms6222DebugWorkspace(QWidget):
             return
         recorder = Ms6222SessionRecorder(
             port=self._port.currentText().strip(), raw_enabled=self._lease.record_raw,
-            operator=self._operator.text().strip(),
-            notes=self._notes.text().strip(),
+            operator=self._operator.text().strip() if operator is None else operator,
+            notes=self._notes.text().strip() if operator is None else "",
             root=self._session_root,
         )
         try:
@@ -566,6 +579,8 @@ class Ms6222DebugWorkspace(QWidget):
             self._show_error(str(exc))
             return
         self._recorder = recorder
+        self.capture_result = ""
+        self.last_error = ""
         if recorder.binary.raw_enabled:
             self._worker.set_raw_sink(recorder.record_raw)
         self._session_path = path
@@ -574,7 +589,7 @@ class Ms6222DebugWorkspace(QWidget):
         self.active_changed.emit(True)
         self._update_actions()
 
-    def _finish_capture(self, *, abort_reason: str = "") -> None:
+    def _finish_capture(self, *, abort_reason: str = "", conclusion: Ms6222Conclusion | None = None) -> None:
         recorder = self._recorder
         if recorder is None or self._finalizer is not None:
             return
@@ -582,11 +597,10 @@ class Ms6222DebugWorkspace(QWidget):
             self._worker.set_raw_sink(None)
         self._recorder = None
         self._capture_started_monotonic_ns = 0
-        conclusion = Ms6222Conclusion(str(self._conclusion.currentData()))
         finalizer = _FinalizeThread(
             recorder,
-            conclusion=conclusion,
-            notes=self._notes.text().strip(),
+            conclusion=conclusion or Ms6222Conclusion(str(self._conclusion.currentData())),
+            notes=self._notes.text().strip() if conclusion is None else "",
             statistics=self._latest_statistics,
             abort_reason=abort_reason,
             parent=self,
@@ -600,6 +614,7 @@ class Ms6222DebugWorkspace(QWidget):
         self._update_actions()
 
     def _on_finalized(self, result) -> None:
+        self.capture_result = result.status
         self._append_event(
             tr("MS-6222 evidence saved: {path}", path=str(result.session_dir))
         )
@@ -608,6 +623,7 @@ class Ms6222DebugWorkspace(QWidget):
         self._update_actions()
 
     def _on_finalize_failed(self, details: str) -> None:
+        self.capture_result = "failed"
         self._finalizer = None
         self._show_error(tr("MS-6222 evidence finalization failed: {details}", details=details))
         self.active_changed.emit(self.connection_active)
@@ -622,6 +638,7 @@ class Ms6222DebugWorkspace(QWidget):
                 pass
 
     def _show_error(self, message: str) -> None:
+        self.last_error = message
         self._append_event(message, "error")
         self.status_message.emit(message, 8000)
 

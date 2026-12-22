@@ -712,6 +712,10 @@ class TcpShellWorkspace(QWidget):
             return self._serial_combo.currentText().strip() or "shell"
         return self._current_host() or "shell"
 
+    @property
+    def shell_endpoint(self) -> tuple[str, int] | None:
+        return self._controller.managed_endpoint
+
     def _current_endpoint(self):
         """Resolve the TCP target against managed endpoints by host, else None."""
 

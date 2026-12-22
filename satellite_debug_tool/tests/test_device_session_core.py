@@ -2062,3 +2062,19 @@ def test_telemetry_window_reports_device_time_gaps() -> None:
 
     assert window.timestamps.tolist() == [0.0, 100.0, 200.0, 1000.0]
     assert window.gap_indices == (3,)
+
+
+def test_engineering_target_build_requires_all_sources_and_exact_commit(qapplication_session):
+    core, ota, statuses = _ota_product_session(firmware="V0.0.136 release 8f19798e6a74.d")
+    target = "V0.0.143 beta a87b51114915.d"
+    assert ota.configure_engineering_file(b"app", "app.bin", expected_build=target)
+    assert ota.start(pause_debug=False)
+    ota._enter_wait_reboot()
+    ota.feed_record(MetaInfo(2, target, "afd01", "AFD01-001"))
+    ota.feed_record(ServiceIdentity(1, 22, 0x17, "AFD01", "AFD01-001",
+                                    "V0.0.143 beta 001122334455.d", "", 8))
+    assert ota.active
+    assert statuses[-1] != OtaStatus.TARGET_VERSION_CONFIRMED
+    ota.feed_record(ServiceIdentity(1, 23, 0x17, "AFD01", "AFD01-001", target, "", 8))
+    assert not ota.active
+    assert statuses[-1] == OtaStatus.TARGET_VERSION_CONFIRMED

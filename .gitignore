@@ -17,6 +17,7 @@ release/
 # 虚拟环境
 .venv/
 .venv-deploy/
+.venv-mcp/
 venv/
 env/
 

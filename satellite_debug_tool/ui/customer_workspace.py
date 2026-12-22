@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Callable, Optional
 from satellite_debug_tool.edition import Edition, edition_of
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -150,6 +150,7 @@ class CustomerWorkspace(QWidget):
         self._fixture_dialog: Optional[CustomerFixtureDialog] = None
         self._tcp_shell_session_directory = tcp_shell_session_directory
         self._tcp_shell_dialog: Optional[CustomerTcpShellDialog] = None
+        self.manual_shell_blocked: Callable[[], bool] | None = None
         self._offline_orbit_dialog: Optional[QDialog] = None
         self._multi_device_enabled = device_directory is not None
         self._theme = "dark"
@@ -655,7 +656,17 @@ class CustomerWorkspace(QWidget):
         self._tcp_shell_button.clicked.connect(self.open_tcp_shell_dialog)
         layout.addWidget(self._tcp_shell_button)
 
-    def open_tcp_shell_dialog(self) -> CustomerTcpShellDialog:
+    def shell_uses_endpoint(self, endpoint: tuple[str, int]) -> bool:
+        dialog = self._tcp_shell_dialog
+        return dialog is not None and dialog.workspace.shell_endpoint == endpoint
+
+    def shell_dialog_open(self) -> bool:
+        return self._tcp_shell_dialog is not None
+
+    def open_tcp_shell_dialog(self) -> CustomerTcpShellDialog | None:
+        if self.manual_shell_blocked and self.manual_shell_blocked():
+            self.status_message.emit(tr("Shell is unavailable during an MCP Shell session or firmware upgrade"), 5000)
+            return None
         from satellite_debug_tool.ui.customer_tcp_shell_dialog import CustomerTcpShellDialog
         dialog = self._tcp_shell_dialog
         if dialog is None:

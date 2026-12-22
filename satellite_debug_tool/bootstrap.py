@@ -17,7 +17,7 @@ def run_application(edition, window_factory, *, started=None):
     if getattr(sys, "frozen", False) and build_edition() is not edition:
         raise RuntimeError("entry point differs from the packaged edition")
     production = "--production" in sys.argv[1:]
-    if edition is Edition.USER and any(arg.startswith(("--production", "--engineering", "--edition")) for arg in sys.argv[1:]):
+    if edition is Edition.USER and any(arg.startswith(("--production", "--engineering", "--edition", "--mcp")) for arg in sys.argv[1:]):
         raise SystemExit("User edition supports customer features only")
     import os
     import tempfile
@@ -45,7 +45,7 @@ def run_application(edition, window_factory, *, started=None):
     if smoke:
         os.environ["SATELLITE_UPDATE_CHECK"] = "0"
     stage("create-application")
-    app = QApplication([arg for arg in sys.argv if arg not in ("--production", "--smoke-test") and not arg.startswith("--smoke-output=")])
+    app = QApplication([arg for arg in sys.argv if arg not in ("--production", "--smoke-test", "--mcp", "--mcp-shell") and not arg.startswith("--smoke-output=")])
     app.setWindowIcon(application_icon())
     config_args = {"config_directory": temporary.name} if smoke else {}
     if health_context is not None and health_context.settings_directory is not None:

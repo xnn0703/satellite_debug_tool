@@ -48,6 +48,7 @@ class _ConnectCommand:
 @dataclass
 class _SendTextCommand:
     payload: bytes
+    request_id: int = 0
 
 
 @dataclass
@@ -97,6 +98,7 @@ class TcpShellWorker(QThread):
     ymodem_progress = Signal(object)
     ymodem_finished = Signal(object)
     session_started = Signal(str)
+    write_result = Signal(object)
 
     def __init__(
         self,
@@ -129,6 +131,7 @@ class TcpShellWorker(QThread):
         self._link: Optional[ShellLink] = None
         self._state = TcpShellWorkerState.DISCONNECTED
         self._last_ymodem_payload: Optional[dict] = None
+        self._received_bytes = 0
         # 每条连接一个 ring；_connect 成功时按同一参数重建，禁止跨连接复用。
         self._rx_capacity = rx_ring.capacity_bytes if rx_ring else DEFAULT_CAPACITY_BYTES
         self._rx_wait_segment = rx_ring.wait_segment_s if rx_ring else DEFAULT_WAIT_SEGMENT_S
@@ -148,8 +151,8 @@ class TcpShellWorker(QThread):
     def submit_disconnect(self, reason: str = "") -> None:
         self.request_stop(reason or "operator")
 
-    def submit_send_raw(self, payload: bytes) -> None:
-        self._commands.put(_SendTextCommand(bytes(payload)))
+    def submit_send_raw(self, payload: bytes, *, request_id: int = 0) -> None:
+        self._commands.put(_SendTextCommand(bytes(payload), request_id))
 
     def submit_clear_rx(self) -> None:
         self._commands.put(_ClearRxCommand())
@@ -236,6 +239,8 @@ class TcpShellWorker(QThread):
             except _LinkClosed as exc:
                 close_reason = str(exc) or "link-closed"
                 break
+            # 计入当前读取块的全部字节，含等待入环的后缀。
+            self._received_bytes += len(data)
             abort, remaining = self._feed_ring(data)
             if abort == "stop":
                 residual = remaining
@@ -254,6 +259,18 @@ class TcpShellWorker(QThread):
         self._finalize_recorder(reason=close_reason)
         self._emit_disconnected(close_reason)
 
+    def _send_command(self, command: _SendTextCommand) -> None:
+        error = ""
+        try:
+            self._send_bytes(command.payload)
+        except _LinkClosed as exc:
+            error = str(exc) or "link-closed"
+            self.request_stop(error)
+        if command.request_id:
+            report = dict(request_id=command.request_id, rx_cursor=self._received_bytes, error=error)
+            self._record_event("shell_write", report)
+            self.write_result.emit(report)
+
     def _handle_commands(self) -> Optional[str]:
         """处理常规命令；停止意图由会话 owner 的统一收尾消费。"""
 
@@ -264,10 +281,7 @@ class TcpShellWorker(QThread):
             except queue.Empty:
                 break
             if isinstance(command, _SendTextCommand):
-                try:
-                    self._send_bytes(command.payload)
-                except _LinkClosed:
-                    pass
+                self._send_command(command)
             elif isinstance(command, _StartYmodemCommand):
                 self._run_ymodem(command.spec)
                 if self._link is None:
@@ -313,10 +327,7 @@ class TcpShellWorker(QThread):
             except queue.Empty:
                 break
             if isinstance(command, _SendTextCommand):
-                try:
-                    self._send_bytes(command.payload)
-                except _LinkClosed:
-                    pass
+                self._send_command(command)
             elif isinstance(command, _StartYmodemCommand):
                 stashed.append(command)  # 不在入环等待栈内执行；回队由外层调度
             elif isinstance(command, _ClearRxCommand):

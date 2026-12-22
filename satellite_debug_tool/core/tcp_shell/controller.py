@@ -123,6 +123,12 @@ class TcpShellController(QObject):
         return worker.rx_ring if worker is not None else None
 
     @property
+    def managed_endpoint(self) -> tuple[str, int] | None:
+        if self.state is TcpShellWorkerState.DISCONNECTED:
+            return None
+        return self._endpoint
+
+    @property
     def session_generation(self) -> int:
         """连接代际：每次 connect_device 递增，UI 据此丢弃迟到通知。"""
 
@@ -167,16 +173,16 @@ class TcpShellController(QObject):
         self._endpoint = None
         self._release_lease()
 
-    def send_text(self, text: str) -> bool:
-        return self.send_raw(text.encode("utf-8") + b"\r")
+    def send_text(self, text: str, *, request_id: int = 0) -> bool:
+        return self.send_raw(text.encode("utf-8") + b"\r", request_id=request_id)
 
-    def send_raw(self, data: bytes) -> bool:
+    def send_raw(self, data: bytes, *, request_id: int = 0) -> bool:
         if not data:
             return False
         worker = self._worker
         if worker is None or worker.state is not TcpShellWorkerState.CONNECTED:
             return False
-        worker.submit_send_raw(data)
+        worker.submit_send_raw(data, request_id=request_id)
         return True
 
     def clear_display(self) -> None:

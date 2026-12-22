@@ -23,6 +23,8 @@ from satellite_debug_tool.core.product import (
     ProductServiceStore,
     ProductSnapshot,
     ProductSnapshotResolver,
+    customer_product_policy,
+    product_identity_matches,
     customer_service_state,
     verified_device_uid,
     verified_identity_text,
@@ -137,6 +139,39 @@ class DeviceSessionScope:
             )
         except ValueError:
             return False
+
+
+def customer_ota_identity(
+    scope: DeviceSessionScope, hardware: str, snapshot: ProductSnapshot,
+) -> Optional[tuple[DeviceSessionScope, str]]:
+    """GUI 和 MCP 共用同一客户包身份准入。"""
+    policy = customer_product_policy(hardware)
+    if policy is None or not policy.customer_ota_product:
+        return None
+    model_value = snapshot.identity.model
+    version_value = snapshot.identity.main_firmware
+    if (
+        model_value.availability != Availability.VALID
+        or version_value.availability != Availability.VALID
+        or not model_value.value
+        or not version_value.value
+        or not product_identity_matches(policy, str(model_value.value))
+    ):
+        return None
+    model = str(model_value.value).strip()
+    version = str(version_value.value).strip()
+    if not model or not version:
+        return None
+    if (
+        scope.hardware_type != hardware
+        or scope.product_identity != model.lower()
+        or scope.product_firmware != version
+        or not scope.has_immutable_identity
+        or not scope.identity_facts_consistent
+        or not scope.firmware_facts_consistent
+    ):
+        return None
+    return scope, policy.customer_ota_product
 
 
 class DeviceSessionCore(QObject):

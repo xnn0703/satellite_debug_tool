@@ -112,6 +112,10 @@ class CustomerAttachmentOperationGateway(SessionOperationGateway):
         self._active_gateway = None
         return True
 
+    def retain_return_verification(self, owner: object) -> bool:
+        gateway = self._active_gateway
+        return bool(not self._binding.closed and gateway is not None and gateway.retain_return_verification(owner))
+
     def begin_terminating(self, owner: object) -> bool:
         if self._binding.closed:
             return False

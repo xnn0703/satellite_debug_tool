@@ -101,9 +101,10 @@ class SerialShellLink(ShellLink):
     首段长输出截断、此后设备不再回应）。
     """
 
-    def __init__(self, port: str, baudrate: int) -> None:
+    def __init__(self, port: str, baudrate: int, *, write_timeout_s: float | None = None) -> None:
         self._port = str(port)
         self._baudrate = int(baudrate)
+        self._write_timeout_s = write_timeout_s
         self._serial = None
         self.label = f"{self._port}@{self._baudrate}"
 
@@ -120,6 +121,8 @@ class SerialShellLink(ShellLink):
             stream.stopbits = serial.STOPBITS_ONE
             stream.parity = serial.PARITY_NONE
             stream.timeout = 0.05
+            if self._write_timeout_s is not None:
+                stream.write_timeout = self._write_timeout_s
             stream.dtr = False
             stream.rts = False
             stream.open()
@@ -148,7 +151,9 @@ class SerialShellLink(ShellLink):
         """提交字节；返回只表示系统已接收，不等待线上发完。"""
         stream = self._require_open()
         try:
-            stream.write(data)
+            accepted = stream.write(data)
+            if accepted != len(data):
+                raise OSError(f"serial short write: {accepted}/{len(data)}")
         except Exception as exc:  # noqa: BLE001
             self.close()
             raise ShellLinkError(f"{type(exc).__name__}: {exc}") from exc
@@ -176,7 +181,8 @@ def create_link(target: dict, *, connect_timeout_s: float = 3.0) -> ShellLink:
             target["host"], int(target["port"]), connect_timeout_s=connect_timeout_s
         )
     if transport == "serial":
-        return SerialShellLink(target["port"], int(target.get("baudrate", 115200)))
+        return SerialShellLink(target["port"], int(target.get("baudrate", 115200)),
+                               write_timeout_s=target.get("write_timeout_s"))
     raise ShellLinkError(f"unsupported shell transport: {transport!r}")
 
 

@@ -93,7 +93,7 @@ class FixtureControlWorker(QThread):
         self._shutdown_event = threading.Event()
         self._current_stop_event = threading.Event()
         self._current_soft_center_event = threading.Event()
-        self._active_request_type: Optional[FixtureControlRequestType] = None
+        self._active_request: Optional[FixtureControlRequest] = None
         self._recorder = recorder
         self._sequence = 0
         self._preflight_confirmed = False
@@ -111,6 +111,12 @@ class FixtureControlWorker(QThread):
     @property
     def evidence_ready(self) -> bool:
         return self._evidence_ready
+
+    @property
+    def request_pending(self) -> bool:
+        """覆盖提交至 busy_changed 到达主线程前的窗口。"""
+        with self._queue.mutex:
+            return self._queue.unfinished_tasks > 0
 
     def confirm_preflight(self) -> None:
         if self.isRunning():
@@ -211,18 +217,23 @@ class FixtureControlWorker(QThread):
                 request = self._queue.get_nowait()
             except queue.Empty:
                 break
+            self._queue.task_done()
             if request.request_type == FixtureControlRequestType.SHUTDOWN:
                 retained_shutdown = request
         if retained_shutdown is not None:
             self._queue.put_nowait(retained_shutdown)
 
     @Slot()
-    def request_soft_center(self) -> None:
+    def request_soft_center(self, *, request_id: str = "") -> None:
         """请求当前轨迹按冻结渐出参数减幅并反馈确认回正。"""
 
-        if self._active_request_type != FixtureControlRequestType.TRAJECTORY:
+        # 先取得本条轨迹的事件，防止线程完成后误停下一条人工轨迹。
+        event = self._current_soft_center_event
+        request = self._active_request
+        if (request is None or request.request_type != FixtureControlRequestType.TRAJECTORY
+                or (request_id and request.request_id != request_id)):
             raise MotionPlatformError("soft center requires an active trajectory")
-        self._current_soft_center_event.set()
+        event.set()
 
     @Slot()
     def shutdown(self) -> None:
@@ -261,6 +272,7 @@ class FixtureControlWorker(QThread):
             except queue.Empty:
                 continue
             if request.request_type == FixtureControlRequestType.SHUTDOWN:
+                self._queue.task_done()
                 break
             if request.request_type == FixtureControlRequestType.TRAJECTORY:
                 # UI 可以独立通知发送进程，逐点证据排队期间也可停止。
@@ -268,8 +280,9 @@ class FixtureControlWorker(QThread):
                 self._current_stop_event = context.Event()
                 self._current_soft_center_event = context.Event()
             if self._shutdown_event.is_set():
+                self._queue.task_done()
                 break
-            self._active_request_type = request.request_type
+            self._active_request = request
             self.busy_changed.emit(True)
             self.request_started.emit(request.request_id, request.request_type.value)
             try:
@@ -282,7 +295,8 @@ class FixtureControlWorker(QThread):
             else:
                 self.request_finished.emit(request.request_id, result)
             finally:
-                self._active_request_type = None
+                self._active_request = None
+                self._queue.task_done()
                 self.busy_changed.emit(False)
 
     def _execute(self, request: FixtureControlRequest):

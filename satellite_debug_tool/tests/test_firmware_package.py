@@ -408,3 +408,12 @@ def test_bundled_key_store_contains_one_valid_active_key() -> None:
     keys = load_bundled_encryption_keys()
     assert tuple(keys) == ("afd-host-aes-2026",)
     assert len(keys["afd-host-aes-2026"].key) == 32
+
+
+def test_release_wire_build_uses_stable_version():
+    current = "V0.0.136 release 8f19798e6a74.d"
+    assert firmware_versions_equal("0.0.136", current)
+    assert device_firmware_versions_equal(current, current)
+    assert not firmware_versions_equal("0.0.136_beta", current)
+    with pytest.raises(ValueError):
+        firmware_versions_equal("0.0.136", "V0.0.136 release.1 8f19798e6a74.d")

@@ -120,6 +120,22 @@ class SettingsDialog(QDialog):
         device_udp_row.addStretch(1)
         outer.addLayout(device_udp_row)
 
+        if self._operations:
+            from satellite_debug_tool.ops_mcp.mode import McpMode
+
+            mcp_row = QHBoxLayout()
+            self._mcp_label = QLabel()
+            self._mcp_label.setMinimumWidth(120)
+            self._mcp_mode = QComboBox()
+            for mode in McpMode:
+                self._mcp_mode.addItem("", mode.value)
+            self._mcp_mode.setCurrentIndex(self._mcp_mode.findData(McpMode.saved(self._settings).value))
+            self._mcp_mode.setEnabled(not self._recovery_active)
+            self._translate_mcp()
+            mcp_row.addWidget(self._mcp_label)
+            mcp_row.addWidget(self._mcp_mode, 1)
+            outer.addLayout(mcp_row)
+
         self._recovery_frame = QFrame()
         self._recovery_frame.setObjectName("settingsRecoveryFrame")
         recovery = QVBoxLayout(self._recovery_frame)
@@ -412,12 +428,18 @@ class SettingsDialog(QDialog):
             self._settings.set(
                 "device_udp.local_port", int(self._device_udp_port.value())
             )
+        if self._operations and not self._recovery_active:
+            previous_mcp = self._settings.get("mcp", {})
+            options = dict(previous_mcp) if isinstance(previous_mcp, dict) else {}
+            self._settings.set("mcp", dict(options, startup_mode=self._mcp_mode.currentData()))
         if self._recovery_active:
             self._settings.persist_preferences()
         else:
             try:
                 self._settings.save()
             except SettingsSaveError as exc:
+                if self._operations:
+                    self._settings.set("mcp", previous_mcp)
                 QMessageBox.critical(self, tr("Settings"), str(exc))
                 return
         if self._operations and self._reference_lease is not None:
@@ -446,8 +468,24 @@ class SettingsDialog(QDialog):
             version=skipped,
         )
 
+    def _translate_mcp(self) -> None:
+        from satellite_debug_tool.ops_mcp.mode import McpMode
+
+        self._mcp_label.setText(tr("MCP on next start:"))
+        labels = {
+            McpMode.OFF: tr("MCP off"),
+            McpMode.READ_ONLY: tr("Read-only telemetry"),
+            McpMode.DEVICES: tr("Telemetry and device connections"),
+            McpMode.FULL: tr("Full control including Shell, firmware, RF, power, motion and batches"),
+        }
+        for mode, text in labels.items():
+            self._mcp_mode.setItemText(self._mcp_mode.findData(mode.value), text)
+        self._mcp_mode.setToolTip(tr("Local processes under your account can use the selected permissions."))
+
     def retranslate_ui(self) -> None:
         self.setWindowTitle(tr("Settings"))
+        if self._operations:
+            self._translate_mcp()
         self._device_udp_label.setText(tr("Device UDP local port:"))
         self._refresh_device_udp_port_editability()
         self._recovery_title.setText(tr("Device settings recovery required"))

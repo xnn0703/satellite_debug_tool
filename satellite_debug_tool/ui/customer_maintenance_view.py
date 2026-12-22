@@ -28,8 +28,6 @@ from satellite_debug_tool.core.product import (
     Availability,
     ProductSnapshot,
     ProductValue,
-    customer_product_policy,
-    product_identity_matches,
 )
 from satellite_debug_tool.core.protocol import (
     MOUNT_CONTRACT_FRD1,
@@ -41,6 +39,7 @@ from satellite_debug_tool.core.protocol import (
     MOUNT_STATUS_VALID_RESTART_REQUIRED,
     SERVICE_FEATURE_DEVICE_MOUNT,
 )
+from satellite_debug_tool.core.session.device_session import customer_ota_identity
 from satellite_debug_tool.core.session import (
     DeviceSessionScope,
     MountConfigurationController,
@@ -412,6 +411,14 @@ class CustomerMaintenanceView(QWidget):
         if self._view_active:
             self.refresh()
 
+    @property
+    def scan_controller(self) -> Optional[ProductControlController]:
+        return self._scan_controller
+
+    @property
+    def mount_controller(self) -> Optional[MountConfigurationController]:
+        return self._mount_controller
+
     @Slot()
     def _refresh_scan(self) -> None:
         controller = self._scan_controller
@@ -470,7 +477,7 @@ class CustomerMaintenanceView(QWidget):
         service_state = self._live.customer_service_state()
         device_online = self._device_online()
         status = self._store.mount_status_record if device_online else None
-        authoritative = self._mount_angles(status)
+        authoritative = self.mount_angles(status)
         draft_match = self._mount_draft_matches_current()
         if self._mount_dirty and draft_match is False:
             self._mount_dirty = False
@@ -569,7 +576,7 @@ class CustomerMaintenanceView(QWidget):
         self._save_mount_btn.setEnabled(can_edit and self._mount_dirty)
 
     @staticmethod
-    def _mount_angles(status) -> Optional[tuple[float, float, float]]:
+    def mount_angles(status) -> Optional[tuple[float, float, float]]:
         if status is None:
             return None
         required = MOUNT_STATUS_VALID_CONTRACT | MOUNT_STATUS_VALID_ANGLES
@@ -1027,35 +1034,7 @@ class CustomerMaintenanceView(QWidget):
             return None
         hardware_value = self._live.profile_store().current_hw_type()
         hardware = str(hardware_value or "").strip().lower()
-        policy = customer_product_policy(hardware)
-        if policy is None or not policy.customer_ota_product:
-            return None
-        snapshot = self._store.snapshot()
-        model_value = snapshot.identity.model
-        version_value = snapshot.identity.main_firmware
-        if (
-            model_value.availability != Availability.VALID
-            or version_value.availability != Availability.VALID
-            or not model_value.value
-            or not version_value.value
-            or not product_identity_matches(policy, str(model_value.value))
-        ):
-            return None
-        model = str(model_value.value).strip()
-        version = str(version_value.value).strip()
-        if not model or not version:
-            return None
-        scope = self._live.session_core().device_scope()
-        if (
-            scope.hardware_type != hardware
-            or scope.product_identity != model.lower()
-            or scope.product_firmware != version
-            or not scope.has_immutable_identity
-            or not scope.identity_facts_consistent
-            or not scope.firmware_facts_consistent
-        ):
-            return None
-        return scope, policy.customer_ota_product
+        return customer_ota_identity(self._live.session_core().device_scope(), hardware, self._store.snapshot())
 
     def _device_online(self) -> bool:
         checker = getattr(self._live, "is_device_online", None)

@@ -38,4 +38,5 @@ def operations_modules(root: Path) -> tuple[str, ...]:
                  for path in (root / "satellite_debug_tool/core/production").glob("*.py")
                  if path.stem not in ("__init__", "fixture_telemetry"))
     names.extend(APPLICATION_UPDATE_MODULES)
+    names.append("satellite_debug_tool.ops_mcp")
     return tuple(sorted(names))

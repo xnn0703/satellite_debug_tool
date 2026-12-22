@@ -787,6 +787,10 @@ class CustomerRfControlView(QWidget):
         for index, label in enumerate(labels):
             self._readbacks.setStretch(index, max(1, label.sizeHint().width()) if wide else 0)
 
+    @property
+    def controller(self) -> ProductControlController:
+        return self._controller
+
     def _request_array_switch(self, role: int, enabled: bool) -> None:
         # Repaint from the device before dispatch, including freshness and lease checks.
         self.refresh()

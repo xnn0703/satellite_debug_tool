@@ -7,6 +7,9 @@ its page is active.
 
 from __future__ import annotations
 
+import logging
+from pathlib import Path
+
 from PySide6.QtCore import QSignalBlocker, QSize, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -25,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from satellite_debug_tool import __version__
 from satellite_debug_tool.edition import Edition, edition_of
+from satellite_debug_tool.ops_mcp.mode import McpMode
 from satellite_debug_tool.ui.application_window_actions import ApplicationWindowActions
 from satellite_debug_tool.updater.handoff import (
     UpdateLaunchRequest,
@@ -87,6 +91,7 @@ class MainWindow(ApplicationWindowActions, QMainWindow):
         self._settings = settings or Settings()
         if edition_of(self._settings) is not Edition.OPS:
             raise ValueError("operations window requires operations settings")
+        self._mcp_server = None
         self._pending_update_request: UpdateLaunchRequest | None = None
         # M7：一次性清掉历史遗留 settings key（attitude 已迁移到全自动；
         # ui.font_scale 已固化为 small，UI 不再暴露调节入口）
@@ -581,12 +586,16 @@ class MainWindow(ApplicationWindowActions, QMainWindow):
         self._workspace.setCurrentIndex(2)
         self._sync_tab_pills()
 
-    def _request_production_unlock(self) -> None:
-        if (
+    @property
+    def production_entry_blocked(self) -> bool:
+        return bool(
             self._customer_bundle_factory.any_iperf_active
             or self._customer_bundle_factory.any_power_action_pending
             or self._customer_bundle_factory.confirmed_power_outputs()
-        ):
+        )
+
+    def _request_production_unlock(self) -> None:
+        if self.production_entry_blocked:
             QMessageBox.warning(
                 self,
                 tr("Automated testing"),
@@ -893,14 +902,38 @@ class MainWindow(ApplicationWindowActions, QMainWindow):
         if self._production is not None:
             self._production.refresh_production_configurations()
 
-    # ============================ M11 更新 ============================
+    def start_mcp(self, mode: McpMode) -> None:
+        from satellite_debug_tool.ops_mcp.server import OpsServer
 
+        if self._mcp_server is not None:
+            raise RuntimeError("MCP instance already registered")
+        try:
+            self._mcp_server = OpsServer(
+                self._customer_devices, mode=mode, parent=self, broker=self._udp_broker,
+                shell_root=Path(self._settings.config_directory) / "tcp_shell_sessions",
+                manual_open=self._customer.shell_dialog_open, protect_endpoint=self._mcp_endpoint_guard,
+            )
+            self._customer.manual_shell_blocked = self._mcp_server.manual_shell_blocked
+        except OSError as exc:
+            logging.exception("MCP instance registration failed")
+            self._on_status_message(tr("MCP startup failed: {reason}").format(reason=exc), 10000)
 
-
-
-
+    def _mcp_endpoint_guard(self, endpoint: tuple[str, int]) -> None:
+        if self._customer.shell_uses_endpoint(endpoint):
+            raise ValueError("shell_busy")
+        bundle = self._customer_bundle_factory.existing_bundle(endpoint)
+        if bundle is not None and bundle.live.connection_change_busy:
+            raise ValueError("device_busy")
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        if self._mcp_server is not None and self._mcp_server.firmware.active:
+            self._on_status_message(tr("MCP firmware upgrade in progress. Keep the application open."), 10000)
+            self._reject_close(event, "MCP firmware upgrade in progress")
+            return
+        if self._mcp_server is not None and not self._mcp_server.prepare_shutdown():
+            self._on_status_message(tr("Finish the active MCP task before exiting."), 10000)
+            self._reject_close(event, "MCP operation in progress")
+            return
         if self._fixture_runtime.network is not None:
             self._fixture_runtime.network.cancel_pending()
         if not self._customer.close_shell_for_shutdown():
@@ -1001,4 +1034,6 @@ class MainWindow(ApplicationWindowActions, QMainWindow):
             return
         if self._fixture_runtime.network is not None:
             self._fixture_runtime.network.close()
+        if self._mcp_server is not None:
+            self._mcp_server.close()
         super().closeEvent(event)
