@@ -120,6 +120,8 @@ Production   Fleet + EndpointSessionDirectory → ProductionConfigurationStore �
 
 ### 关键约定
 
+- **M93 客户录制和运维 MCP TCP Shell**。AFD01C 全量 ACK 后继续持有设备事务。只有同实例发起的稳定全量录制可让 MCP 在该忙状态下连接 TCP Shell 并发令。每次发送重新核对录制、当代 SN/UID、操作权和遥测。客户录制遇到离线或遥测换代在原 SDB 分段，等待原身份、能力和新 ACK。UFD45 v11 继续在全量确认后释放独立事务。见 [M93 开发记录](doc/M93_ops_mcp_recording_shell_dev_log.md)。
+
 - **M87 夹具与 SDB 录制**。每个夹具会话共用一份全速 MS 参考。夹具和独立参考记录器共用 `core/production/fixture_binary.py`，设备 SDB v3 的抽样姿态使用 `io/ms_attitude.py`。控制器保存实际发包及反馈，保持点作为比较边界。日常结算和运维版按需导出共用同一比较迭代器。原始串口按读块保存，运维版每次启动默认关闭。见 [M87 开发记录](doc/M87_ms6222_compact_recording_dev_log.md)。
 
 - **M83 摇摆台网络**。正常交互启动的运维版由 `FixtureRuntime.network` 共享一次在途检查。启动、调试会话及正式批次在供电预留前按需检查，设置中的“摇摆台网络”保存选卡与开关。系统快照与固定目标写入归 `core/production/motion_network*.py`，macOS 使用运行期别名，Windows 仅静态网卡可写 ActiveStore。已有正确地址复用，设备在线仍以控制器反馈为准。见 [M83 计划](doc/M83_motion_platform_network_plan.md) 和[开发记录](doc/M83_motion_platform_network_dev_log.md)。

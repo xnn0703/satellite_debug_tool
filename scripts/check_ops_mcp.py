@@ -56,6 +56,48 @@ async def check_shell(session, instance: str, endpoint: str) -> None:
         print("Shell connect / execute / replay / read / disconnect PASS")
 
 
+async def check_recording_shell(session, instance: str, rows: list[dict]) -> None:
+    """仅用于本脚本的四台回环模拟器。全量录制并行，单个 Shell 依次连接。"""
+    async def invoke(method: str, **params) -> dict:
+        reply = await session.call_tool(method, dict(instance=instance, **params))
+        assert not reply.isError, reply.content
+        return reply.structuredContent
+
+    async def wait_for(endpoint: str, state: str) -> dict:
+        deadline = time.monotonic() + 5
+        while True:
+            status = await invoke("recording_status", endpoint=endpoint)
+            if status["state"] == state and (state == "idle" or status["capture_stage"] == "full"):
+                return status
+            assert time.monotonic() < deadline, status
+            await asyncio.sleep(.02)
+
+    targets = [dict(endpoint=row["endpoint"], serial_number=row["identity"]["serial_number"]["value"])
+               for row in rows]
+    assert len(targets) == 4 and all(t["endpoint"].startswith("127.0.0.1:") for t in targets)
+    started = []
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            for target in targets:
+                path = Path(folder) / (target["serial_number"] + ".sdb")
+                result = await invoke("recording_start", **target, path=str(path))
+                started.append((target, Path(result["path"])))
+            for target, path in started:
+                status = await wait_for(target["endpoint"], "active")
+                assert status["operation_busy"] and status["capture_result"] == "ack"
+                assert path == Path(status["path"])
+            for target, _ in started:
+                await check_shell(session, instance, target["endpoint"])
+        finally:
+            for target, _ in started:
+                await invoke("recording_stop", **target)
+            for target, path in started:
+                status = await wait_for(target["endpoint"], "idle")
+                assert status["stop_result"] == "closed" and status["dropped_chunks"] == 0, status
+                assert status["capture_result"] == "ack" and path.stat().st_size > 0, status
+    print("Four simultaneous SDB recordings / TCP Shell / restore PASS")
+
+
 async def check_tools(instance: str) -> None:
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
@@ -145,7 +187,10 @@ async def check_tools(instance: str) -> None:
                               p50_ms=round(times[49], 2), p95_ms=round(times[94], 2))))
         assert times[94] <= 200
         if "--read-only" not in sys.argv:
-            await check_shell(session, instance, rows[0]["endpoint"])
+            if "--shell" in sys.argv:
+                await check_recording_shell(session, instance, rows)
+            else:
+                await check_shell(session, instance, rows[0]["endpoint"])
             result = await device("device_disconnect", ports[-1])
             assert result["connection_phase"] == "DISCONNECTED" and result["connection_changed"]
             assert not (await device("device_disconnect", ports[-1]))["connection_changed"]
@@ -204,6 +249,7 @@ def check_host(home: str) -> None:
                     pending.remove(peer)
             time.sleep(.001)
         assert proc.returncode == 0
+        assert all(not peer.capture_full for peer in peers)
         assert devices.active_endpoint() == selected
         assert window._production is None and window._playback is None
         expected = ["ONLINE"] * 4

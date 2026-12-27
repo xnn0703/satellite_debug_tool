@@ -13,6 +13,8 @@ from satellite_debug_tool.core.customer.device_directory import CustomerDeviceDi
 from satellite_debug_tool.core.tcp_shell.controller import TcpShellController
 from satellite_debug_tool.core.tcp_shell.transport import list_serial_ports
 
+from .device import Handler
+
 Reply = Callable[[dict], None]
 METHODS = {"shell_connect", "shell_execute", "shell_read", "shell_disconnect"}
 _CAPACITY = 256 * 1024
@@ -26,7 +28,8 @@ def _integer(value: object, low: int, high: int, name: str) -> int:
     return value
 
 
-def resolve_target(directory: CustomerDeviceDirectory, params: dict) -> tuple[dict, tuple | None]:
+def resolve_target(directory: CustomerDeviceDirectory, params: dict,
+                   handler: Handler | None = None) -> tuple[dict, tuple | None, tuple | None]:
     if "serial_port" in params:
         if params.keys() - {"serial_port", "baudrate"}:
             raise ValueError("invalid_serial_target")
@@ -34,22 +37,31 @@ def resolve_target(directory: CustomerDeviceDirectory, params: dict) -> tuple[di
         if not isinstance(port, str) or port not in list_serial_ports():
             raise ValueError("unknown_serial_port")
         baud = _integer(params.get("baudrate", 115200), 1, 4_000_000, "baudrate")
-        return dict(transport="serial", port=port, baudrate=baud), None
+        return dict(transport="serial", port=port, baudrate=baud), None, None
     if params.keys() - {"endpoint", "tcp_port"}:
         raise ValueError("invalid_tcp_target")
     port = _integer(params.get("tcp_port", 1235), 1, 65535, "tcp_port")
     for device in directory.devices():
         if device.key == params.get("endpoint"):
-            _check_device(device)
-            return dict(transport="tcp", host=device.endpoint[0], port=port), device.endpoint
+            scope = _check_device(directory, device, handler)
+            return dict(transport="tcp", host=device.endpoint[0], port=port), device.endpoint, scope
     raise ValueError("unknown_endpoint")
 
 
-def _check_device(device: CustomerDeviceSnapshot) -> None:
+def _check_device(directory: CustomerDeviceDirectory, device: CustomerDeviceSnapshot,
+                  handler: Handler | None) -> tuple | None:
     if device.identity_conflict:
         raise ValueError("identity_conflict")
     if device.operation_busy:
-        raise ValueError("device_busy")
+        if handler is None or not device.recording_active:
+            raise ValueError("device_busy")
+        return handler.recording_shell_scope(device)
+    if device.recording_active:
+        # AFD01C 换代等待时事务暂时空闲。其他机型沿用原有空闲准入，包括 UFD45 v11。
+        lease = directory.attachment(device.endpoint)
+        if lease is None or lease.core.device_scope().product_identity in ("", "afd01c"):
+            raise ValueError("device_busy")
+    return None
 
 
 def validate_command(command: object) -> str:
@@ -68,11 +80,13 @@ class ShellSession(QObject):
     """每次连接独立持有一份游标与最近一次请求，旧会话不会接管新 worker。"""
 
     def __init__(self, directory: CustomerDeviceDirectory, target: dict, endpoint: tuple | None,
-                 root: Path, parent: QObject):
+                 root: Path, parent: QObject, handler: Handler | None, recording_scope: tuple | None):
         super().__init__(parent)
         self.directory = directory
         self.target = target
         self.endpoint = endpoint
+        self._handler = handler
+        self._recording_scope = recording_scope
         self.session_id = uuid.uuid4().hex
         self._evidence_id = ""
         self.controller = TcpShellController(device_directory=directory, session_root=root, parent=self)
@@ -220,7 +234,10 @@ class ShellSession(QObject):
             device = next((d for d in self.directory.devices() if d.endpoint == self.endpoint), None)
             if device is None:
                 raise ValueError("unknown_endpoint")
-            _check_device(device)
+            if _check_device(self.directory, device, self._handler) != self._recording_scope:
+                self._reason = "recording_changed"
+                self.controller.request_shutdown()
+                raise ValueError("shell_disconnected")
         if self._reason or not self.controller.send_text(command, request_id=number):
             raise ValueError("shell_disconnected")
         self._idle.start(_IDLE_MS)

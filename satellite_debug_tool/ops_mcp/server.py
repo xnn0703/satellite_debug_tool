@@ -18,7 +18,7 @@ from satellite_debug_tool.core.customer.device_directory import (
     CustomerDeviceBusyError, CustomerDeviceCapacityError, CustomerDeviceDirectory,
     CustomerDeviceDirectoryError, CustomerDevicePersistenceError, Endpoint,
 )
-from . import devices, protocol
+from . import device, devices, protocol
 from .mode import McpMode
 from .controls import Controls
 from .firmware import FirmwareUpgrade
@@ -144,15 +144,18 @@ class OpsServer(QObject):
             raise ValueError("upgrade_busy")
         if method in ("shell_connect", "shell_execute"):
             self.controls.guard_production()
-        if method == "shell_connect":
-            if self.shell_active() or (self._manual_open and self._manual_open()):
+            if self._manual_open and self._manual_open():
                 raise ValueError("shell_busy")
-            target, endpoint = resolve_target(self.directory, params)
+        if method == "shell_connect":
+            if self.shell_active():
+                raise ValueError("shell_busy")
+            handler = self.controls.handlers.get(device)
+            target, endpoint, scope = resolve_target(self.directory, params, handler)
             if target["transport"] == "serial" and self.controls.serial_port_in_use(target["port"]):
                 raise ValueError("serial_port_busy")
             if self.shell:
                 self.shell.deleteLater()
-            self.shell = ShellSession(self.directory, target, endpoint, self._shell_root, self)
+            self.shell = ShellSession(self.directory, target, endpoint, self._shell_root, self, handler, scope)
             self.shell.connect_target(reply)
         elif self.shell:
             self.shell.request(method, params, reply)

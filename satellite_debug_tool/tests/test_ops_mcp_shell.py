@@ -35,7 +35,7 @@ def host(tmp_path, request):
     root = tempfile.TemporaryDirectory(dir=None if os.name == "nt" else "/tmp")
     request.addfinalizer(root.cleanup)
     device = SimpleNamespace(endpoint=("127.0.0.1", 4004), key="127.0.0.1:4004",
-                             operation_busy=False, identity_conflict=False)
+                             operation_busy=False, identity_conflict=False, recording_active=False)
     directory = SimpleNamespace(devices=lambda: (device,), manual=False)
     server = OpsServer(directory, mode=McpMode.FULL, root=Path(root.name), shell_root=tmp_path / "logs",
                        manual_open=lambda: directory.manual)

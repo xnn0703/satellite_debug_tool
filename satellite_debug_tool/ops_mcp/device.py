@@ -9,10 +9,12 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 
+from satellite_debug_tool.core.customer.device_directory import CustomerDeviceSnapshot
 from satellite_debug_tool.core.product.models import Availability, ControlMode, ProductValue
 from satellite_debug_tool.core.protocol import (
     MOUNT_STATUS_VALID_RESTART_REQUIRED, ManualGeoConfig, ManualGeoMode, ModemPowerAction,
 )
+from satellite_debug_tool.core.session import RuntimeOperationGateState
 from satellite_debug_tool.ops_mcp.queries import _reading
 
 
@@ -182,7 +184,45 @@ class Handler:
     def __init__(self, window):
         self._window = window
         self._operations: dict[str, dict] = {}
-        self._recordings: dict[str, tuple[str, str]] = {}
+        self._recordings: dict[str, tuple[str, str, int]] = {}
+
+    def recording_shell_scope(self, device: CustomerDeviceSnapshot) -> tuple:
+        """仅允许本实例已确认的全量录制共用 TCP Shell，保持设备事务独占。"""
+        endpoint = device.endpoint
+        directory = self._window._customer_devices
+        lease = directory.attachment(endpoint)
+        factory = self._window._customer_bundle_factory
+        bundle = factory.existing_bundle(endpoint)
+        if (lease is None or bundle is None or device.connection_phase != "ONLINE" or device.identity_pending
+                or not device.recording_active or directory.configuration_blocked):
+            raise ValueError("device_busy")
+
+        runtime = lease.runtime
+        gate = runtime.operation_gate
+        operation = gate.current_operation
+        if (gate.state is not RuntimeOperationGateState.MUTATING or operation is None
+                or operation.purpose != "capture-profile" or operation.capability_token != lease.capability.token
+                or not bundle.live.customer_full_capture_active(operation.owner)
+                or not runtime.capability_has_active_recorder(lease.capability)
+                or not runtime.capture_profile_evidence_ready(lease.capability)
+                or factory.facts(endpoint, runtime).operation_busy):
+            raise ValueError("device_busy")
+
+        # Product Store 保留跨代静态信息，必须同时核对本次在线期间回报的 SN 与 UID。
+        scope = lease.core.device_scope()
+        facts = dict(scope.product_identity_facts)
+        serial, uid = facts.get("product_serial_number"), facts.get("product_device_uid")
+        current = dict(runtime.identity_authorization_scope.identity_facts)
+        status = bundle.live.customer_recording_status()
+        recording = (serial, status["path"], status["recording_started_ns"])
+        if (scope.endpoint != endpoint or scope.product_identity != "afd01c" or not scope.identity_facts_consistent
+                or not serial or not uid or current.get("sn") != serial or current.get("uid") != uid
+                or self._recordings.get(device.key) != recording
+                or operation.identity_scope.presence_epoch != runtime.presence_epoch
+                or lease.core.product_store.fast_availability(time.monotonic()) is not Availability.VALID):
+            raise ValueError("device_busy")
+        return (lease.capability.token, scope.generation, runtime.presence_epoch, scope.telemetry_epoch,
+                recording, uid, operation.request_id)
 
     def dispatch(self, method: str, params: dict) -> dict:
         _validate(method, params)
@@ -215,12 +255,18 @@ class Handler:
         serial = params["serial_number"]
         if directory.configuration_blocked:
             raise ValueError("configuration_blocked")
-        if method == "recording_stop" and not online:
+        # 等待重连或换代期间只关原文件。当前 IP 即使已有新设备，也不授予它旧录制的控制权。
+        local_stop = False
+        if method == "recording_stop":
             bundle = self._window._customer_bundle_factory.existing_bundle(endpoint)
-            if (bundle is None or device.identity_conflict or self._recordings.get(key)
-                    != (serial, bundle.live.customer_recording_status()["path"])):
+            if bundle is None:
                 raise ValueError("device_identity_unavailable")
-        else:
+            status = bundle.live.customer_recording_status()
+            local_stop = not online or status["capture_stage"] == "waiting_device"
+            if local_stop and (device.identity_conflict or self._recordings.get(key)
+                               != (serial, status["path"], status["recording_started_ns"])):
+                raise ValueError("device_identity_unavailable")
+        if not local_stop:
             if not online or device.identity_pending or not lease.runtime.capability_identity_ready(lease.capability):
                 raise ValueError("device_identity_unavailable")
             scope = lease.core.device_scope()
@@ -249,7 +295,7 @@ class Handler:
             if not bundle.live.start_customer_recording(path):
                 raise ValueError("recording_start_refused")
             status = bundle.live.customer_recording_status()
-            self._recordings[key] = (serial, status["path"])
+            self._recordings[key] = (serial, status["path"], status["recording_started_ns"])
             return dict(target, **status)
         if method == "modem_power":
             controller = bundle.modem_controller

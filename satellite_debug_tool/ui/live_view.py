@@ -327,14 +327,17 @@ class LiveView(QWidget):
         self._customer_capture_result = ""
         self._customer_stop_result = ""
         self._customer_dropped = 0
-        self._customer_capture_confirmed = False
+        self._customer_capture_epoch: int | None = None
+        self._customer_recording_identity: tuple[str, ...] = ()
         self._capture_restore_debug = False
+        self._session_core.telemetry_epoch_changed.connect(self._on_capture_telemetry_epoch_changed)
         self._capture_profile_controller = CaptureProfileController(
             self._session_core,
             parent=self,
             operation_gateway=self.new_operation_gateway(),
             operation_owner=self._customer_recorder_owner,
         )
+        self._capture_profile_controller.pending_changed.connect(self._on_capture_profile_pending)
         self._capture_profile_controller.finished.connect(
             self._on_capture_profile_finished
         )
@@ -1112,12 +1115,40 @@ class LiveView(QWidget):
         if filepath is not None:
             self.start_customer_recording(filepath)
 
+    @property
+    def _customer_capture_confirmed(self) -> bool:
+        return (
+            self._customer_capture_stage is CustomerCaptureStage.FULL
+            and self._customer_capture_epoch == self._product_store.telemetry_epoch
+        )
+
+    def customer_full_capture_active(self, owner: object) -> bool:
+        """证明给定操作 owner 正持有本录制，且本代已确认全量档位。"""
+        lease = self._customer_recorder_lease
+        return (
+            owner is self._customer_recorder_owner
+            and lease is not None
+            and not lease.released
+            and self._customer_recording_state is CustomerRecordingState.ACTIVE
+            and self._customer_recording
+            and self._is_recording
+            and self._recorder is not None
+            and self._recorder.is_recording
+            and self._recorder.dropped_count == 0
+            and not self._customer_stop_result
+            and self.is_device_online()
+            and self._customer_capture_confirmed
+            and self._capture_pending_id is None
+            and not self.capture_profile_resync_required
+        )
+
     def customer_recording_status(self) -> dict[str, object]:
         """录制生命周期、完整采集协商与文件关闭结果分别呈现。"""
         return {
             "state": self._customer_recording_state.value,
             "capture_stage": self._customer_capture_stage.value,
             "capture_result": self._customer_capture_result,
+            "recording_started_ns": self._customer_recording_started_ns,
             "stop_result": self._customer_stop_result,
             "path": str(self._customer_recording_path or self._last_customer_path or ""),
             "dropped_chunks": (self._recorder.dropped_count
@@ -1905,6 +1936,22 @@ class LiveView(QWidget):
             host_timestamp_ns=int(getattr(event, "host_time_ns", time.time_ns())),
         )
 
+    @Slot(int, object)
+    def _on_capture_telemetry_epoch_changed(self, epoch: int, _endpoint: object) -> None:
+        # 快速重启可能没有离线段。若已因掉线转入等待，沿用原中断记录。
+        if self._customer_capture_stage is not CustomerCaptureStage.WAITING_DEVICE:
+            self._interrupt_customer_capture({"event": "device_telemetry_epoch", "telemetry_epoch": epoch})
+
+    def _interrupt_customer_capture(self, event: dict[str, object]) -> None:
+        """结束旧档位授权及全量覆盖区间，文件和录制租约保留到明确停录。"""
+        if self._recorder is None or not self._customer_recording:
+            return
+        self._capture_profile_controller.reset()
+        self._set_customer_capture_stage(CustomerCaptureStage.WAITING_DEVICE)
+        self._recorder.write_metadata_event(event)
+        if self._customer_recording_state is CustomerRecordingState.STOPPING:
+            QTimer.singleShot(0, self._finish_deferred_customer_stop)
+
     def _set_device_connection_phase(
         self, phase: DeviceConnectionPhase
     ) -> None:
@@ -1918,20 +1965,8 @@ class LiveView(QWidget):
         )
         self.device_connection_phase_changed.emit(phase.value)
 
-        if (
-            phase == DeviceConnectionPhase.RECONNECTING
-            and self._recorder is not None
-            and self._customer_recording
-        ):
-            # 当前档位协商属于失效代际，文件及 recorder 继续等待新设备证据。
-            self._capture_profile_controller.reset()
-            self._customer_capture_confirmed = False
-            self._set_customer_capture_stage(CustomerCaptureStage.WAITING_DEVICE)
-            if self._customer_recording_state is CustomerRecordingState.STOPPING:
-                QTimer.singleShot(0, self._finish_deferred_customer_stop)
-            self._recorder.write_metadata_event(
-                {"event": "device_offline", "phase": phase.value}
-            )
+        if phase == DeviceConnectionPhase.RECONNECTING:
+            self._interrupt_customer_capture({"event": "device_offline", "phase": phase.value})
         elif (
             phase == DeviceConnectionPhase.ONLINE
             and previous == DeviceConnectionPhase.RECONNECTING
@@ -2644,7 +2679,6 @@ class LiveView(QWidget):
             or self._customer_recording_state is CustomerRecordingState.RESTORING
         ):
             self._capture_profile_controller.reset()
-            self._customer_capture_confirmed = False
             self._capture_restore_debug = False
             self._customer_recording_path = None
             self._set_customer_capture_stage(CustomerCaptureStage.IDLE)
@@ -2855,6 +2889,10 @@ class LiveView(QWidget):
             self._customer_full_started_monotonic_ns = 0
         if stage is CustomerCaptureStage.FULL:
             self._customer_full_started_monotonic_ns = now_monotonic_ns
+        if stage is CustomerCaptureStage.NEGOTIATING_FULL:
+            self._customer_capture_epoch = self._product_store.telemetry_epoch
+        elif stage is not CustomerCaptureStage.FULL:
+            self._customer_capture_epoch = None
         self._customer_capture_stage = stage
         self._sync_customer_recorder_rf_readiness()
         self.customer_capture_stage_changed.emit(stage.value)
@@ -2870,7 +2908,6 @@ class LiveView(QWidget):
     def _clear_customer_recording_intent(self) -> None:
         self._capture_profile_controller.reset()
         self._capture_restore_debug = False
-        self._customer_capture_confirmed = False
         self._customer_recording_path = None
         self._set_customer_capture_stage(CustomerCaptureStage.IDLE)
         self._set_customer_recording_state(CustomerRecordingState.IDLE)
@@ -2879,6 +2916,16 @@ class LiveView(QWidget):
         state = self._customer_recording_state
         if state is not CustomerRecordingState.ACTIVE or not self._is_recording:
             return
+        binding = self._customer_binding
+        if binding is not None:
+            scope = binding.runtime.identity_authorization_scope
+            if scope is None:
+                return
+            # 本文件已确认的 SN、UID 在新代必须全部复现。支持仅报 SN 和稍后才补报 UID 的设备。
+            keys = scope.stable_keys
+            if not all(key in keys for key in self._customer_recording_identity):
+                return
+            self._customer_recording_identity = keys
         if self._customer_capture_stage in {
             CustomerCaptureStage.NEGOTIATING_FULL,
             CustomerCaptureStage.FULL,
@@ -2887,7 +2934,6 @@ class LiveView(QWidget):
             return
         if not self.is_device_online() or self._capture_pending_id is not None:
             return
-        binding = self._customer_binding
         if binding is not None:
             attachment = binding.attachment
             if attachment is None or not binding.runtime.capture_profile_evidence_ready(attachment.capability):
@@ -2902,11 +2948,8 @@ class LiveView(QWidget):
                 4000,
             )
             return
-        if state == CustomerRecordingState.ACTIVE and self._customer_capture_confirmed:
-            return
 
         self._capture_restore_debug = self._debug_controller.enabled
-        self._set_customer_capture_stage(CustomerCaptureStage.NEGOTIATING_FULL)
         self._request_capture_profile(True)
 
     def _try_restore_customer_profile(self) -> None:
@@ -2939,6 +2982,12 @@ class LiveView(QWidget):
     def _on_capture_response(self, response) -> None:
         self._capture_profile_controller.feed_response(response)
 
+    @Slot(object)
+    def _on_capture_profile_pending(self, target: object) -> None:
+        # 控制器分配请求号并绑定本代后才进入协商，覆盖所有采集入口。
+        if target is True:
+            self._set_customer_capture_stage(CustomerCaptureStage.NEGOTIATING_FULL)
+
     @Slot(bool, bool, str)
     def _on_capture_profile_finished(
         self,
@@ -2946,6 +2995,10 @@ class LiveView(QWidget):
         ok: bool,
         result: str,
     ) -> None:
+        # ProductStore 先更新代次，再由会话发布换代信号。旧请求的取消结果不能把新代标成被动采集。
+        if (target and self._customer_capture_epoch is not None
+                and self._customer_capture_epoch != self._product_store.telemetry_epoch):
+            return
         self._customer_capture_result = result
         if target and self._customer_recording_state is CustomerRecordingState.STOPPING:
             QTimer.singleShot(0, self._finish_deferred_customer_stop)
@@ -2963,7 +3016,6 @@ class LiveView(QWidget):
                     4500,
                 )
                 if target:
-                    self._customer_capture_confirmed = False
                     self._set_customer_capture_stage(CustomerCaptureStage.PASSIVE)
                 else:
                     self._capture_restore_debug = False
@@ -2978,7 +3030,6 @@ class LiveView(QWidget):
                     4500,
                 )
             if target:
-                self._customer_capture_confirmed = False
                 self._set_customer_capture_stage(CustomerCaptureStage.PASSIVE)
             else:
                 self._capture_restore_debug = False
@@ -2988,7 +3039,6 @@ class LiveView(QWidget):
             return
 
         if target:
-            self._customer_capture_confirmed = True
             self._set_customer_capture_stage(CustomerCaptureStage.FULL)
             if self._customer_recording_state == CustomerRecordingState.ACTIVE:
                 self.status_message.emit(
@@ -2997,7 +3047,6 @@ class LiveView(QWidget):
                 )
         else:
             self.status_message.emit(tr("Customer live stream restored"), 2500)
-            self._customer_capture_confirmed = False
             self._customer_recording_path = None
             self._set_customer_capture_stage(CustomerCaptureStage.IDLE)
             self._set_customer_recording_state(CustomerRecordingState.IDLE)
@@ -3384,8 +3433,8 @@ class LiveView(QWidget):
                 return False
             return True
 
+        self._customer_recording_identity = ()
         full_capture_was_confirmed = self._customer_capture_confirmed
-        self._customer_capture_confirmed = False
         lease, self._customer_recorder_lease = self._customer_recorder_lease, None
         if lease is not None and not lease.release():
             self._customer_recorder_lease = lease

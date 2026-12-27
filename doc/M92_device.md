@@ -10,7 +10,7 @@
 | `maintenance_status` | 身份、变频板与收发阵列清单、导航来源、弱信号辅助搜索和安装姿态 |
 | `device_operation_status` | 另传 `operation_id`，查询本进程该端点最近一次 MCP 射频或维护参数事务 |
 | `modem_status` | `authorized` 设备能力和身份准入，`available` 当前可操作，`status` 控制器状态，`modem_online` 业务遥测 |
-| `recording_status` | 客户录制状态、当前或最近一次路径、采集阶段和协商结果、关闭结果、丢块计数 |
+| `recording_status` | 客户录制状态、当前或最近一次路径和开始时间 `recording_started_ns`、采集阶段和协商结果、关闭结果、丢块计数 |
 
 先看 `connection_phase`、`identity_conflict` 与 `identity_pending`。读数使用各自的 `availability` 和 `age_ms`，空对象表示当前无相应证据。射频和维护参数动作返回 `operation_id`。用原端点和 ID 查询，`waiting_response` 等设备响应，`waiting_readback` 等匹配回读，`waiting_restart` 等重启后身份和参数复核，`applied` 表示控制器收到了匹配证据。阵列写入、PA 回读和物理射频输出分别验收。超时、会话变化或查询不到原 ID 时先重新核查设备，禁止自动重复发令。
 
@@ -30,11 +30,13 @@
 | `maintenance_set_mount` | FRD1 设备到载体三轴角 `yaw_deg`、`pitch_deg`、`roll_deg`。写入并核对持久化结果后自动重启，须明确授权保存及重启 |
 | `modem_power` | `action` 取 `reset`、`power_on` 或 `power_off`。用 `modem_status` 查回执，`sent` 表示已发送，`reset_low` 为中间阶段。复位完成与基带在线分别核查 |
 | `recording_start` | `path` 为已存在目录下的 .sdb 绝对路径，使用返回的实际唯一路径。MCP 启动时核对在线 SN |
-| `recording_stop` | 无附加参数。断线时允许以本进程启动记录的原 SN 和原文件结束该次录制 |
+| `recording_stop` | 无附加参数。断线或等待重新确认身份时按本进程记录的原 SN、路径和开始时间关闭原文件 |
 
 录制处于 `active` 时，`capture_stage` 分别指示 `waiting_device`、`negotiating_full`、`full` 或 `passive`。协商失败时仍可保留已有数据，查 `capture_result`。停止后等待 `stopping` 和 `restoring` 结束，再检查 `state=idle`、`stop_result=closed`、`dropped_chunks` 与恢复回执。文件关闭只证明本地收尾，完整采集覆盖另查 SDB。
 
 例如，只读查询使用 `rf_status({"endpoint":"192.168.251.12:4004"})`。一次已获授权的模式切换使用 `rf_set_mode({"endpoint":"<IP:端口>","serial_number":"<原样复制 SN>","control_mode":"manual"})`，随后使用 `device_operation_status({"endpoint":"<同一 IP:端口>","operation_id":"<返回的 ID>"})`。
+
+AFD01C 在全量录制期间需要同时发令时，按[录制期间发令步骤](ops_mcp_guide.md#afd01c-录制期间发令)操作。
 
 ## 开发核验
 

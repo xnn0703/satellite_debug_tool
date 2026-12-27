@@ -160,6 +160,8 @@ def shell_connect(
     """Open one device Shell in full mode. Specify a configured IPv4:UDPport and optional TCP
     port (default 1235), OR an enumerated serial_port and optional baudrate (default 115200).
     Use the returned instance and session_id for subsequent calls. A link alone does not prove identity.
+    For AFD01C recording, start recording in this instance first. Wait for active/full, current SN and
+    UID, fresh FAST_STATE and zero dropped chunks. Reconnect after a device restart or recording change.
     """
     params = dict(endpoint=endpoint, tcp_port=tcp_port, serial_port=serial_port, baudrate=baudrate)
     return call("shell_connect", {k: v for k, v in params.items() if v is not None}, instance=instance)

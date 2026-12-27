@@ -187,6 +187,16 @@ Windows PowerShell
 - `shell_read` 立即返回已有输出。游标按字节计数，每页最多 16 KiB，内存保留最近 256 KiB。若 `dropped_bytes` 大于 0，早期输出已被覆盖。用 `shell_connect` 返回的 `evidence_id` 到运维配置目录下的 `tcp_shell_sessions/<evidence_id>/transcript.jsonl` 核对原始收发记录。
 - 每个运维实例同一时间只容纳一个 Shell 使用者。手动窗口打开期间，Agent 无法占用该链路。Agent 连接期间手动窗口也会提示占用。工作结束后主动断开。结束 Codex 会话时，已连接的 Shell 最长保留约五分钟空闲时间。设备持续输出日志不会延长空闲期。
 
+### AFD01C 录制期间发令
+
+一个运维实例可以同时录四份 SDB。每次只开一个 TCP Shell，依次操作各机。工位按 IP、UDP 端口、SN 和 UID 对应到设备。统一使用同一个 `instance`。每次重启、调参和改变射频状态都需在本轮授权内。
+
+1. 逐台用 `recording_start` 开录，保存返回的实际路径和 `recording_started_ns`。手动窗口启动的录制由操作者管理。若先开 Shell，同端点的开录请求会返回 `shell_busy`。
+2. 查 `recording_status`，等待 `active`、`capture_stage=full`、`capture_result=ack` 和零丢块。此时 `operation_busy=true` 保留录制对档位的控制权。新的 TCP 连接和每次发令都要核对本代 SN、UID、有效快状态及录制归属。等待、协商、停录、恢复、写盘异常、其他设备事务或叠加的网络测试与电源动作会阻止发令。
+3. 按上表连接指定设备，逐条操作，用回读判断结果，再断开。一次 `reboot` 写出后即使没有回包也先查原请求和设备证据。禁止用新编号重发。不要把 `written`、断连或单独一次时钟回退当作重启成功。
+4. 快速换代及长掉线均会中断原全量区间。原文件继续记录，`waiting_device` 等待原身份和能力，`negotiating_full` 等待新回执。恢复后用新 Shell 会话，核对设备运行时间、复位原因和首批有效数据。若设备未恢复，按原 SN 停录保留文件。现场首圈覆盖需再查 SDB。
+5. 先 `shell_disconnect`，再 `recording_stop`，复核 `idle`、`stop_result=closed`、丢块数和恢复回执。多台设备分别核对。软件重启与整机冷启动分开统计。
+
 ## 通过上位机手动使用 Shell
 
 Agent 断开 Shell 后，操作者可以在客户工作区左侧打开 **Shell…**，通过 TCP 或串口直接与设备交互。
@@ -238,7 +248,7 @@ Windows 示例可将 `command` 改为 `"D:/projects/repo/.venv-mcp/Scripts/pytho
 
 1. 在项目根运行 `codex mcp get satellite-ops`，核对已启用、传输为 `stdio` 且路径正确。这一步检查配置。
 2. 可选的无设备自检。macOS 运行 `.venv/bin/python scripts/check_ops_mcp.py`，Windows 运行 `.\.venv\Scripts\python.exe scripts/check_ops_mcp.py`。脚本使用隔离配置和四台回环模拟设备。正常退出且输出含 `"calls": 100`、`"failures": 0` 表示模拟链路通过。
-   默认自检覆盖设备配置、连接、查询、Shell 和断开。加 `--read-only` 可验证只读模式，加 `--shell` 可验证完整权限参数。自检只访问回环设备。
+   默认自检覆盖设备配置、连接、查询、Shell 和断开。加 `--read-only` 可验证只读模式，加 `--shell` 会让四台模拟器同时确认全量，依次验证 TCP Shell 收发及请求去重，再检查四份 SDB 关闭、丢块计数与档位恢复。自检只访问回环设备。
 3. 按[日常使用](#日常使用)启动上位机，在新的项目会话里请求总览。确认 Codex 可见设备管理、Shell、固件及各控制模块，并将查询结果与已连接设备核对。
 
 ## 故障排查
@@ -270,4 +280,4 @@ Windows 示例可将 `command` 改为 `"D:/projects/repo/.venv-mcp/Scripts/pytho
 
 多实例时，macOS 查看 `/tmp/sdt-mcp-<uid>/`（用 `id -u` 获取 uid），Windows 查看 `%LOCALAPPDATA%\SatelliteTerminalManager\mcp\`。将错误中列出的标识与同名 JSON 文件内的 `pid` 对照，在系统进程列表确认目标。传入的 `instance` 是文件名去掉 `.json` 后的标识，例如 `{"instance":"<已核对的标识>"}`。
 
-[控制接口验证](M92_ops_mcp_controls_dev_log.md) · [升级记录](M91_ops_mcp_ota_dev_log.md) · [启动及实机验证记录](M90_ops_mcp_devices_dev_log.md) · [遥测验证记录](M88_ops_mcp_dev_log.md) · [Shell 验证记录](M89_ops_mcp_shell_dev_log.md)
+[录制与 Shell 验证](M93_ops_mcp_recording_shell_dev_log.md) · [控制接口验证](M92_ops_mcp_controls_dev_log.md) · [升级记录](M91_ops_mcp_ota_dev_log.md) · [启动及实机验证记录](M90_ops_mcp_devices_dev_log.md) · [遥测验证记录](M88_ops_mcp_dev_log.md) · [Shell 验证记录](M89_ops_mcp_shell_dev_log.md)
