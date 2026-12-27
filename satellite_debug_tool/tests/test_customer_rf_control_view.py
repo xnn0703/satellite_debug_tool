@@ -729,14 +729,10 @@ def test_ufd45_rf_view_applies_new_geo_while_customer_recorder_is_ready(app, mon
     )
     assert recorder is not None
     try:
-        assert not view._geo_apply.isEnabled()
-        assert not view._auto_btn.isEnabled()
-        assert not view._beam_apply.isEnabled()
-        recorder.set_ufd45_rf_ready(True)
         assert view._geo_apply.isEnabled()
         assert view._auto_btn.isEnabled()
         assert view._beam_apply.isEnabled()
-        assert not view._array_switches[0].isEnabled()
+        assert view._array_switches[0].isEnabled()
         view._geo_lon.setValue(135)
         view._geo_apply.click()
         request_id = view._pending.request_id
@@ -789,10 +785,9 @@ def test_ufd45_rf_view_applies_new_geo_while_customer_recorder_is_ready(app, mon
             assert runtime.recorder_count == 1
         assert beam_ids[0] != beam_ids[1]
 
-        recorder.set_ufd45_rf_ready(False)
-        assert not view._geo_apply.isEnabled()
-        assert not view._auto_btn.isEnabled()
-        assert not view._beam_apply.isEnabled()
+        assert view._geo_apply.isEnabled()
+        assert view._auto_btn.isEnabled()
+        assert view._beam_apply.isEnabled()
     finally:
         recorder.release()
         attachment.release()

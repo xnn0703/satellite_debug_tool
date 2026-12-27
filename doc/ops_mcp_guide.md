@@ -51,7 +51,7 @@ Windows PowerShell
 - `ip` 为设备单播 IPv4 地址，`port` 为设备 UDP 端口，整数 1 至 65535，省略时用 4004。修改的是这台电脑的设备目录。终端自身 IP 和端口保持原值。Shell 的 TCP 端口单独由 `shell_connect` 指定，默认 1235。
 - `local_port` 是上位机本次进程的共享 UDP 端口，`active_local_port` 表示实际监听端口，空值表示当前没有活动监听。共享端口由上位机设置管理。
 - `device_id` 标识本机目录条目，设备身份以实际回报的 SN 和 UID 为准。`configuration_changed` 表示本次修改了目录，`connection_changed` 表示本次建立或释放了客户连接。重复连接复用会话，重复断开保留条目。已有选中设备时操作其他地址保持当前选中项。
-- `attached=true` 表示已建立客户连接请求。若为 `WAITING`，请用 `get_overview` 核对后续设备回报。看到 `ONLINE` 后继续检查身份和读数。改址前先断开原地址。录制、控制事务或关联 Shell 正在使用设备时，请先确认相关任务结束。
+- `attached=true` 表示已建立客户连接请求。若为 `WAITING`，请用 `get_overview` 核对后续设备回报。看到 `ONLINE` 后继续检查身份和读数。改址前先断开原地址。断开时自动保存并结束该设备的录制。控制事务或关联 Shell 正在使用设备时，先完成相关操作。
 
 ## 启动权限
 
@@ -187,12 +187,14 @@ Windows PowerShell
 - `shell_read` 立即返回已有输出。游标按字节计数，每页最多 16 KiB，内存保留最近 256 KiB。若 `dropped_bytes` 大于 0，早期输出已被覆盖。用 `shell_connect` 返回的 `evidence_id` 到运维配置目录下的 `tcp_shell_sessions/<evidence_id>/transcript.jsonl` 核对原始收发记录。
 - 每个运维实例同一时间只容纳一个 Shell 使用者。手动窗口打开期间，Agent 无法占用该链路。Agent 连接期间手动窗口也会提示占用。工作结束后主动断开。结束 Codex 会话时，已连接的 Shell 最长保留约五分钟空闲时间。设备持续输出日志不会延长空闲期。
 
-### AFD01C 录制期间发令
+### 录制期间发令
 
-一个运维实例可以同时录四份 SDB。每次只开一个 TCP Shell，依次操作各机。工位按 IP、UDP 端口、SN 和 UID 对应到设备。统一使用同一个 `instance`。每次重启、调参和改变射频状态都需在本轮授权内。
+客户 SDB 录制可以与设备控制并行。切换显示目标保留各自的文件。显式断开、关闭上位机或正式批次接管同一设备会先保存文件，保存失败时保留原会话。正式批次自行协商采集档位并负责恢复。
 
-1. 逐台用 `recording_start` 开录，保存返回的实际路径和 `recording_started_ns`。手动窗口启动的录制由操作者管理。若先开 Shell，同端点的开录请求会返回 `shell_busy`。
-2. 查 `recording_status`，等待 `active`、`capture_stage=full`、`capture_result=ack` 和零丢块。此时 `operation_busy=true` 保留录制对档位的控制权。新的 TCP 连接和每次发令都要核对本代 SN、UID、有效快状态及录制归属。等待、协商、停录、恢复、写盘异常、其他设备事务或叠加的网络测试与电源动作会阻止发令。
+一个运维实例最多同时录四台设备，每次只开一个 TCP Shell。按 IP、UDP 端口、SN 和 UID 核对设备，统一使用同一个 `instance`。重启、调参和改变射频状态均需明确授权。
+
+1. 可以从界面或 `recording_start` 开录，保留实际路径和 `recording_started_ns`。已有 Shell 时，同端点的 MCP 开录请求会返回 `shell_busy`。
+2. 通过 `recording_status` 分别查看 `capture_stage` 和 `operation_busy`。全量协商和恢复档位时短暂占用设备，收到确认后释放。全量和被动录制期间均可按原权限操作。已连接 UDP 时，TCP Shell 核对当代身份、已知 SN 和 UID、Product 快状态及业务占用。若实验要求全量证据，请另查 `full`、`capture_result=ack` 和丢块数。
 3. 按上表连接指定设备，逐条操作，用回读判断结果，再断开。一次 `reboot` 写出后即使没有回包也先查原请求和设备证据。禁止用新编号重发。不要把 `written`、断连或单独一次时钟回退当作重启成功。
 4. 快速换代及长掉线均会中断原全量区间。原文件继续记录，`waiting_device` 等待原身份和能力，`negotiating_full` 等待新回执。恢复后用新 Shell 会话，核对设备运行时间、复位原因和首批有效数据。若设备未恢复，按原 SN 停录保留文件。现场首圈覆盖需再查 SDB。
 5. 先 `shell_disconnect`，再 `recording_stop`，复核 `idle`、`stop_result=closed`、丢块数和恢复回执。多台设备分别核对。软件重启与整机冷启动分开统计。
@@ -280,4 +282,4 @@ Windows 示例可将 `command` 改为 `"D:/projects/repo/.venv-mcp/Scripts/pytho
 
 多实例时，macOS 查看 `/tmp/sdt-mcp-<uid>/`（用 `id -u` 获取 uid），Windows 查看 `%LOCALAPPDATA%\SatelliteTerminalManager\mcp\`。将错误中列出的标识与同名 JSON 文件内的 `pid` 对照，在系统进程列表确认目标。传入的 `instance` 是文件名去掉 `.json` 后的标识，例如 `{"instance":"<已核对的标识>"}`。
 
-[录制与 Shell 验证](M93_ops_mcp_recording_shell_dev_log.md) · [控制接口验证](M92_ops_mcp_controls_dev_log.md) · [升级记录](M91_ops_mcp_ota_dev_log.md) · [启动及实机验证记录](M90_ops_mcp_devices_dev_log.md) · [遥测验证记录](M88_ops_mcp_dev_log.md) · [Shell 验证记录](M89_ops_mcp_shell_dev_log.md)
+[录制并行与弱搜验证](M94_weak_scan_switch_dev_log.md) · [控制接口验证](M92_ops_mcp_controls_dev_log.md) · [升级记录](M91_ops_mcp_ota_dev_log.md) · [启动及实机验证记录](M90_ops_mcp_devices_dev_log.md) · [遥测验证记录](M88_ops_mcp_dev_log.md) · [Shell 验证记录](M89_ops_mcp_shell_dev_log.md)

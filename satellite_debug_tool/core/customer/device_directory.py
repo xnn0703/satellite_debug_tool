@@ -481,17 +481,16 @@ class CustomerDeviceDirectory(QObject):
         lease = self.attachment(normalized)
         if lease is None:
             return True
-        runtime = self._directory.runtime(normalized)
-        supplemental = self._supplemental_facts(normalized, runtime)
-        if supplemental.recording_active:
-            reason = "stop endpoint recording before disconnecting"
-            self.attachment_failed.emit(normalized, reason)
-            return False
         snapshot = self._snapshot(normalized)
         if snapshot.operation_busy:
             reason = "finish the endpoint operation before disconnecting"
             self.attachment_failed.emit(normalized, reason)
             return False
+        if snapshot.recording_active:
+            prepare = getattr(self._supplemental_facts_provider, "prepare_disconnect", None)
+            if prepare is None or not prepare(normalized):
+                self.attachment_failed.emit(normalized, "endpoint recording close failed")
+                return False
         try:
             released = bool(lease.release())
         except Exception as exc:

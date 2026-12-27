@@ -36,7 +36,8 @@ def host(tmp_path, request):
     request.addfinalizer(root.cleanup)
     device = SimpleNamespace(endpoint=("127.0.0.1", 4004), key="127.0.0.1:4004",
                              operation_busy=False, identity_conflict=False, recording_active=False)
-    directory = SimpleNamespace(devices=lambda: (device,), manual=False)
+    directory = SimpleNamespace(devices=lambda: (device,), manual=False, configuration_blocked=False,
+                                attachment=lambda endpoint: None)
     server = OpsServer(directory, mode=McpMode.FULL, root=Path(root.name), shell_root=tmp_path / "logs",
                        manual_open=lambda: directory.manual)
     try:

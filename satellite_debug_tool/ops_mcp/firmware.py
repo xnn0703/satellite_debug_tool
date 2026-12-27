@@ -123,7 +123,7 @@ class FirmwareUpgrade(QObject):
         if lease is None or device.connection_phase != "ONLINE" or device.identity_pending or device.identity_conflict:
             raise ValueError("device_identity_unavailable")
         guard(device.endpoint)
-        if device.operation_busy or device.recording_active or lease.runtime.recorder_count:
+        if device.operation_busy:
             raise ValueError("device_busy")
         scope = lease.core.device_scope()
         identity = dict(scope.immutable_identity_facts)

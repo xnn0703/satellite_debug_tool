@@ -499,16 +499,12 @@ class MainWindow(ApplicationWindowActions, QMainWindow):
 
     def _engineering_mode_block_reason(self, target_mode: str) -> str:
         if target_mode == ENGINEERING_SHARED_UDP:
-            if self._live.is_recording():
-                return tr("Stop the Engineering serial recording before switching mode")
             if self._live.session_core().device_transaction_active:
                 return tr("Finish the Engineering serial device operation before switching mode")
             if self._live.is_connected():
                 return tr("Disconnect the Engineering serial session before switching mode")
             return ""
         for snapshot in self._customer_devices.devices():
-            if snapshot.recording_active:
-                return tr("Stop shared UDP recording before switching mode")
             if snapshot.operation_busy:
                 return tr("Finish the shared UDP device operation before switching mode")
         return ""

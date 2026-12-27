@@ -1607,6 +1607,8 @@ schema 1 支持下表全部 kind。schema 2 支持 kind 1 的 88B IMU 和 kind 2
 | 9 BEAM_STATUS | 96B | antenna 波束发送状态，详见下文 |
 | 10 YAW_FEEDBACK | 96B | Tracking 消费航向回执、结算及重基 |
 | 11 MODEM_SNR | 48B | Modem 有效报告的原始位型、指示字节和业务值 |
+| 12 STATIC_EL | 88B | 静态 EL 试验轮结算和控制 |
+| 13 SCAN_POINT | 92B | AFD01C Debug 的 GLOBAL、WIDE 逐点判决 |
 
 IMU为设备body FRD，`sample_type=0`时向量单位rad/s和m/s²，`sample_type=1`时为采样窗增量rad和m/s，dt为对应窗秒数；
 mount_rot只说明上游已经应用的旋转，不得重复应用。温度单位℃，flags.bit0为温度有效。
@@ -1698,6 +1700,23 @@ seq 为设备毫秒，允许同拍多条，measurement_us 为该值乘 1000。fl
 浮点顺序为 +AZ、−AZ、+θ、−θ 的 SNR 中位数（dB），步距（°），死区后两轴梯度（dB/°），更新前 AZ、θ 及更新后 AZ、θ Trim（°）。
 掩码低四位依次对应四相。仅事件 5 有相位和步距，掩码 15 且已预热才解释梯度。缺相或冻结不能作有效学习。
 自动退出仅解释退出后的快照。开关事件以结果及实际配置为准，配置开启期间 HOLD 仍暂停。该记录不确认物理阵面执行。
+
+**AFD01C Debug 逐点判决（kind 13）**
+
+schema 1，92 B。source、health、source_seq 均为 0。seq 为非零判决序号。measurement_us 取结算时设备 32 位毫秒乘 1000，
+received_us 为记录时设备微秒。flags 位 0～3 分别为首发有效（written）、动态 GLOBAL（aligned）、本轮完成（complete）、已有峰（has_peak）。
+
+偏移 32 起按小端 `<7I4B7f` 编码。7 个 u32 依次是 tracking_epoch、trace_dropped_records、point_index（从 0 起）、
+point_count、first_send_ms、snr_sequence、snr_timestamp_ms。4 个 u8 依次是 scan_stage（1 GLOBAL、2 WIDE）、
+decision 和两个保留零。7 个有限 f32 依次是 yaw_deg、raw_snr_db、scan_loss_db、effective_loss_db、score_db、
+peak_yaw_deg、peak_score_db。角度单位为度，信号和分数单位为 dB。
+
+decision 1 为硬限跳过，2 为有效无信号，3 为动态 GLOBAL 有信号但缺比较量，4 为参与比较并保持峰，5 为更新峰，
+6 为 GLOBAL 评分模式重开。重开时清峰且 complete 为假，其余判决的 complete 表示当前点是末点。
+2～5 包含有效首发与采样，1 和 6 可有首发且无采样。首发与采样时间允许 0 ms。snr_sequence 为非零的 Tracking 输入序号，
+按同一运行段的 kind 7 序号和源时刻关联，kind 11 使用独立的 Modem 序号。
+仅 4、5 有比较分数并要求 has_peak，其中动态 GLOBAL 另带比较所用损失。峰位和峰分随 has_peak 有效。
+所有无效字段填零，上位机从解码结果中省略这些字段。
 
 kind6–9保留当前输入的准入事实，不补造Modem源帧序号、物理采样时刻或controller轮边界。
 GEOMETRY的internal_shadow_rp_valid包含当前RP质量门；false不等于没有RP数值。

@@ -151,6 +151,13 @@ class CustomerPageBundleRegistry:
     def has_bundle(self, endpoint: Endpoint) -> bool:
         return coerce_endpoint(endpoint) in self._bundles
 
+    def weak_scan(self, endpoint: Endpoint):
+        provider = getattr(self._factory, "weak_scan", None)
+        if callable(provider):
+            return provider(endpoint)
+        adapter = self._bundles.get(coerce_endpoint(endpoint))
+        return getattr(adapter.bundle, "weak_scan", None) if adapter is not None else None
+
     def modem_controller(self, endpoint: Endpoint):
         provider = getattr(self._factory, "modem_controller", None)
         if callable(provider):

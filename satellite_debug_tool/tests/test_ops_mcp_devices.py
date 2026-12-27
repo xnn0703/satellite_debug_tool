@@ -17,6 +17,7 @@ from satellite_debug_tool.edition import Edition
 from satellite_debug_tool.main import _create_window
 from satellite_debug_tool.ops_mcp import protocol
 from satellite_debug_tool.ops_mcp.mode import McpMode
+from satellite_debug_tool.ui.engineering_session_host import ENGINEERING_SERIAL
 from satellite_debug_tool.ui.settings_dialog import SettingsDialog, SETTINGS_SCOPE_CUSTOMER
 
 
@@ -171,7 +172,7 @@ def test_commit_and_attachment_failures(window, settings, tmp_path, monkeypatch)
     assert call(window, "get_overview")["devices"][0]["connection_phase"] == "DISCONNECTED"
 
 
-def test_unselected_attachment_and_guards(window, monkeypatch):
+def test_unselected_attachment_and_guards(window, monkeypatch, tmp_path):
     directory = window._customer_devices
     first = call(window, "device_connect", ip="127.0.0.1")
     target = ("127.0.0.2", 4004)
@@ -184,9 +185,14 @@ def test_unselected_attachment_and_guards(window, monkeypatch):
     assert directory.attachment(target) is lease
     assert "device_busy" in call(window, "device_configure", ip="127.0.0.3", previous_endpoint=result["endpoint"])["error"]
     live = window._customer_bundle_factory.bundle(target).live
+    path = tmp_path / "unselected.sdb"
+    assert live.start_customer_recording(path)
+    assert directory.active_endpoint() != target
+    assert not window._engineering_mode_block_reason(ENGINEERING_SERIAL)
     with monkeypatch.context() as patch:
-        patch.setattr(live, "_is_recording", True)
-        assert call(window, "device_disconnect", ip=target[0]) == {"error": "device_busy"}
+        patch.setattr(live._recorder, "stop", lambda: False)
+        assert call(window, "device_disconnect", ip=target[0]) == {"error": "disconnect_refused"}
+        assert live.is_recording() and directory.attachment(target) is lease
     with monkeypatch.context() as patch:
         patch.setattr(window._mcp_server, "shell", SimpleNamespace(active=True, endpoint=target))
         assert call(window, "device_disconnect", ip=target[0]) == {"error": "shell_busy"}
@@ -194,7 +200,10 @@ def test_unselected_attachment_and_guards(window, monkeypatch):
         patch.setattr(window._customer, "_tcp_shell_dialog", SimpleNamespace(workspace=SimpleNamespace(shell_endpoint=target)))
         assert call(window, "device_disconnect", ip=target[0]) == {"error": "shell_busy"}
     assert directory.attachment(target) is lease
+    assert live.is_recording()
     assert call(window, "device_disconnect", ip=target[0])["connection_changed"]
+    assert not live.is_recording() and path.is_file()
+    assert live.customer_recording_status()["stop_result"] == "closed"
     assert not call(window, "device_disconnect", ip=target[0])["connection_changed"]
     assert directory.attachment(("127.0.0.1", 4004)) is not None
     assert len(directory.endpoints()) == 2

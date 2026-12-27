@@ -329,7 +329,7 @@ def _capture_response(request_id: int, *, applied: bool = True) -> ServiceContro
     )
 
 
-def test_customer_capture_controller_holds_recorder_and_gate_until_restore(
+def test_customer_capture_releases_transaction_after_ack_and_preserves_file(
     directory: EndpointSessionDirectory,
 ) -> None:
     endpoint = ("192.168.1.27", 4004)
@@ -352,16 +352,15 @@ def test_customer_capture_controller_holds_recorder_and_gate_until_restore(
     capture = CaptureProfileController(
         runtime.core,
         operation_gateway=customer_gateway,
-        operation_owner=recorder_owner,
     )
 
     assert capture.request(True)
     prepare_id = capture.pending_request_id
     assert prepare_id is not None
     capture.feed_response(_capture_response(prepare_id))
-    assert not capture.recording_lease_active
+    assert capture.pending_request_id is None
     assert runtime.recorder_count == 1
-    assert runtime.operation_gate.state is RuntimeOperationGateState.MUTATING
+    assert runtime.operation_gate.state is RuntimeOperationGateState.IDLE
 
     production = directory.acquire_production_attachment(
         endpoint,
@@ -506,7 +505,7 @@ def test_runtime_mutation_uses_capability_gate_and_emits_one_sent_event(
     claim.release()
 
 
-def test_ufd45_customer_recording_grants_only_scoped_product_rf_requests(
+def test_recording_preserves_ufd45_version_and_operation_scope(
     directory: EndpointSessionDirectory,
 ) -> None:
     endpoint = ("192.168.1.45", 4004)
@@ -526,7 +525,6 @@ def test_ufd45_customer_recording_grants_only_scoped_product_rf_requests(
     events = []
     runtime.datagram_sent.connect(events.append)
 
-    recorder.set_ufd45_rf_ready(True)
     assert not gateway.operation_available(rf_owner, operation=rf_operation)
     runtime.feed_datagram(
         _datagram(endpoint, _meta_info("UFD45-A", hardware_type="ufd45"), monotonic_s=1.0)
@@ -537,16 +535,13 @@ def test_ufd45_customer_recording_grants_only_scoped_product_rf_requests(
         _datagram(endpoint, b"UFD45 Product identity", monotonic_s=1.01),
         (ServiceIdentity(1, 1, 0x11, "UFD45", "", "", "", 11),),
     )
-    assert not other_gateway.try_acquire_operation(
+    assert other_gateway.try_acquire_operation(
         rf_owner, purpose="product-control:set_manual_beam", allowed_operations=(rf_operation,),
     )
-    assert not gateway.try_acquire_operation(rf_owner, purpose="ota")
     assert not gateway.operation_available(rf_owner)
-    recorder.set_ufd45_rf_ready(False)
-    assert not gateway.try_acquire_operation(
-        rf_owner, purpose="product-control:set_manual_beam", allowed_operations=(rf_operation,),
-    )
-    recorder.set_ufd45_rf_ready(True)
+    assert other_gateway.release_operation(rf_owner)
+    assert gateway.try_acquire_operation(rf_owner, purpose="ota")
+    assert gateway.release_operation(rf_owner)
     assert gateway.operation_available(rf_owner, operation=rf_operation)
     assert gateway.try_acquire_operation(
         rf_owner, purpose="product-control:set_manual_beam", allowed_operations=(rf_operation,),
@@ -559,11 +554,10 @@ def test_ufd45_customer_recording_grants_only_scoped_product_rf_requests(
     assert not gateway.send(beam_frame + array_frame, operation=rf_operation)
     assert gateway.send(mode_frame, operation=rf_operation)
     assert gateway.send(beam_frame, operation=rf_operation)
-    recorder.set_ufd45_rf_ready(False)
+    assert gateway.release_operation(rf_owner)
     assert not gateway.send(beam_frame, operation=rf_operation)
     assert [event.frame for event in events if event.operation_class is rf_operation] == [mode_frame, beam_frame]
 
-    assert gateway.release_operation(rf_owner)
     assert recorder.release()
     assert runtime.release_capability(other_capability)
     assert parallel.release()
@@ -627,6 +621,10 @@ def test_real_controllers_share_runtime_gateway_and_production_cas(
     )
     debug.set_connected(True)
 
+    recording = runtime.operation_gateway(capability).acquire_recorder(
+        object(), kind=SessionRecorderKind.CUSTOMER_RECORDING,
+    )
+    assert recording is not None
     sent.clear()
     assert product.request_control_mode(ControlMode.MANUAL)
     assert len(sent) == 1
@@ -701,6 +699,7 @@ def test_real_controllers_share_runtime_gateway_and_production_cas(
     assert len(sent) == pending_count
     debug.feed_response(CommandResponse(RespCode.SUCCESS, "DEBUG_ENABLE=1"))
     assert runtime.operation_gate.state is RuntimeOperationGateState.IDLE
+    assert runtime.recorder_count == 1 and recording.release()
 
     assert runtime.acquire_operation(
         production_capability,

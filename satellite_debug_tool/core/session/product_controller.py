@@ -45,8 +45,6 @@ from .command_sender import (
     SessionCommandSender,
     SessionOperationClass,
     SessionOperationGateway,
-    SessionRecorderKind,
-    SessionRecorderLease,
     command_sender_or_legacy,
     operation_gateway_or_legacy,
 )
@@ -370,9 +368,6 @@ class CaptureProfileController(QObject):
         *,
         command_sender: SessionCommandSender | None = None,
         operation_gateway: SessionOperationGateway | None = None,
-        recorder_kind: SessionRecorderKind | None = None,
-        retain_full_capture_operation: bool = True,
-        operation_owner: object | None = None,
     ) -> None:
         super().__init__(parent)
         self._session = session
@@ -382,16 +377,12 @@ class CaptureProfileController(QObject):
             command_sender,
         )
         self._command_sender = self._operation_gateway
-        self._recorder_kind = recorder_kind
-        self._retain_full_capture_operation = bool(retain_full_capture_operation)
         self._pending_request_id: int | None = None
         self._pending_target: bool | None = None
         self._pending_epoch: int | None = None
-        self._pending_retain_operation = False
         self._borrowed_operation_owner: object | None = None
         self._resync_required = False
-        self._lease_token = operation_owner if operation_owner is not None else object()
-        self._recorder_lease: SessionRecorderLease | None = None
+        self._lease_token = object()
         self._timeout = QTimer(self)
         self._timeout.setSingleShot(True)
         self._timeout.timeout.connect(self.expire)
@@ -415,11 +406,6 @@ class CaptureProfileController(QObject):
         return self._timeout
 
     @property
-    def recording_lease_active(self) -> bool:
-        lease = self._recorder_lease
-        return lease is not None and not lease.released
-
-    @property
     def resync_required(self) -> bool:
         return self._resync_required
 
@@ -428,16 +414,8 @@ class CaptureProfileController(QObject):
         support_full: bool,
         *,
         operation_owner: object | None = None,
-        release_on_full_ack: bool = False,
     ) -> bool:
-        """申请采集profile；Production可借用其已持有的父操作，不取得第二个owner。
-
-        operation_owner仅用于无自有recorder且ACK后释放本地请求的Production路径。
-        gateway仍验证相同capability/owner；借用时不修改或释放父操作上下文。
-        release_on_full_ack用于持有独立录制租约的UFD45客户会话。
-        """
-        if operation_owner is not None and (self._recorder_kind is not None or self._retain_full_capture_operation):
-            raise ValueError("borrowed capture operation requires Production recorder ownership")
+        """仅在档位请求期间持有设备事务。生产批次可借用同一会话已冻结的父事务。"""
         if self._pending_request_id is not None:
             return False
         target = bool(support_full)
@@ -446,38 +424,10 @@ class CaptureProfileController(QObject):
             if owns_production is None or not owns_production(operation_owner):
                 self.finished.emit(target, False, f"{CaptureProfileResult.DEVICE_ERROR.value}:BUSY")
                 return False
-        acquired_recorder = False
-        if target and self._recorder_kind is not None and not self.recording_lease_active:
-            acquire_recorder = getattr(
-                self._operation_gateway,
-                "acquire_recorder",
-                None,
-            )
-            if acquire_recorder is None:
-                self.finished.emit(
-                    target,
-                    False,
-                    f"{CaptureProfileResult.DEVICE_ERROR.value}:BUSY",
-                )
-                return False
-            self._recorder_lease = acquire_recorder(
-                self._lease_token,
-                kind=self._recorder_kind,
-            )
-            if self._recorder_lease is None:
-                self.finished.emit(
-                    target,
-                    False,
-                    f"{CaptureProfileResult.DEVICE_ERROR.value}:BUSY",
-                )
-                return False
-            acquired_recorder = True
         if not self._operation_gateway.try_acquire_operation(
             self._lease_token if operation_owner is None else operation_owner,
             purpose="capture-profile",
         ):
-            if acquired_recorder:
-                self._release_recorder()
             self.finished.emit(
                 target,
                 False,
@@ -489,9 +439,6 @@ class CaptureProfileController(QObject):
         self._pending_request_id = request_id
         self._pending_target = target
         self._pending_epoch = self._session.product_store.telemetry_epoch
-        self._pending_retain_operation = (
-            target and self._retain_full_capture_operation and not release_on_full_ack
-        )
         update_context = getattr(
             self._operation_gateway,
             "update_operation_context",
@@ -515,12 +462,8 @@ class CaptureProfileController(QObject):
         return False
 
     def reset(self) -> None:
-        if self._pending_request_id is not None or self.recording_lease_active:
+        if self._pending_request_id is not None:
             self._finish_unconfirmed()
-            return
-        # support_full ACK 后可按合同保留 mutation owner；recorder 生命周期已经
-        # 独立，故无 pending/recorder 也必须显式释放该 owner。
-        self._clear_pending(release_operation=True, release_recorder=True)
 
     @Slot(object)
     def feed_response(self, response: ServiceControlResponse) -> None:
@@ -544,10 +487,7 @@ class CaptureProfileController(QObject):
         if result == ServiceResultCode.ACCEPTED:
             if response.applied_mask & _CAPTURE_PROFILE_APPLIED_MASK:
                 self._set_resync_required(False)
-                self._clear_pending(
-                    release_operation=not self._pending_retain_operation,
-                    release_recorder=not target,
-                )
+                self._clear_pending()
                 self.finished.emit(target, True, CaptureProfileResult.ACK.value)
                 return
             detail = "APPLIED_MASK_MISSING"
@@ -557,10 +497,7 @@ class CaptureProfileController(QObject):
         if uncertain:
             self._finish_unconfirmed()
         else:
-            self._clear_pending(
-                release_operation=True,
-                release_recorder=target,
-            )
+            self._clear_pending()
         self.finished.emit(
             target,
             False,
@@ -607,7 +544,7 @@ class CaptureProfileController(QObject):
         """Release local ownership while preserving the endpoint-local unknown fact."""
 
         self._set_resync_required(True)
-        self._clear_pending(release_operation=True, release_recorder=True)
+        self._clear_pending()
 
     def _set_resync_required(self, required: bool) -> None:
         required = bool(required)
@@ -616,44 +553,20 @@ class CaptureProfileController(QObject):
         self._resync_required = required
         self.resync_required_changed.emit(required)
 
-    def _clear_pending(
-        self,
-        *,
-        release_operation: bool = True,
-        release_recorder: bool = False,
-    ) -> None:
-        had_pending = self._pending_request_id is not None
+    def _clear_pending(self) -> None:
         self._timeout.stop()
         self._pending_request_id = None
         self._pending_target = None
         self._pending_epoch = None
-        self._pending_retain_operation = False
-        if release_operation and self._borrowed_operation_owner is None:
+        if self._borrowed_operation_owner is None:
             self._operation_gateway.release_operation(self._lease_token)
         self._borrowed_operation_owner = None
-        if release_recorder:
-            self._release_recorder()
-        if had_pending:
-            self.pending_changed.emit(None)
-
-    def _release_recorder(self) -> bool:
-        lease, self._recorder_lease = self._recorder_lease, None
-        if lease is None:
-            return True
-        if lease.release():
-            return True
-        self._recorder_lease = lease
-        return False
+        self.pending_changed.emit(None)
 
     @Slot(object)
     def _on_destroyed(self, _obj=None) -> None:
-        if self._borrowed_operation_owner is not None:
-            self._clear_pending(release_operation=False)
-            return
-        if self.recording_lease_active:
-            self._finish_unconfirmed()
-            return
-        self._operation_gateway.release_operation(self._lease_token)
+        if self._borrowed_operation_owner is None:
+            self._operation_gateway.release_operation(self._lease_token)
 
 
 class ProductControlController(QObject):
@@ -699,9 +612,11 @@ class ProductControlController(QObject):
     def transaction_available(self) -> bool:
         """Whether this controller can claim the shared device transaction now."""
 
-        return self._operation_gateway.operation_available(self._lease_token)
+        return self._pending is None and self._operation_gateway.operation_available(self._lease_token)
 
     def transaction_available_for(self, operation: ServiceControlOp) -> bool:
+        if self._pending is not None:
+            return False
         operation_class = self._operation_class(operation)
         if operation_class is SessionOperationClass.UFD45_RF_CONTROL:
             return self._operation_gateway.operation_available(
@@ -935,7 +850,7 @@ class ProductControlController(QObject):
             self.status_changed.emit(ProductControlStatus.BUSY, {})
             return False
         operation_class = self._operation_class(operation)
-        recording_scope = (
+        operation_scope = (
             {"allowed_operations": (operation_class,)}
             if operation_class is SessionOperationClass.UFD45_RF_CONTROL
             else {}
@@ -943,7 +858,7 @@ class ProductControlController(QObject):
         if not self._operation_gateway.try_acquire_operation(
             self._lease_token,
             purpose=f"product-control:{operation.name.lower()}",
-            **recording_scope,
+            **operation_scope,
         ):
             self.status_changed.emit(ProductControlStatus.BUSY, {})
             return False

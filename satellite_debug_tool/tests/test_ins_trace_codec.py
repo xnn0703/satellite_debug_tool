@@ -391,3 +391,72 @@ def test_static_el_round_and_control() -> None:
                 _el_trace(1, 2, 3, 0), _el_trace(1, 4, 0, 0), _el_trace(3, 1, 0, 0)):
         with pytest.raises(CodecError):
             decode_ins_trace(bad)
+
+
+def _scan_point(flags: int = 11, stage: int = 1, decision: int = 5,
+                index: int = 3, count: int = 175) -> bytes:
+    sampled = decision in (2, 3, 4, 5)
+    scored = decision in (4, 5)
+    return _rf_header(13, flags) + struct.pack(
+        "<7I4B7f", 42, 8, index, count, 0, 567 if sampled else 0, 0,
+        stage, decision, 0, 0, -7.5, 12 if sampled and decision != 2 else 0,
+        1.25 if sampled else 0, 1.5 if scored and flags & 2 else 0, 13.5 if scored else 0,
+        -7.5 if flags & 8 else 0, 13.5 if flags & 8 else 0)
+
+
+def test_scan_point_presence_and_sdb_chunks(tmp_path) -> None:
+    samples = [
+        _scan_point(0, 2, 1), _scan_point(1, 2, 1), _scan_point(1, 1, 2), _scan_point(3, 1, 3),
+        _scan_point(), _scan_point(13, 2, 4, 16, 17), _scan_point(0, 1, 6, 174), _scan_point(3, 1, 6),
+    ]
+    samples[5] = samples[5][:48] + struct.pack("<3I", 123, 568, 456) + samples[5][60:]
+    records = [decode_ins_trace(p) for p in samples]
+    assert records[5].values["first_send_ms"] == 123 and records[5].values["snr_timestamp_ms"] == 456
+    assert records[4].values == {
+        "tracking_epoch": 42, "trace_dropped_records": 8, "point_index": 3, "point_count": 175,
+        "first_send_ms": 0, "snr_sequence": 567, "snr_timestamp_ms": 0, "scan_stage": 1,
+        "decision": 5, "yaw_deg": -7.5, "raw_snr_db": 12, "scan_loss_db": 1.25,
+        "effective_loss_db": 1.5, "score_db": 13.5, "peak_yaw_deg": -7.5, "peak_score_db": 13.5,
+        "written": True, "aligned": True, "complete": False, "has_peak": True,
+    }
+    assert records[2].values["raw_snr_db"] == 0
+    assert records[5].values["complete"] and records[5].values["scan_stage"] == 2
+    for record in records:
+        v = record.values
+        assert ("first_send_ms" in v) == v["written"]
+        assert ("snr_sequence" in v) == (2 <= v["decision"] <= 5)
+        assert ("score_db" in v) == (v["decision"] in (4, 5))
+        assert ("effective_loss_db" in v) == (v["aligned"] and "score_db" in v)
+        assert ("peak_score_db" in v) == v["has_peak"]
+
+    stream = b"".join(build_frame(CmdType.INS_TRACE, p) for p in samples)
+    path = tmp_path / "scan.sdb"
+    recorder = DataRecorder(path, format_version=SDB_VERSION_V3)
+    assert recorder.start()
+    for offset in range(0, len(stream), 17):
+        assert recorder.write_frame(stream[offset:offset + 17], host_timestamp_ns=offset + 1)
+    recorder.stop()
+    sdb = DataImporter.open_sdb(path)
+    assert sdb.quality["complete"] and [r for _, r in sdb.iter_timed_records()] == records
+
+
+def test_scan_point_invalid_contract() -> None:
+    sample = _scan_point()
+    skip = _scan_point(0, 2, 1)
+    invalid = [
+        sample[:-1], sample + b"x", b"\2" + sample[1:], sample[:4] + bytes(4) + sample[8:],
+        sample[:52] + bytes(4) + sample[56:], _scan_point(27), _scan_point(stage=0), _scan_point(stage=3), _scan_point(decision=0),
+        _scan_point(decision=7), _scan_point(index=175), _scan_point(count=0),
+        _scan_point(10), _scan_point(1, 1, 3), _scan_point(11, 2, 4), _scan_point(3, 1, 5),
+        _scan_point(1, 2, 6), _scan_point(9, 1, 6), _scan_point(5, 1, 6, 174),
+        _scan_point(index=174), _scan_point(15),
+    ]
+    for offset in (2, 3, 8, 12, 62, 63):
+        invalid.append(sample[:offset] + b"\1" + sample[offset + 1:])
+    for offset in (48, 52, 56, 68, 72, 76, 80, 84, 88):
+        invalid.append(skip[:offset] + b"\1" + skip[offset + 1:])
+    for offset in range(64, 92, 4):
+        invalid.append(sample[:offset] + struct.pack("<f", math.inf) + sample[offset + 4:])
+    for p in invalid:
+        with pytest.raises(CodecError):
+            decode_ins_trace(p)

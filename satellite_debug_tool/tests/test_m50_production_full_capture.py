@@ -490,8 +490,7 @@ def test_capture_cannot_borrow_wrong_batch_owner_or_capability(
             _fresh_power_identity(controller)
             gateway = extra.new_operation_gateway()
         capture = CaptureProfileController(
-            session.core, operation_gateway=gateway, recorder_kind=None,
-            retain_full_capture_operation=False,
+            session.core, operation_gateway=gateway,
         )
         before = len(sent)
         assert not capture.request(True, operation_owner=object() if wrong == 'owner' else owner)

@@ -259,14 +259,16 @@ def test_full_capture_timeout_keeps_passive_recording_active(
     view.toggle_customer_recording()
 
 
-def test_customer_recording_restores_previous_debug_state(
-    app, settings: Settings, tmp_path: Path, monkeypatch
+@pytest.mark.parametrize("previous,desired", [(True, True), (True, False), (False, True)])
+def test_customer_recording_restores_latest_confirmed_debug_state(
+    app, settings: Settings, tmp_path: Path, monkeypatch, previous: bool, desired: bool,
 ) -> None:
     view, worker = _ready_view(settings)
-    view.request_debug_mode(True)
-    view._debug_controller.feed_response(
-        CommandResponse(code=RespCode.SUCCESS, msg="DEBUG_ENABLE=1")
-    )
+    if previous:
+        view.request_debug_mode(True)
+        view._debug_controller.feed_response(
+            CommandResponse(code=RespCode.SUCCESS, msg="DEBUG_ENABLE=1")
+        )
     worker.sent.clear()
     target = tmp_path / "support_debug_restore.sdb"
     monkeypatch.setattr(
@@ -279,6 +281,13 @@ def test_customer_recording_restores_previous_debug_state(
     assert start_request_id is not None
     view._on_capture_response(_response(start_request_id))
     assert view.is_recording()
+    if previous != desired:
+        view.request_debug_mode(desired)
+        assert view._debug_controller.pending_target is desired
+        view._debug_controller.feed_response(
+            CommandResponse(code=RespCode.SUCCESS, msg=f"DEBUG_ENABLE={int(desired)}")
+        )
+        assert view.is_debug_enabled() is desired
 
     view.toggle_customer_recording()
     restore_request_id = view._capture_pending_id
@@ -286,6 +295,10 @@ def test_customer_recording_restores_previous_debug_state(
     view._on_capture_response(_response(restore_request_id))
     app.processEvents()
 
+    if not desired:
+        assert view._debug_controller.pending_target is None
+        assert not view.is_debug_enabled()
+        return
     assert worker.sent[-1][6] == SubCmd.DEBUG_ENABLE
     assert worker.sent[-1][7] == 1
     assert view._debug_controller.pending_target is True

@@ -855,8 +855,6 @@ class DeviceSession(QObject):
             self.core,
             parent=self,
             operation_gateway=self.attachment.new_operation_gateway(),
-            recorder_kind=None,
-            retain_full_capture_operation=False,
         )
         controller.finished.connect(self._on_capture_profile_finished)
         controller.pending_changed.connect(self._on_capture_request_pending)

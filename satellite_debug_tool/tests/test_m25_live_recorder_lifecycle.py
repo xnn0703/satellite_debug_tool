@@ -245,7 +245,7 @@ def test_bundle_shutdown_releases_capture_owner_without_persistent_recovery(
     assert live.is_recording()
     assert live.customer_recording_state() is CustomerRecordingState.ACTIVE
     assert runtime.recorder_count == 1
-    assert runtime.operation_gate.state is RuntimeOperationGateState.MUTATING
+    assert runtime.operation_gate.state is RuntimeOperationGateState.IDLE
 
     # 退出时只收口本 endpoint 的 writer/owner，不创建持久化恢复记录。
     assert factory.shutdown_all()
@@ -290,7 +290,7 @@ def test_restore_timeout_releases_runtime_owner_and_marks_local_resync(
     assert restore_id is not None
     live._capture_profile_controller.expire()
     assert runtime.operation_gate.state is RuntimeOperationGateState.IDLE
-    assert not live._capture_profile_controller.recording_lease_active
+    assert live._capture_profile_controller.pending_request_id is None
     assert live._capture_profile_controller.resync_required
     assert live.customer_recording_state() is CustomerRecordingState.IDLE
 

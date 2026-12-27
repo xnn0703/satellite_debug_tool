@@ -120,7 +120,7 @@ Production   Fleet + EndpointSessionDirectory → ProductionConfigurationStore �
 
 ### 关键约定
 
-- **M93 客户录制和运维 MCP TCP Shell**。AFD01C 全量 ACK 后继续持有设备事务。只有同实例发起的稳定全量录制可让 MCP 在该忙状态下连接 TCP Shell 并发令。每次发送重新核对录制、当代 SN/UID、操作权和遥测。客户录制遇到离线或遥测换代在原 SDB 分段，等待原身份、能力和新 ACK。UFD45 v11 继续在全量确认后释放独立事务。见 [M93 开发记录](doc/M93_ops_mcp_recording_shell_dev_log.md)。
+- **M94 客户录制和设备操作**。客户录制持有同一 endpoint 的文件租约。各型号仅在采集档位请求期间取得设备事务，确认、失败或换代后释放。GUI 与 MCP 的控制准入取自设备能力、身份、真实事务及业务互锁。已有 UDP 会话的 MCP TCP Shell 每次发令验证当前身份和代际。离线或遥测换代时原文件分段，原身份及能力重新确认且事务空闲后重新协商。显式断开、退出或同设备正式批次接手前保存文件，关闭失败保留原租约。用户版和运维版都在左侧栏 Modem 控制区上方提供弱信号辅助搜星。固定设备会话持有 WeakScanControl，MCP 与侧栏共用控制器，由同代更新且匹配的 0x37 确认。见 [M94 开发记录](doc/M94_weak_scan_switch_dev_log.md)。
 
 - **M87 夹具与 SDB 录制**。每个夹具会话共用一份全速 MS 参考。夹具和独立参考记录器共用 `core/production/fixture_binary.py`，设备 SDB v3 的抽样姿态使用 `io/ms_attitude.py`。控制器保存实际发包及反馈，保持点作为比较边界。日常结算和运维版按需导出共用同一比较迭代器。原始串口按读块保存，运维版每次启动默认关闭。见 [M87 开发记录](doc/M87_ms6222_compact_recording_dev_log.md)。
 
@@ -130,7 +130,7 @@ Production   Fleet + EndpointSessionDirectory → ProductionConfigurationStore �
 
 - **M80 设备温度、风扇与 Modem 能力**：可选 Product `0x36` 声明温度通道能力和各路风扇类型、状态与样本，AFD01 的部件健康继续取 `0x23`。UFD45 单独显示 ACU、变频 LNB/BUC 和阵列预留。Product Store 对当前连接与遥测代际保留布局和温度历史。Modem 三按钮按已认证会话的实时 `modem_power_control` 授权呈现；事务租约独立决定启用、进度和回执。见 `doc/M80_capability_driven_device_monitoring_*.md`。
 
-- **M78 UFD45 射频与波束证据**：已认证客户会话的稳定录制租约仅开放 Product v11 的 GEO 目标、实际控制模式和手动波束事务。采集档位请求在精确回执后释放独立事务，录制持续持有 recorder。停止录制等待在途射频请求结束，再关闭 SDB 并恢复客户档位。UFD45 总览极化读取可选 `0x33` 的实际 RX SPI 写出码，三维轨迹使用 `0x21` 中连续有效的最近五秒指向。见 `doc/M78_ufd45_rf_recording_and_beam_readback_*.md`。
+- **M78 UFD45 射频与波束证据**。Product v11 的 GEO 目标、控制模式和手动波束由专用操作类别核对协议版本与指令。UFD45 总览极化读取可选 `0x33` 的实际 RX SPI 写出码，三维轨迹使用 `0x21` 中连续有效的最近五秒指向。见 `doc/M78_ufd45_rf_recording_and_beam_readback_*.md`。
 
 - **M77 Modem 控制**：两版共用主窗口设备侧栏底部的重启、上电和断电按钮。固定客户会话经 DEBUG v2 `CONTROL.MODEM_POWER` 发送请求。`EndpointSessionRuntime` 按当前在线代际保存实时能力，`ModemPowerController` 独占同设备事务租约与请求回执。固件以 MCN 通知 Modem 业务，后者管理 PD6、复位计时与 GPIO 读回。实际供电轨及基带恢复另行实机验收。见 `doc/M77_modem_power_control_*.md`。
 

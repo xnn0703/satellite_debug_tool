@@ -4,16 +4,17 @@ from __future__ import annotations
 import codecs
 from pathlib import Path
 import re
+import time
 from typing import Callable
 import uuid
 
 from PySide6.QtCore import QObject, QTimer, Slot
 
 from satellite_debug_tool.core.customer.device_directory import CustomerDeviceDirectory, CustomerDeviceSnapshot
+from satellite_debug_tool.core.product.models import Availability
 from satellite_debug_tool.core.tcp_shell.controller import TcpShellController
 from satellite_debug_tool.core.tcp_shell.transport import list_serial_ports
 
-from .device import Handler
 
 Reply = Callable[[dict], None]
 METHODS = {"shell_connect", "shell_execute", "shell_read", "shell_disconnect"}
@@ -28,8 +29,7 @@ def _integer(value: object, low: int, high: int, name: str) -> int:
     return value
 
 
-def resolve_target(directory: CustomerDeviceDirectory, params: dict,
-                   handler: Handler | None = None) -> tuple[dict, tuple | None, tuple | None]:
+def resolve_target(directory: CustomerDeviceDirectory, params: dict) -> tuple[dict, tuple | None, tuple | None]:
     if "serial_port" in params:
         if params.keys() - {"serial_port", "baudrate"}:
             raise ValueError("invalid_serial_target")
@@ -43,25 +43,36 @@ def resolve_target(directory: CustomerDeviceDirectory, params: dict,
     port = _integer(params.get("tcp_port", 1235), 1, 65535, "tcp_port")
     for device in directory.devices():
         if device.key == params.get("endpoint"):
-            scope = _check_device(directory, device, handler)
+            scope = _check_device(directory, device)
             return dict(transport="tcp", host=device.endpoint[0], port=port), device.endpoint, scope
     raise ValueError("unknown_endpoint")
 
 
-def _check_device(directory: CustomerDeviceDirectory, device: CustomerDeviceSnapshot,
-                  handler: Handler | None) -> tuple | None:
+def _check_device(directory: CustomerDeviceDirectory, device: CustomerDeviceSnapshot) -> tuple | None:
     if device.identity_conflict:
         raise ValueError("identity_conflict")
-    if device.operation_busy:
-        if handler is None or not device.recording_active:
+    if device.operation_busy or directory.configuration_blocked:
+        raise ValueError("device_busy")
+    lease = directory.attachment(device.endpoint)
+    if lease is None:
+        return None  # 目录中单独使用 TCP Shell 的目标
+    runtime = lease.runtime
+    scope = lease.core.device_scope()
+    current = runtime.identity_authorization_scope
+    if (device.connection_phase != "ONLINE" or current is None
+            or not runtime.capability_identity_ready(lease.capability)
+            or not scope.identity_facts_consistent or scope.endpoint != device.endpoint):
+        raise ValueError("device_busy")
+    # 静态信息可跨重启保留，已知身份必须由当前代重新报告。
+    facts = dict(scope.product_identity_facts)
+    actual = dict(current.identity_facts)
+    for field, key in (("product_serial_number", "sn"), ("product_device_uid", "uid")):
+        if facts.get(field) and actual.get(key) != facts[field]:
             raise ValueError("device_busy")
-        return handler.recording_shell_scope(device)
-    if device.recording_active:
-        # AFD01C 换代等待时事务暂时空闲。其他机型沿用原有空闲准入，包括 UFD45 v11。
-        lease = directory.attachment(device.endpoint)
-        if lease is None or lease.core.device_scope().product_identity in ("", "afd01c"):
-            raise ValueError("device_busy")
-    return None
+    if scope.product_identity and lease.core.product_store.fast_availability(time.monotonic()) is not Availability.VALID:
+        raise ValueError("device_busy")
+    return (lease.capability.token, scope.generation, runtime.presence_epoch, scope.telemetry_epoch,
+            current.stable_keys)
 
 
 def validate_command(command: object) -> str:
@@ -80,13 +91,12 @@ class ShellSession(QObject):
     """每次连接独立持有一份游标与最近一次请求，旧会话不会接管新 worker。"""
 
     def __init__(self, directory: CustomerDeviceDirectory, target: dict, endpoint: tuple | None,
-                 root: Path, parent: QObject, handler: Handler | None, recording_scope: tuple | None):
+                 root: Path, parent: QObject, target_scope: tuple | None):
         super().__init__(parent)
         self.directory = directory
         self.target = target
         self.endpoint = endpoint
-        self._handler = handler
-        self._recording_scope = recording_scope
+        self._target_scope = target_scope
         self.session_id = uuid.uuid4().hex
         self._evidence_id = ""
         self.controller = TcpShellController(device_directory=directory, session_root=root, parent=self)
@@ -234,8 +244,8 @@ class ShellSession(QObject):
             device = next((d for d in self.directory.devices() if d.endpoint == self.endpoint), None)
             if device is None:
                 raise ValueError("unknown_endpoint")
-            if _check_device(self.directory, device, self._handler) != self._recording_scope:
-                self._reason = "recording_changed"
+            if _check_device(self.directory, device) != self._target_scope:
+                self._reason = "target_changed"
                 self.controller.request_shutdown()
                 raise ValueError("shell_disconnected")
         if self._reason or not self.controller.send_text(command, request_id=number):

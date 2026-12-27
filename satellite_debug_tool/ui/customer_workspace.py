@@ -161,6 +161,7 @@ class CustomerWorkspace(QWidget):
         self._view_active = False
         self._shutdown_done = False
         self._shell_shutdown_pending = False
+        self._weak_scan = None
         self._modem_controller = None
         self._modem_selection_revision = 0
         self._build_ui()
@@ -551,8 +552,25 @@ class CustomerWorkspace(QWidget):
             layout.addWidget(button)
         self._refresh_modem_controls()
 
-    def _bind_active_modem_controller(self) -> None:
+    def _set_weak_scan(self, panel) -> None:
+        if self._weak_scan is panel:
+            return
+        layout = self._sidebar.layout()
+        if self._weak_scan is not None:
+            self._weak_scan.deactivate_view()
+            self._weak_scan.status_message.disconnect(self.status_message)
+            layout.removeWidget(self._weak_scan)
+        self._weak_scan = panel
+        if panel is not None:
+            layout.insertWidget(layout.indexOf(self._modem_status_label), panel)
+            panel.status_message.connect(self.status_message)
+            panel.set_theme(self._theme, self._scale)
+            panel.retranslate_ui()
+            panel.activate_view()
+
+    def _bind_sidebar_controls(self) -> None:
         endpoint = self._active_endpoint
+        self._set_weak_scan(self._bundle_registry.weak_scan(endpoint) if endpoint is not None else None)
         controller = self._bundle_registry.modem_controller(endpoint) if endpoint is not None else None
         if controller is not self._modem_controller:
             if self._modem_controller is not None:
@@ -786,7 +804,7 @@ class CustomerWorkspace(QWidget):
         self._iperf = self._iperf_pages.active_view if self._iperf_pages is not None else None
         self._maintenance = self._maintenance_pages.active_view
         if self._view_active:
-            self._bind_active_modem_controller()
+            self._bind_sidebar_controls()
 
     def _request_endpoint_selection(self, endpoint: object) -> None:
         if self._shutdown_done:
@@ -814,7 +832,7 @@ class CustomerWorkspace(QWidget):
         elif page_id == "maintenance":
             self._maintenance = view
         if self._view_active:
-            self._bind_active_modem_controller()
+            self._bind_sidebar_controls()
 
     def _forward_endpoint_status(
         self,
@@ -877,12 +895,13 @@ class CustomerWorkspace(QWidget):
         self._view_active = True
         activate_view(self._page_views[self._stack.currentIndex()])
         if self._multi_device_enabled:
-            self._bind_active_modem_controller()
+            self._bind_sidebar_controls()
 
     def deactivate_view(self) -> None:
         if not self._view_active:
             return
         self._view_active = False
+        self._set_weak_scan(None)
         deactivate_view(self._page_views[self._stack.currentIndex()])
 
     def shutdown(self) -> bool:
@@ -948,6 +967,8 @@ class CustomerWorkspace(QWidget):
             f"#customerOverviewScroll {{ background: {pal['bg']}; }}"
             f"#customerMaintenanceScroll {{ background: {pal['bg']}; }}"
         )
+        if self._weak_scan is not None:
+            self._weak_scan.set_theme(theme, scale)
         if self._multi_device_enabled:
             self._device_list.set_theme(theme, scale)
             self._overview_pages.set_theme(theme, scale)
@@ -977,6 +998,8 @@ class CustomerWorkspace(QWidget):
             )
 
     def retranslate_ui(self) -> None:
+        if self._weak_scan is not None:
+            self._weak_scan.retranslate_ui()
         self._section_label.setText(tr("Product operation"))
         if self._operations:
             self._fixture_button.setText(tr("Motion platform..."))

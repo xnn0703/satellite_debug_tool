@@ -105,7 +105,7 @@ def test_wrong_target_never_starts(host, key):
     assert server.firmware.controller is None
 
 
-@pytest.mark.parametrize("key", ["recording_active", "operation_busy", "identity_conflict", "identity_pending"])
+@pytest.mark.parametrize("key", ["operation_busy", "identity_conflict", "identity_pending"])
 def test_busy_and_identity_guards(host, key):
     server, args, device = host
     setattr(device, key, True)
@@ -139,6 +139,7 @@ def test_authenticated_package_inspection_and_replacement(host, tmp_path, monkey
     from satellite_debug_tool.tests.test_firmware_package import _write_package
 
     server, params, device = host
+    device.recording_active = True
     core = server.directory.attachment(device.endpoint).core
     key = FirmwareEncryptionKey("test-package-key", bytes(range(32)), "test")
     monkeypatch.setattr(firmware_package, "load_bundled_encryption_keys", lambda: {key.key_id: key})

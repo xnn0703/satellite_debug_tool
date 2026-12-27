@@ -180,17 +180,20 @@ def test_firmware_identity_and_other_transactions_block_modem_send(modem) -> Non
 
     recorder = gateway.acquire_recorder(owner, kind=SessionRecorderKind.CUSTOMER_RECORDING)
     assert recorder is not None
-    assert controller.capture_scope() is None
-    assert controller.status is ModemPowerStatus.BUSY
-    assert controller.authorized
-    assert not controller.request(ModemPowerAction.POWER_OFF, scope)
+    assert controller.capture_scope() == scope
+    assert controller.status is ModemPowerStatus.READY and controller.authorized
+    assert controller.request(ModemPowerAction.POWER_OFF, scope)
+    _, action, request = commands()[-1]
+    assert action == ModemPowerAction.POWER_OFF.value
+    feed(_ack(request, ModemPowerAction.POWER_OFF, "DONE", "0"))
+    assert controller.status is ModemPowerStatus.POWER_OFF_CONFIRMED
     assert recorder.release()
 
     feed(_meta(firmware="0.0.134_beta"))
     assert controller.capture_scope() is None
     assert not controller.authorized
     assert not controller.request(ModemPowerAction.POWER_OFF, scope)
-    assert commands() == []
+    assert len(commands()) == 1
 
 
 @pytest.mark.parametrize(

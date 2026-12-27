@@ -91,7 +91,7 @@ def host(qapplication_session, tmp_path, monkeypatch, request):
     sent.clear()
     try:
         yield SimpleNamespace(call=Handler(window).dispatch, feed=feed, wire=wire, sent=sent, bundle=bundle,
-                              customer=customer, runtime=runtime, meta=meta)
+                              customer=customer, runtime=runtime, meta=meta, sessions=sessions, devices=devices)
     finally:
         factory.shutdown_all()
         devices.shutdown()
@@ -152,7 +152,12 @@ def test_rf_ack_and_readback(host):
     assert not timeout["active"] and timeout["status"] == "response_timeout"
 
 
-def test_mount_restart_retains_owner(host):
+@pytest.mark.parametrize("recording", [True, False])
+def test_mount_restart_retains_owner(host, recording, tmp_path):
+    if recording:
+        from satellite_debug_tool.tests.test_customer_capture_epoch import _ack
+        host.call("recording_start", dict(TARGET, path=str(tmp_path / "mount_restart_retains_owner.sdb")))
+        _ack(host, host.bundle.live._capture_pending_id)
     host.feed(_fast(600000, 0), _mount(600000))
     result = host.call("maintenance_set_mount", dict(TARGET, yaw_deg=12., pitch_deg=0., roll_deg=0.))
     query = dict(KEY, operation_id=result["operation_id"])
@@ -177,7 +182,12 @@ def test_mount_restart_retains_owner(host):
     assert gate.state == RuntimeOperationGateState.IDLE
 
 
-def test_modem_receipt(host):
+@pytest.mark.parametrize("recording", [True, False])
+def test_modem_receipt(host, recording, tmp_path):
+    if recording:
+        from satellite_debug_tool.tests.test_customer_capture_epoch import _ack
+        host.call("recording_start", dict(TARGET, path=str(tmp_path / "modem_receipt.sdb")))
+        _ack(host, host.bundle.live._capture_pending_id)
     name = MODEM_POWER_CAPABILITY.encode()
     host.wire(build_frame(CmdType.PROFILE_SEMANTICS, bytes([1, 0, 0, 1, len(name)]) + name + b"\x01"))
     assert host.call("modem_status", KEY)["available"]

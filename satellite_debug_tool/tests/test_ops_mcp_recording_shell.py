@@ -47,13 +47,12 @@ def _start(server, host, tmp_path):
     assert result["capture_stage"] == "negotiating_full"
 
 
-def test_only_confirmed_recording_can_share_tcp(server, host, tmp_path, listener, monkeypatch):
+def test_tcp_excludes_transactions_and_checks_telemetry_independently_of_recording(server, host, tmp_path, listener, monkeypatch):
     _start(server, host, tmp_path)
     target = dict(KEY, tcp_port=listener.getsockname()[1])
     assert run(server, "shell_connect", **target)["error"] == "device_busy"
     _ack(host, host.bundle.live._capture_pending_id)
-    assert run(server, "recording_status", **KEY)["operation_busy"]
-    assert run(server, "maintenance_set_weak_scan", **TARGET, enabled=True)["error"] == "device_busy"
+    assert not run(server, "recording_status", **KEY)["operation_busy"]
     token, peer = connect(server, listener)
     with peer:
         args = dict(session_id=token, request_id=1, command="track ls", capture_ms=10)
@@ -70,12 +69,8 @@ def test_only_confirmed_recording_can_share_tcp(server, host, tmp_path, listener
             patch.setattr(host.bundle, "_power_monitor", SimpleNamespace(action_pending=True))
             assert run(server, "shell_execute", **args)["error"] == "device_busy"
         with monkeypatch.context() as patch:
-            patch.setattr(host.bundle.live._recorder, "_is_recording", False)
-            assert run(server, "shell_execute", **args)["error"] == "device_busy"
-        with monkeypatch.context() as patch:
             patch.setattr(host.bundle.live._recorder, "_dropped", 1)
-            assert run(server, "shell_execute", **args)["error"] == "device_busy"
-        assert run(server, "shell_execute", **args)["write_status"] == "written"
+            assert run(server, "shell_execute", **args)["write_status"] == "written"
         assert peer.recv(64) == b"track ls\r"
         assert run(server, "shell_disconnect", session_id=token)["state"] == "closed"
     assert run(server, "recording_stop", **TARGET)["state"] == "restoring"
@@ -89,7 +84,7 @@ def test_only_confirmed_recording_can_share_tcp(server, host, tmp_path, listener
         assert run(server, "shell_disconnect", session_id=token)["state"] == "closed"
 
 
-def test_recording_requires_uid_and_same_instance(server, host, listener, tmp_path):
+def test_shell_requires_known_uid_after_reboot_and_supports_manual_recording(server, host, listener, tmp_path):
     target = dict(KEY, tcp_port=listener.getsockname()[1])
     # 重启后产品仓库仍保留旧 UID，必须等待本代硬件标识。
     host.feed(_fast(600000, 0), _uid(600000))
@@ -106,7 +101,9 @@ def test_recording_requires_uid_and_same_instance(server, host, listener, tmp_pa
     _ack(host, host.bundle.live._capture_pending_id)
     assert host.bundle.live.start_customer_recording(tmp_path / "manual.sdb")
     _ack(host, host.bundle.live._capture_pending_id)
-    assert run(server, "shell_connect", **target)["error"] == "device_busy"
+    token, peer = connect(server, listener)
+    with peer:
+        assert run(server, "shell_disconnect", session_id=token)["state"] == "closed"
 
 
 def test_reboot_once_and_old_shell_cannot_resume(server, host, listener, tmp_path, qapplication_session):
@@ -159,7 +156,7 @@ def test_replacement_cannot_take_ownership_of_waiting_file(server, host, tmp_pat
     assert len(host.sent) == sent
 
 
-def test_same_path_reused_by_manual_recording_stays_private(server, host, tmp_path, listener):
+def test_shell_session_independent_of_manual_recording_path(server, host, tmp_path, listener):
     _start(server, host, tmp_path)
     live = host.bundle.live
     _ack(host, live._capture_pending_id)
@@ -170,4 +167,6 @@ def test_same_path_reused_by_manual_recording_stays_private(server, host, tmp_pa
     assert live.start_customer_recording(path)
     _ack(host, live._capture_pending_id)
     assert run(server, "recording_status", **KEY)["path"] == str(path)
-    assert run(server, "shell_connect", **KEY, tcp_port=listener.getsockname()[1])["error"] == "device_busy"
+    token, peer = connect(server, listener)
+    with peer:
+        assert run(server, "shell_disconnect", session_id=token)["state"] == "closed"

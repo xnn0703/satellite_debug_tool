@@ -37,6 +37,7 @@ from satellite_debug_tool.core.session import (
 )
 from satellite_debug_tool.i18n import register_translatable, tr, tr_source
 from satellite_debug_tool.ui import styles as S
+from satellite_debug_tool.ui.customer_switch import configure_switch, switch_style
 from satellite_debug_tool.ui.semantic_style import set_semantic_property
 
 
@@ -227,23 +228,16 @@ class CustomerRfControlView(QWidget):
         arrays.setVerticalSpacing(5)
         for role, (label, switch) in enumerate(zip(self._array_roles, self._array_switches)):
             arrays.addWidget(label, role, 0)
-            self._configure_switch(switch)
+            configure_switch(switch)
             switch.clicked.connect(lambda checked, array=role: self._request_array_switch(array, checked))
             arrays.addWidget(switch, role, 1)
         layout.addLayout(arrays)
         return band
 
-    @staticmethod
-    def _configure_switch(switch: QPushButton) -> None:
-        switch.setObjectName("customerArraySwitch")
-        switch.setCheckable(True)
-        switch.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect, True)
-        switch.setFixedSize(50, 28)
-
     def _build_pa_row(self) -> None:
         self._pa_label = QLabel()
         self._pa_switch = QPushButton()
-        self._configure_switch(self._pa_switch)
+        configure_switch(self._pa_switch)
         self._pa_switch.clicked.connect(self._request_pa)
         self._pa_off = QPushButton()
         self._pa_off.clicked.connect(self._request_pa)
@@ -1081,15 +1075,7 @@ class CustomerRfControlView(QWidget):
             f"#customerServiceState[online='true'] {{ color: {pal['ok']}; }}"
             f"#customerSegment:checked {{ color: {pal['selected_text']}; border-color: {pal['selected_border']}; "
             f"background: {pal['selected_bg']}; }}"
-            f"#customerArraySwitch {{ background-color: {pal['card_2']}; color: {pal['text_2']}; "
-            f"border: 1px solid {pal['border_2']}; border-radius: 14px; "
-            "text-align: left; padding: 0 5px; font-size: 16px; }"
-            f"#customerArraySwitch:checked {{ background-color: {pal['accent']}; color: {pal['accent_ink']}; "
-            f"border-color: {pal['accent']}; text-align: right; }}"
-            f"#customerArraySwitch:disabled {{ border-color: {pal['border']}; }}"
-            f"#customerArraySwitch:checked:disabled {{ background-color: {pal['selected_bg']}; "
-            f"color: {pal['selected_text']}; }}"
-            f"#customerArraySwitch:focus {{ border: 2px solid {pal['focus']}; }}"
+            f"{switch_style(pal)}"
             f"#customerTransactionState {{ color: {pal['text_2']}; padding: 7px 0; }}"
             f"#customerTransactionState[result='ok'] {{ color: {pal['ok']}; }}"
             f"#customerTransactionState[result='error'] {{ color: {pal['err']}; }}"

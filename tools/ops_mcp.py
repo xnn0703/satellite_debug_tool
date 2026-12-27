@@ -96,7 +96,7 @@ def device_connect(
 def device_disconnect(
     ip: str, port: StrictInt = Field(default=4004, ge=1, le=65535), instance: str | None = None,
 ) -> dict[str, Any]:
-    """Detach this customer UDP session, keeping the host configuration and other devices."""
+    """Save and close its recording, then detach this customer UDP session. Keep the host configuration."""
     return call("device_disconnect", dict(ip=ip, port=port), instance=instance)
 
 
@@ -160,8 +160,8 @@ def shell_connect(
     """Open one device Shell in full mode. Specify a configured IPv4:UDPport and optional TCP
     port (default 1235), OR an enumerated serial_port and optional baudrate (default 115200).
     Use the returned instance and session_id for subsequent calls. A link alone does not prove identity.
-    For AFD01C recording, start recording in this instance first. Wait for active/full, current SN and
-    UID, fresh FAST_STATE and zero dropped chunks. Reconnect after a device restart or recording change.
+    For an attached UDP session, wait for current identity, fresh Product telemetry and an idle device.
+    Customer recording can continue. Reconnect after device restart or target change.
     """
     params = dict(endpoint=endpoint, tcp_port=tcp_port, serial_port=serial_port, baudrate=baudrate)
     return call("shell_connect", {k: v for k, v in params.items() if v is not None}, instance=instance)

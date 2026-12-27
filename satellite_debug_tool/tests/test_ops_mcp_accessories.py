@@ -19,12 +19,12 @@ TARGET = dict(endpoint=EP, device_id="slot")
 POWER = dict(**TARGET, host="192.0.2.3", generation=4, supply_serial="PSW-1", action="prepare")
 
 
-@pytest.fixture
-def setup(tmp_path):
+@pytest.fixture(params=[False, True])
+def setup(tmp_path, request):
     executable = tmp_path / "iperf3"
     executable.touch()
     device = NS(key=EP, endpoint=("192.0.2.1", 4004), identity_conflict=False, operation_busy=False,
-                recording_active=False)
+                recording_active=request.param)
     directory = NS(devices=lambda: [device], configuration_blocked=False)
     commands = []
     monitor = NS(active=True, host=POWER["host"], last_outcome=None, action_pending=False,

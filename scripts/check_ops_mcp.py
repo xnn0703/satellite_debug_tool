@@ -84,7 +84,7 @@ async def check_recording_shell(session, instance: str, rows: list[dict]) -> Non
                 started.append((target, Path(result["path"])))
             for target, path in started:
                 status = await wait_for(target["endpoint"], "active")
-                assert status["operation_busy"] and status["capture_result"] == "ack"
+                assert not status["operation_busy"] and status["capture_result"] == "ack"
                 assert path == Path(status["path"])
             for target, _ in started:
                 await check_shell(session, instance, target["endpoint"])

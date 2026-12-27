@@ -32,16 +32,7 @@ class SessionRecorderLease(Protocol):
     def released(self) -> bool:
         ...
 
-    @property
-    def ufd45_rf_in_flight(self) -> bool:
-        ...
-
     def release(self) -> bool:
-        ...
-
-    def set_ufd45_rf_ready(self, ready: bool) -> None:
-        """Project the recording owner's stable capture phase into admission."""
-
         ...
 
 
@@ -244,16 +235,9 @@ class _LegacyRecorderLease:
     def released(self) -> bool:
         return self._released
 
-    @property
-    def ufd45_rf_in_flight(self) -> bool:
-        return False
-
     def release(self) -> bool:
         self._released = True
         return True
-
-    def set_ufd45_rf_ready(self, ready: bool) -> None:
-        del ready
 
 
 def command_sender_or_legacy(

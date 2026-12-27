@@ -21,6 +21,7 @@ from satellite_debug_tool.i18n import tr
 from satellite_debug_tool.ui.customer_maintenance_view import CustomerMaintenanceView
 from satellite_debug_tool.ui.customer_overview_view import CustomerOverviewView
 from satellite_debug_tool.ui.customer_rf_control_view import CustomerRfControlView
+from satellite_debug_tool.ui.customer_weak_scan import WeakScanControl
 from satellite_debug_tool.ui.live_view import LiveView
 from satellite_debug_tool.ui.view_lifecycle import deactivate_view
 
@@ -76,6 +77,7 @@ class CustomerEndpointSessionBundle:
             fixture_telemetry=fixture_telemetry,
             defer_presentation=True,
         )
+        self.weak_scan = WeakScanControl(self.live, operation_gateway=self.binding.new_operation_gateway())
         self.device_id = ""
         self._power_profile: dict[str, object] = {}
         self._iperf_profile: dict[str, object] = {}
@@ -358,6 +360,7 @@ class CustomerEndpointSessionBundle:
         self._theme = str(theme)
         self._scale = str(scale)
         self.live.set_theme(theme, scale)
+        self.weak_scan.set_theme(theme, scale)
         for view in (
             self._overview,
             self._rf,
@@ -372,6 +375,7 @@ class CustomerEndpointSessionBundle:
     def retranslate_ui(self) -> None:
         for view in (
             self.live,
+            self.weak_scan,
             self._overview,
             self._rf,
             self._maintenance,
@@ -428,6 +432,8 @@ class CustomerEndpointSessionBundle:
                 self.live.capture_profile_resync_changed,
                 self._resync_facts_slot,
             )
+        self.weak_scan.deactivate_view()
+        self.weak_scan.deleteLater()
         self.modem_controller.shutdown()
         self.binding.shutdown()
         if self._on_shutdown is not None:
@@ -545,6 +551,9 @@ class CustomerEndpointSessionBundleFactory(QObject):
         endpoint: Endpoint,
     ) -> Optional[CustomerEndpointSessionBundle]:
         return self._bundles.get(normalize_customer_endpoint(endpoint))
+
+    def weak_scan(self, endpoint: Endpoint) -> WeakScanControl:
+        return self.bundle(endpoint).weak_scan
 
     def modem_controller(self, endpoint: Endpoint) -> ModemPowerController:
         return self.bundle(endpoint).modem_controller
@@ -675,6 +684,10 @@ class CustomerEndpointSessionBundleFactory(QObject):
             if runtime is bundle.binding.runtime and not bundle.binding.closed:
                 continue
             bundle.shutdown()
+
+    def prepare_disconnect(self, endpoint: Endpoint) -> bool:
+        bundle = self.existing_bundle(endpoint)
+        return bundle is not None and bundle.live.prepare_session_shutdown()
 
     def facts(self, endpoint: Endpoint, runtime) -> CustomerDeviceSupplementalFacts:
         normalized = normalize_customer_endpoint(endpoint)

@@ -2033,8 +2033,8 @@ def decode_ins_trace(data: bytes) -> InsTraceRecord:
     if len(data) < header.size:
         raise CodecError("INS_TRACE header truncated")
     schema, kind, source, health, seq, source_seq, timestamp_us, received_us, flags = header.unpack_from(data)
-    lengths = {1: 68, 2: 100, 3: 196, 4: 80, 5: 192, 6: 120, 7: 56, 8: 76, 9: 96, 10: 96, 11: 48, 12: 88}
-    masks = {1: 1, 2: 15, 3: 15, 4: 3, 5: 15, 6: 255, 7: 63, 8: 3, 9: 15, 10: 63, 11: 0, 12: 7}
+    lengths = {1: 68, 2: 100, 3: 196, 4: 80, 5: 192, 6: 120, 7: 56, 8: 76, 9: 96, 10: 96, 11: 48, 12: 88, 13: 92}
+    masks = {1: 1, 2: 15, 3: 15, 4: 3, 5: 15, 6: 255, 7: 63, 8: 3, 9: 15, 10: 63, 11: 0, 12: 7, 13: 15}
     if kind not in lengths or not (schema == 1 or (schema == 2 and kind in (1, 2))):
         raise CodecError("INS_TRACE unsupported schema or kind")
     if schema == 2:
@@ -2214,4 +2214,38 @@ def decode_ins_trace(data: bytes) -> InsTraceRecord:
                     values[name] = data_f[i]
             if armed and mask == 15:
                 values.update(grad_az_db_per_deg=data_f[5], grad_second_db_per_deg=data_f[6])
+    elif kind == 13:
+        (epoch, dropped, index, count, first_ms, snr_seq, snr_ms, stage, decision, reserved_a, reserved_b,
+         *floats) = struct.unpack_from("<7I4B7f", data, 32)
+        yaw, raw, loss, effective_loss, score, peak_yaw, peak_score = floats
+        written, aligned, complete, has_peak = (bool(flags & bit) for bit in (1, 2, 4, 8))
+        sampled = 2 <= decision <= 5
+        scored = decision in (4, 5)
+        # 使用新评分模式时重开 GLOBAL，即使结算的是原轮末点也不完成移交。
+        if (seq == 0 or timestamp_us % 1000 or timestamp_us // 1000 > 0xffffffff
+                or reserved_a or reserved_b or index >= count or stage not in (1, 2)
+                or decision not in range(1, 7) or (aligned and stage != 1)
+                or (decision == 3 and not aligned) or (scored and not has_peak)
+                or (decision == 6 and (stage != 1 or has_peak))
+                or complete != (decision != 6 and index + 1 == count)
+                or not all(math.isfinite(v) for v in floats)):
+            raise CodecError("INS_TRACE invalid scan point metadata")
+        if ((not written and first_ms) or (sampled and (not written or snr_seq == 0))
+                or (not sampled and (snr_seq or snr_ms or raw or loss))
+                or (effective_loss and not (scored and aligned)) or (score and not scored)
+                or (not has_peak and (peak_yaw or peak_score))):
+            raise CodecError("INS_TRACE inconsistent scan point fields")
+        values.update(tracking_epoch=epoch, trace_dropped_records=dropped, point_index=index,
+                      point_count=count, scan_stage=stage, decision=decision, yaw_deg=yaw,
+                      written=written, aligned=aligned, complete=complete, has_peak=has_peak)
+        if written:
+            values["first_send_ms"] = first_ms
+        if sampled:
+            values.update(snr_sequence=snr_seq, snr_timestamp_ms=snr_ms, raw_snr_db=raw, scan_loss_db=loss)
+        if scored:
+            values["score_db"] = score
+            if aligned:
+                values["effective_loss_db"] = effective_loss
+        if has_peak:
+            values.update(peak_yaw_deg=peak_yaw, peak_score_db=peak_score)
     return InsTraceRecord(schema, kind, source, health, seq, source_seq, timestamp_us, received_us, flags, values)

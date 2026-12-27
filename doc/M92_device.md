@@ -32,11 +32,13 @@
 | `recording_start` | `path` 为已存在目录下的 .sdb 绝对路径，使用返回的实际唯一路径。MCP 启动时核对在线 SN |
 | `recording_stop` | 无附加参数。断线或等待重新确认身份时按本进程记录的原 SN、路径和开始时间关闭原文件 |
 
-录制处于 `active` 时，`capture_stage` 分别指示 `waiting_device`、`negotiating_full`、`full` 或 `passive`。协商失败时仍可保留已有数据，查 `capture_result`。停止后等待 `stopping` 和 `restoring` 结束，再检查 `state=idle`、`stop_result=closed`、`dropped_chunks` 与恢复回执。文件关闭只证明本地收尾，完整采集覆盖另查 SDB。
+录制处于 `active` 时，`capture_stage` 分别指示 `waiting_device`、`negotiating_full`、`full` 或 `passive`。协商失败时仍可保留已有数据，查 `capture_result`。停止后等待 `stopping` 和 `restoring` 结束，再检查 `state=idle`、`stop_result=closed`、`dropped_chunks` 与恢复回执。文件关闭只证明本地收尾，完整采集覆盖另查 SDB。显式断开或退出时先关闭文件，若已发出恢复请求但未等到设备回执，本会话将记录 `capture_resync_required=true`。需要确认档位恢复时请先正常停录并等待 `capture_result=ack`，再断开。
 
 例如，只读查询使用 `rf_status({"endpoint":"192.168.251.12:4004"})`。一次已获授权的模式切换使用 `rf_set_mode({"endpoint":"<IP:端口>","serial_number":"<原样复制 SN>","control_mode":"manual"})`，随后使用 `device_operation_status({"endpoint":"<同一 IP:端口>","operation_id":"<返回的 ID>"})`。
 
-AFD01C 在全量录制期间需要同时发令时，按[录制期间发令步骤](ops_mcp_guide.md#afd01c-录制期间发令)操作。
+全量与被动录制期间均可按正常权限控制设备。采集协商、恢复和其他在途设备操作仍互斥。[录制期间发令步骤](ops_mcp_guide.md#录制期间发令)说明如何核对状态和处理重启。
+
+用户版和运维版均在总览左下侧栏提供“弱信号辅助搜星”，位于 Modem 控制区上方。开关样式与射频页一致。运维 MCP 保留 `maintenance_set_weak_scan`，与侧栏共用当前设备的控制器。调用后按 `operation_id` 查询 `device_operation_status`。设备响应 0x26 表示接受请求，等待同代匹配的 0x37 回读才显示已应用。固定扫描周期、回读过期、在途事务和设备拒绝会显示相应提示。
 
 ## 开发核验
 

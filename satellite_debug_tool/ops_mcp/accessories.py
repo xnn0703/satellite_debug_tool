@@ -96,8 +96,6 @@ class Handler:
                 if bundle._power_monitor.action_pending or bundle._iperf_controller.active:
                     raise ValueError("accessory_busy")
                 if method.startswith("power_"):
-                    if device.recording_active:
-                        raise ValueError("recording_active")
                     self.window._mcp_server._guard_change(device.endpoint)
         try:
             if method.startswith("power_"):

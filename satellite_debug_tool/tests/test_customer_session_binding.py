@@ -194,7 +194,7 @@ def test_managed_customer_stop_waits_for_inflight_ufd45_rf(
         assert live._customer_capture_stage is CustomerCaptureStage.FULL
         assert live.customer_recording_state() is CustomerRecordingState.ACTIVE
         assert controller.transaction_available_for(ServiceControlOp.APPLY_MANUAL_GEO)
-        assert not controller.transaction_available_for(ServiceControlOp.SET_ARRAY_ENABLED)
+        assert controller.transaction_available_for(ServiceControlOp.SET_ARRAY_ENABLED)
         profile_request_count = 1
 
         if outcome == "reconnected":
@@ -266,7 +266,7 @@ def test_managed_customer_stop_waits_for_inflight_ufd45_rf(
         assert controller.pending is None
         assert live.is_recording()
         assert len(capture_requests()) == profile_request_count
-        assert not controller.transaction_available_for(ServiceControlOp.APPLY_MANUAL_GEO)
+        assert live.customer_recording_state() is CustomerRecordingState.STOPPING
         qapplication_session.processEvents()
         assert not live.is_recording()
         assert runtime.recorder_count == 0

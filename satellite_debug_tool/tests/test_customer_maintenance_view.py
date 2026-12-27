@@ -35,6 +35,7 @@ from satellite_debug_tool.core.security import (
     create_firmware_package_bytes,
 )
 from satellite_debug_tool.i18n import tr
+from satellite_debug_tool.ui.customer_weak_scan import WeakScanControl
 from satellite_debug_tool.ui.customer_maintenance_view import CustomerMaintenanceView
 
 
@@ -985,12 +986,12 @@ def test_weak_scan_waits_for_matching_device_readback(app, model: str) -> None:
     live = _LiveDouble(hardware_type=model.lower(), product_identity=model, service_protocol=11 if model == "UFD45" else 8)
     store = live.product_store()
     session = live.session_core()
-    view = CustomerMaintenanceView(live, _DeviceDouble(), _SettingsDouble(), encryption_keys={})
+    view = WeakScanControl(live)
     view.activate_view()
-    assert view._scan_panel.isHidden()
+    assert view.isHidden()
     store.feed(ServiceCapabilities(1, 10, SERVICE_CAPABILITY_WEAK_SCAN, 0, 0, 0, 0, 0, 0, 0))
     store.feed(ServiceFastState(1, 10, 0xFFF, 0, 0, False, 3, 3, False, 0, 0, 0, 0, 0, 10))
-    assert not view._scan_panel.isHidden() and not view._weak_scan.isEnabled()
+    assert not view.isHidden() and not view.button.isEnabled()
     default = 50 if model == "UFD45" else 80
 
     def report(ts: int, rid: int, result: int, enabled: bool, ms: int, floor: int = 0) -> None:
@@ -998,29 +999,29 @@ def test_weak_scan_waits_for_matching_device_readback(app, model: str) -> None:
         session.feed_bytes(build_frame(0x37, data))
 
     report(100, 0, 0, False, default)
-    assert view._weak_scan.isEnabled() and not view._weak_scan.isChecked()
-    view._weak_scan.click()
-    assert session.device_transaction_active and not view._weak_scan.isChecked()
-    rid = view._scan_controller.pending.request_id
+    assert view.button.isEnabled() and not view.button.isChecked()
+    view.button.click()
+    assert session.device_transaction_active and not view.button.isChecked()
+    rid = view.controller.pending.request_id
     assert live.sent[-1] == build_service_set_weak_scan(rid, True)
     store.feed(ServiceControlResponse(1, rid, 9, 0, 0, 0, 0, 0, 0, 0, False))
-    assert not view._weak_scan.isEnabled()
+    assert not view.button.isEnabled()
     report(99, rid, 1, True, default)
     report(101, (rid % 0xFFFFFFFF) + 1, 1, False, default)
-    assert session.device_transaction_active and not view._weak_scan.isChecked()
+    assert session.device_transaction_active and not view.button.isChecked()
     report(102, rid, 1, True, 5000)
     assert not session.device_transaction_active
-    assert view._weak_scan.isChecked() and "5000" in view._scan_detail.text()
-    view._weak_scan.click()
-    off = view._scan_controller.pending.request_id
+    assert view.button.isChecked() and "5000" in view.detail.text()
+    view.button.click()
+    off = view.controller.pending.request_id
     assert live.sent[-1] == build_service_set_weak_scan(off, False)
     store.feed(ServiceControlResponse(1, off, 9, 0, 0, 0, 0, 0, 0, 0, False))
     report(103, off, 1, False, default)
-    assert not view._weak_scan.isChecked() and not session.device_transaction_active
+    assert not view.button.isChecked() and not session.device_transaction_active
     report(104, off, 1, False, 600, 600)
-    assert not view._weak_scan.isEnabled()
+    assert not view.button.isEnabled()
     store.begin_telemetry_epoch()
-    assert store.weak_scan_record is None and not view._weak_scan.isEnabled()
+    assert store.weak_scan_record is None and not view.button.isEnabled()
     view.close()
 
 
@@ -1032,25 +1033,32 @@ def test_weak_scan_rejection_timeout_and_upgrade_only(app) -> None:
     store.feed(ServiceCapabilities(1, 100, SERVICE_CAPABILITY_WEAK_SCAN, 0, 0, 0, 0, 0, 0, 0))
     store.feed(decode_service_weak_scan(struct.pack("<BIIBBHHH", 1, 100, 0, 0, 0, 0, 80, 80)))
     upgrade = CustomerMaintenanceView(live, _DeviceDouble(), _SettingsDouble(), encryption_keys={}, firmware_only=True)
-    assert upgrade._scan_controller is None and not hasattr(upgrade, "_weak_scan")
-    view = CustomerMaintenanceView(live, _DeviceDouble(), _SettingsDouble(), encryption_keys={})
+    assert not upgrade.findChildren(WeakScanControl)
+    view = WeakScanControl(live)
     view.activate_view()
-    controller = view._scan_controller
-    view._weak_scan.click()
+    controller = view.controller
+    view.button.click()
     rid = controller.pending.request_id
     store.feed(ServiceControlResponse(1, rid, 9, 5, 0, 0, 0, 0, 0, 0, False))
     assert controller.pending is None and not session.device_transaction_active
-    assert view._weak_scan.isEnabled() and not view._weak_scan.isChecked()
-    view._weak_scan.click()
+    assert view.button.isEnabled() and not view.button.isChecked()
+    assert view.button.accessibleDescription() == tr("Search request rejected ({reason})", reason=view._scan_result.value)
+    view.button.click()
     rid = controller.pending.request_id
     store.feed(ServiceControlResponse(1, rid, 9, 0, 0, 0, 0, 0, 0, 0, False))
     store.feed(decode_service_weak_scan(struct.pack("<BIIBBHHH", 1, 101, rid, 2, 0, 0, 80, 80)))
-    assert controller.pending is None and not view._weak_scan.isChecked()
-    view._weak_scan.click()
+    assert controller.pending is None and not view.button.isChecked()
+    view.button.click()
     controller._on_timeout()
-    assert not session.device_transaction_active and not view._weak_scan.isChecked()
+    assert not session.device_transaction_active and not view.button.isChecked()
+    assert view.button.accessibleDescription() == tr("Search request timed out")
+    view.button.click()
+    rid = controller.pending.request_id
+    store.feed(ServiceControlResponse(1, rid, 9, 0, 0, 0, 0, 0, 0, 0, False))
+    controller._on_timeout()
+    assert view.button.accessibleDescription() == tr("Search readback timed out")
     live.connected = False
     live.connection_state_changed.emit(False)
-    assert not view._weak_scan.isEnabled()
+    assert not view.button.isEnabled()
     view.close()
     upgrade.close()
