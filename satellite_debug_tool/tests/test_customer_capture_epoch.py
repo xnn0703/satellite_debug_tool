@@ -40,11 +40,22 @@ def _caps() -> ServiceCapabilities:
                                17700., 21200., 27500., 31000., 0x0c, 0x07, 0x03)
 
 
-@pytest.mark.parametrize("offline,confirmed", [(False, True), (True, True), (False, False)])
+@pytest.mark.parametrize("offline,confirmed,gap_ns", [
+    (False, True, 0), (True, True, 0),
+    (False, True, 5_000_000), (True, True, 5_000_000),
+    (False, False, 5_000_000),
+])
 def test_epoch_requires_new_identity_capabilities_and_ack(
-    host, tmp_path: Path, qapplication_session, offline: bool, confirmed: bool,
+    host, tmp_path: Path, qapplication_session, monkeypatch, offline: bool, confirmed: bool, gap_ns: int,
 ) -> None:
     live = host.bundle.live
+    # 单调时钟允许相邻事件同刻度。先后顺序由代际与回执确定，覆盖只累计各段实测时长。
+    start_ns = 193_467_000_000
+    interrupted_ns = start_ns + 1_000_000
+    resumed_ns = interrupted_ns + gap_ns
+    stopped_ns = resumed_ns + 2_000_000
+    now_ns = start_ns
+    monkeypatch.setattr(live, "_customer_capture_clock_ns", lambda: now_ns)
     host.feed(_fast(600000, 0), _mount(600000))
     path = tmp_path / "epoch.sdb"
     started = host.call("recording_start", dict(TARGET, path=str(path)))
@@ -56,6 +67,7 @@ def test_epoch_requires_new_identity_capabilities_and_ack(
         assert host.call("recording_status", KEY)["capture_stage"] == "full"
         assert live._customer_capture_confirmed
         assert host.runtime.operation_gate.state == RuntimeOperationGateState.IDLE
+    now_ns = interrupted_ns
     if offline:
         host.runtime.refresh_presence(time.monotonic() + 100)
     _reboot(host)
@@ -77,10 +89,12 @@ def test_epoch_requires_new_identity_capabilities_and_ack(
     _ack(host, old)
     assert host.call("recording_status", KEY)["capture_stage"] == "negotiating_full"
     assert not live._customer_capture_confirmed
+    now_ns = resumed_ns
     _ack(host, current)
     resumed = host.call("recording_status", KEY)
     assert resumed["capture_stage"] == "full" and resumed["path"] == started["path"]
     assert live._customer_capture_confirmed
+    now_ns = stopped_ns
     assert host.call("recording_stop", TARGET)["state"] == "restoring"
     assert not live._customer_capture_confirmed
     _ack(host, live._capture_pending_id)
@@ -88,10 +102,11 @@ def test_epoch_requires_new_identity_capabilities_and_ack(
     assert host.runtime.operation_gate.state == RuntimeOperationGateState.IDLE
 
     sdb = DataImporter.open_sdb(path)
-    intervals = sdb.quality["session_facts"]["support_full_intervals_monotonic_ns"]
-    assert len(intervals) == 1 + int(confirmed)
-    if confirmed:
-        assert intervals[0][1] < intervals[1][0]
+    facts = sdb.quality["session_facts"]
+    expected = [[start_ns, interrupted_ns]] if confirmed else []
+    expected.append([resumed_ns, stopped_ns])
+    assert facts["support_full_intervals_monotonic_ns"] == expected
+    assert facts["support_full_coverage_ns"] == (3_000_000 if confirmed else 2_000_000)
     events = sdb.metadata_events
     stages = [e["stage"] for e in events if e.get("type") == "customer_capture_stage/v1"]
     assert "passive" not in stages
